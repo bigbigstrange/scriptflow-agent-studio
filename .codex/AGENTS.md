@@ -17,3 +17,5 @@
    - 一旦触发 `fail_condition` 或验收结果与预期不一致，**立刻停止后续步骤**，将状态标记为 `DEVIATION`，详细附上“预期 vs 实际”，等待 Gemini Planner 重新下发补丁计划。
 4. **结构化汇报**：
    - 最终输出必须严格符合传入的 `--output-schema` JSON 契约，不得附加额外散文。
+5. **禁止擅自操作 Git 分支与推送**：
+   - 严禁执行 `git push`、`git checkout`、`git merge`、`git commit`；所有分支切出、PR 推送与合并均由桥接器在三层验收全部通过后统一执行。

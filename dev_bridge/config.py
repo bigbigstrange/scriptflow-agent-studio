@@ -20,6 +20,10 @@ class BridgeSettings:
     max_retries: int
     max_context_rounds: int
     runs_dir: Path
+    gitee_token: str | None = None
+    gitee_owner: str = "bigbigstranger"
+    gitee_repo: str = "study-abroad-application-essay"
+    git_base_branch: str = "master"
 
     @classmethod
     def load(cls, repo_root: Path | None = None) -> "BridgeSettings":
@@ -29,6 +33,10 @@ class BridgeSettings:
         gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         if gemini_key == "your_gemini_api_key_here":
             gemini_key = None
+
+        gitee_token = os.getenv("GITEE_TOKEN", "").strip() or None
+        if gitee_token == "your_gitee_personal_access_token_here":
+            gitee_token = None
 
         codex_bin_raw = os.getenv("CODEX_BIN", "codex").strip() or "codex"
         codex_model = os.getenv("CODEX_MODEL", "").strip() or None
@@ -44,6 +52,10 @@ class BridgeSettings:
             max_retries=int(os.getenv("BRIDGE_MAX_RETRIES", "2")),
             max_context_rounds=int(os.getenv("BRIDGE_MAX_CONTEXT_ROUNDS", "3")),
             runs_dir=root / ".bridge_runs",
+            gitee_token=gitee_token,
+            gitee_owner=os.getenv("GITEE_OWNER", "bigbigstranger").strip(),
+            gitee_repo=os.getenv("GITEE_REPO", "study-abroad-application-essay").strip(),
+            git_base_branch=os.getenv("GIT_BASE_BRANCH", "master").strip() or "master",
         )
 
     def resolve_codex_executable(self) -> str | None:

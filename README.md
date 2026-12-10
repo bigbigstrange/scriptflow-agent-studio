@@ -53,6 +53,12 @@ uv run bridge execute-plan .bridge_runs/TASK-001/approved_plan.json --local-only
 # 5. 【模式 B】直接执行已审批的计划 JSON 并调外部 Gemini API 复核
 uv run bridge execute-plan .bridge_runs/TASK-xxx/approved_plan.json --commit
 
-# 6. 运行桥接器自身单元测试
+# 6. 每次新里程碑必须走特性分支 + Gitee PR 合并流程
+uv run bridge start-task stage1-task-01
+# ...执行计划并三层核验通过后...
+uv run bridge push-pr --commit-all --title "[STAGE1-TASK-01] 搭建 4 个留学资产库"
+# 若 .env 已填 GITEE_TOKEN，可追加 --merge 一键自动合并 PR 并同步最新 master
+
+# 7. 运行桥接器自身单元测试
 uv run pytest -v
 ```
