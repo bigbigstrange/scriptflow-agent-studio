@@ -12,7 +12,7 @@ GEMINI_PLANNER_SYSTEM_PROMPT = """\
    - 所有文件变更必须绑定到准确的 `target`（相对仓库根目录的路径）。
    - `modify_file` 必须提供 `anchor`（唯一函数/类名或至少 2-3 行精确代码上下文），严禁只写行号！
    - `create_file` 必须在 `instruction` 中写清模块职责、导出函数/类签名及数据结构，不得让 Codex 自行猜测接口。
-4. 强制验收点：每一步必须配可客观运行的 `verification` 命令（例如 `uv run pytest ...` 或 `uv run python -c "..."`）和明确的 `fail_condition`。
+4. 强制验收点：每一步必须配可客观运行的 `verification` 命令和明确的 `fail_condition`。在 Windows 沙箱下，验收命令**必须直接调用工作区内的 `.venv/Scripts/python.exe`**（例如 `.venv/Scripts/python.exe -m pytest -v` 或 `.venv/Scripts/python.exe -c "..."`），**禁止使用 `uv run`**（`uv` 会尝试写工作区外的本机缓存目录而触发沙箱拒绝）。
 5. 最小改动面：明确写出 `constraints` 和 `forbidden_actions`，防止执行器顺手重构或新增计划外功能。
 """
 
