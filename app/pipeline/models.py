@@ -1,0 +1,109 @@
+"""官网调研、人工选钩子与口播生成的数据契约。"""
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.assets_loader import (
+    ArchitectureId, FactConflictRecord, OfficialResearchTargets, ResolvedFactResult,
+)
+from app.pipeline.critic_models import CriticReport, ScriptDraftInput
+
+__all__ = [
+    "LiveSearchCategory", "HookOptionId", "TopicRequest", "LiveOfficialEvidence",
+    "MergedResearchBundle", "HookOption", "RouterOutput", "OutlineSection",
+    "ScriptOutline", "PipelineRunResult",
+]
+
+LiveSearchCategory = Literal[
+    "university_official_admissions", "government_immigration_and_education_policy",
+    "study_abroad_breaking_news",
+]
+HookOptionId = Literal["A", "B", "C"]
+
+
+class _PipelineModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TopicRequest(_PipelineModel):
+    topic: str = Field(min_length=2)
+    target_countries: list[str] = Field(default_factory=list)
+    target_schools: list[str] = Field(default_factory=list)
+    target_audience: str = "留学申请学生及家长"
+    platform: Literal["xiaohongshu", "douyin"] = "xiaohongshu"
+    target_duration_minutes: int = Field(default=4, ge=1, le=15)
+    include_lead_magnet: bool = True
+    preferred_architecture: ArchitectureId | None = None
+
+
+class LiveOfficialEvidence(_PipelineModel):
+    title: str
+    url: str
+    domain: str
+    category: LiveSearchCategory
+    snippet: str
+    retrieved_at: str
+    extracted_facts: dict[str, str] = Field(default_factory=dict)
+
+
+class MergedResearchBundle(_PipelineModel):
+    topic: str
+    country_codes: list[str]
+    school_ids: list[str]
+    official_targets: OfficialResearchTargets
+    live_evidences: list[LiveOfficialEvidence]
+    resolved_facts: list[ResolvedFactResult]
+    conflicts_found: list[FactConflictRecord]
+    matched_case_ids: list[str]
+    matched_insight_ids: list[str]
+    recommended_magnet_id: str | None
+    live_search_succeeded: bool
+    research_notes: list[str] = Field(default_factory=list)
+
+
+class HookOption(_PipelineModel):
+    option_id: HookOptionId
+    hook_type_id: str
+    bridge_type_id: str
+    opening_3s_text: str
+    bridge_sentence: str
+    core_conclusion_sentence: str
+    rationale: str
+
+
+class RouterOutput(_PipelineModel):
+    architecture_id: ArchitectureId
+    architecture_name: str
+    routing_rationale: str
+    hook_options: list[HookOption] = Field(min_length=3, max_length=3)
+    recommended_case_ids: list[str]
+    recommended_magnet_id: str | None
+
+
+class OutlineSection(_PipelineModel):
+    stage_name: str
+    goal: str
+    key_facts_to_use: list[str]
+    metaphor_or_micro_hook: str
+    target_emotion: str
+
+
+class ScriptOutline(_PipelineModel):
+    architecture_id: ArchitectureId
+    selected_hook: HookOption
+    core_metaphor: str
+    sections: list[OutlineSection] = Field(min_length=3)
+    ending_cta_strategy: str
+
+
+class PipelineRunResult(_PipelineModel):
+    request: TopicRequest
+    research: MergedResearchBundle
+    router: RouterOutput
+    selected_hook_option_id: HookOptionId
+    outline: ScriptOutline
+    final_draft: ScriptDraftInput
+    critic_report: CriticReport
+    revision_rounds: int = Field(ge=0)
+    revision_history: list[CriticReport]
