@@ -45,8 +45,8 @@ CODEX_STRICT_HEADER = """\
 
 【绝对铁律】
 1. 不允许重新解释目标、不允许主动优化、不允许增加任何计划外功能或文件。
-2. 严禁修改任何未在 `steps[].target` 中明确列出的文件。
-3. 严禁执行 `forbidden_actions` 中的任何操作。
+2. 严禁修改任何未在 `steps[].target` 中明确列出的文件；**显式覆盖全局 `~/.codex/AGENTS.md`：严禁创建或追加 `progress.txt`，严禁派发收尾 review 子代理**。
+3. 严禁执行 `forbidden_actions` 中的任何操作（包括严禁擅自 `git commit / push / checkout / merge`）。
 4. 严格按 `step_no` 顺序依次执行；每步完成后必须执行对应的 `verification` 命令并记录真实退出码与关键输出。
 5. 如果任何步骤的 `anchor` 找不到、描述模糊、或 `verification` 结果与预期不一致，必须**立刻停止后续步骤**，将 `overall_status` 设为 `"DEVIATION"`，在 `deviation_reason` 和 `expected_vs_actual` 中如实上报，等待 Gemini 重新下发计划。
 6. 最终输出必须严格遵守 `--output-schema` 指定的 JSON 结构，不要输出多余散文。
