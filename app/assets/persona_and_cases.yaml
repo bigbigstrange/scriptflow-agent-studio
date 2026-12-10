@@ -1,0 +1,181 @@
+meta:
+  version: "0.1.0"
+  updated_at: "2026-12-10"
+  style_isolation_enforced: true
+persona:
+  ip_name: "李颖博士说留学"
+  accounts:
+    xiaohongshu:
+      nickname: "李颖博士说留学"
+      account_id: "63083302763"
+      verification: "蓝V认证"
+      location: "浙江"
+      followers: "8万"
+      interaction: "获赞与收藏60.1万"
+    douyin:
+      nickname: "李颖博士说留学"
+      account_id: "xgzlxbk"
+      verification: "蓝V认证"
+      certified_entity: "领客国际教育咨询（浙江）有限公司"
+      followers: "8.4万"
+      interaction: "获赞1.8万"
+  company_entity: "领客国际教育咨询（浙江）有限公司"
+  studio_name: "李颖博士留学工作室"
+  academic_credentials: ["浙江大学本科保送","新加坡南洋理工大学（NTU）全奖硕士","美国范德堡大学（Vanderbilt University / Vandy）全奖博士"]
+  years_experience: 9
+  track_record_summary: "累计助力上千名学生进入世界前100名校。"
+  team_positioning: "线下实体机构，全员海外名校背景，同专业方向海外博士牵头文书，使用真实材料，支持中留服认证，全流程透明。"
+  core_values: ["以就业和回报为导向，算清留学投入与职业收益。","重视信息、资源与时间，综合判断专业和学校。","背景适合普申就建议普申，结合预算说明高开销、低起薪方向的风险。"]
+  stance_consistency:
+    commercial_foundation_programs: "审慎评价英国商业集团预科的时间、费用与二次淘汰风险，反对盲目推荐。"
+    free_ipad_promo_policy: "禁止将免中介费送iPad等旧促销口径用于主号人设或公域推销。"
+  writing_isolation_rules:
+    - "人物资料仅用于身份自证与事实一致性。写作结构、节奏、情绪与比喻唯一依据《小Lin说100篇架构手册》。"
+    - "禁止复用历史稿件的分点结构、文书腔、Bonjour、笨猪、同学们快看过来或关注李博士获得更多留学干货。"
+    - "禁止引用218份offer等旧口径，禁止使用申请费40W起、不卡分、不限背景、全包保录等硬广话术。"
+real_cases:
+  - case_id: "CASE-01"
+    title: "双非均分82获利兹传媒录取"
+    case_type: "正面逆袭"
+    country_code: "UK"
+    target_school: "利兹大学传媒学院"
+    student_background: "双非本科，均分82。"
+    key_strategy_or_pitfall: "抓住当年部分学院均分要求下调5分的窗口，用实践与文书匹配传媒方向（全球第33、全英第5，与BBC/CCTV合作）。"
+    outcome: "获得利兹大学传媒学院Offer。"
+    applicable_topics: ["双非申请QS100","英国大学List与降分窗口","均分80选校"]
+    verified_real: true
+  - case_id: "CASE-02"
+    title: "均分79获南安普顿机械工程录取"
+    case_type: "正面逆袭"
+    country_code: "UK"
+    target_school: "南安普顿大学"
+    student_background: "本科均分79，有相关实习、竞赛和工程项目。"
+    key_strategy_or_pitfall: "针对理工审核对实践背景的重视，突出工程项目与竞赛成果。"
+    outcome: "获得机械工程Offer。"
+    applicable_topics: ["低GPA申请","工程实践","英国工科院校偏好"]
+    verified_real: true
+  - case_id: "CASE-03"
+    title: "人大金融跨申LSE传媒被拒"
+    case_type: "反面踩坑"
+    country_code: "UK"
+    target_school: "伦敦政治经济学院"
+    student_background: "中国人民大学金融本科。"
+    key_strategy_or_pitfall: "缺乏传播学基础课学分，也忽视文书与课程的匹配。"
+    outcome: "LSE传媒拒录。"
+    applicable_topics: ["G5跨专业","成绩单课程结构","LSE先修课"]
+    verified_real: true
+  - case_id: "CASE-04"
+    title: "UCL传媒硕士回沪做运营"
+    case_type: "反面ROI警示"
+    country_code: "UK"
+    target_school: "伦敦大学学院"
+    student_background: "UCL传媒硕士，留学总花费约40–50万元人民币。"
+    key_strategy_or_pitfall: "预算有限，选专业时过于看重名校光环，忽视就业回报。"
+    outcome: "在上海新媒体公司做运营，月薪约8,000元。"
+    applicable_topics: ["留学ROI","文科与传媒就业","名校与回报"]
+    verified_real: true
+  - case_id: "CASE-05"
+    title: "美国CS硕士留美五年回报测算"
+    case_type: "算账模型案例"
+    country_code: "US"
+    target_school: "美国CS硕士项目"
+    student_background: "模型路径为1.5–2年美国CS硕士，总花费100万元人民币以上。"
+    key_strategy_or_pitfall: "按进入美国科技大厂工作5年与同期国内收入比较，适用前提为技术基础扎实且目标明确。"
+    outcome: "模型估算可多赚约200万元人民币，属于条件测算。"
+    applicable_topics: ["留学回报测算","CS与AI职业回报"]
+    verified_real: true
+  - case_id: "CASE-06"
+    title: "RPI全奖博士Offer"
+    case_type: "高端学术"
+    country_code: "US"
+    target_school: "美国伦斯勒理工学院"
+    student_background: "具体本科背景与科研指标待补全。"
+    key_strategy_or_pitfall: "已公开全奖Offer，具体申请策略未披露。"
+    outcome: "获得RPI博士全奖Offer。"
+    applicable_topics: ["美国博士全奖","理工科学术路径"]
+    verified_real: true
+  - case_id: "CASE-07"
+    title: "民办本科经港硕入职香港汇丰"
+    case_type: "正面就业逆袭"
+    country_code: "HK"
+    target_school: "香港八大"
+    student_background: "内地民办本科，香港八大商科授课型硕士。"
+    key_strategy_or_pitfall: "利用港硕参与香港本地金融招聘，避开内地部分雇主对第一学历的限制。"
+    outcome: "入职香港汇丰银行（HSBC）。"
+    applicable_topics: ["一年制港硕就业","民办本科金融求职","香港本地招聘"]
+    verified_real: true
+  - case_id: "CASE-08"
+    title: "985高绩点生英国博士首年考核未过"
+    case_type: "反面申博警示"
+    country_code: "UK"
+    target_school: "英国某校博士"
+    student_background: "国内985本科，绩点优异，取得英国博士Offer。"
+    key_strategy_or_pitfall: "入学后放松准备，忽视Probation Review要求提交修订研究计划、文献综述和初步成果。"
+    outcome: "第一年考核未通过，被劝退。"
+    applicable_topics: ["博士试用期","科研准备","英国博士考核"]
+    verified_real: true
+  - case_id: "CASE-09"
+    title: "土木硕士跨申英国城市规划博士"
+    case_type: "正面跨方向申博"
+    country_code: "UK"
+    target_school: "英国城市规划博士项目"
+    student_background: "国内土木工程硕士，有定量分析能力，兴趣转向基础设施政策与城市规划。"
+    key_strategy_or_pitfall: "研究计划具体论证基建经验和数据分析能力如何服务导师的城市规划课题。"
+    outcome: "获得英国城市规划博士Offer。"
+    applicable_topics: ["跨方向申博","套磁与研究计划","传统工科转型"]
+    verified_real: true
+  - case_id: "CASE-10"
+    title: "中山大学英语本科跨申港大CS"
+    case_type: "正面跨专业转码"
+    country_code: "HK"
+    target_school: "香港大学"
+    student_background: "中山大学英语本科，GPA 3.6/4.0，雅思7.0，单项不低于6.0。"
+    key_strategy_or_pitfall: "计算机基础A、数学建模A-；获得Coursera Python for Everybody证书及Kaggle入门徽章。独立开发用户2,000+的英语学习微信小程序，参与图书馆管理系统前端开发，有6个月互联网产品助理实习。"
+    outcome: "获香港大学MSc in Computer Science录取。"
+    applicable_topics: ["文科转码","港大CS通用方向","先修课和项目证据"]
+    verified_real: true
+  - case_id: "CASE-11"
+    title: "苏州大学GPA 3.37获米兰理工公费录取"
+    case_type: "正面低成本公费逆袭"
+    country_code: "EU_CH_ASIA"
+    target_school: "意大利米兰理工大学"
+    student_background: "苏州大学历史建筑保护工程专业，GPA 3.37。"
+    key_strategy_or_pitfall: "瞄准CSC与欧洲公立项目，展示背景和建筑遗产保护研究方向的匹配度。"
+    outcome: "获建筑遗产保护专业录取，学费全免，生活补贴每月1,300欧元。"
+    applicable_topics: ["低成本留学","CSC申请","公费项目研究匹配"]
+    verified_real: true
+  - case_id: "CASE-12"
+    title: "浙江工商均分86的英国金融分级选校"
+    case_type: "选校定位模型"
+    country_code: "UK"
+    target_school: "英国QS100多校梯度"
+    student_background: "浙江工商大学投资学，均分86，语言备考中，1段科研，无实习。"
+    key_strategy_or_pitfall: "拆解科研中的Python、Stata与模型经验，对接课程。冲刺曼彻斯特、布里斯托；匹配格拉斯哥、南安普顿、利兹、伯明翰；保底诺丁汉、兰卡斯特。"
+    outcome: "形成冲刺、匹配、保底选校组合，材料未披露录取结果。"
+    applicable_topics: ["双非金融定位","无实习用科研补充","冲刺匹配保底"]
+    verified_real: true
+real_audience_pain_quotes:
+  - quote_id: "QUOTE-01"
+    scenario: "普高家长问低分进UCL"
+    raw_quotes: ["普通高中呢？可以申请吗？","成绩差能去吗","想替孩子咨询 ucl 的经济学"]
+    source_platform: "小红书"
+  - quote_id: "QUOTE-02"
+    scenario: "临床医学与跨专业出国"
+    raw_quotes: ["本科临床医学出国有什么途径？"]
+    source_platform: "小红书"
+  - quote_id: "QUOTE-03"
+    scenario: "无雅思与低背景焦虑"
+    raw_quotes: ["孩子成绩不高怎么规划啊？","雅思暂时还没有，有影响吗"]
+    source_platform: "小红书"
+  - quote_id: "QUOTE-04"
+    scenario: "双非高分冲港大"
+    raw_quotes: ["双非 90，雅思 7.5 申请港大有机会吗"]
+    source_platform: "小红书"
+  - quote_id: "QUOTE-05"
+    scenario: "预算卡点"
+    raw_quotes: ["预算 30w 可以出国吗","预算 50w 求推荐","如果是文科的话，出国留学加成大吗"]
+    source_platform: "抖音"
+  - quote_id: "QUOTE-06"
+    scenario: "生物与理工交叉就业"
+    raw_quotes: ["孩子喜欢生物，选的生物强基，不知道未来咋样","北航生物医学工程硕士研究方向为新一代成像与诊断技术好就业吗","211 硕导做计算机血流动力学但学科归属理科，出来就业怎么样"]
+    source_platform: "抖音"
