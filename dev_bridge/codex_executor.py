@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Protocol
@@ -20,6 +22,19 @@ from dev_bridge.schemas import (
 
 class ExecutorProtocol(Protocol):
     def execute(self, plan: TaskPlan, run_dir: Path) -> CodexExecutionReport: ...
+
+
+def _normalize_shell_command_for_os(cmd: str) -> str:
+    """On Windows cmd.exe, forward slashes in the leading executable token fail; normalize them."""
+    if os.name != "nt":
+        return cmd
+    m = re.match(r'^("[^"]+"|\S+)(.*)$', cmd.strip())
+    if not m:
+        return cmd
+    head, rest = m.group(1), m.group(2)
+    if "/" in head and not head.startswith("-"):
+        head = head.replace("/", "\\")
+    return f"{head}{rest}"
 
 
 def run_local_verifications(repo_root: Path, plan: TaskPlan, timeout_sec: int = 120) -> list[VerificationCommandResult]:
@@ -43,8 +58,9 @@ def run_local_verifications(repo_root: Path, plan: TaskPlan, timeout_sec: int = 
             )
             continue
 
+        exec_cmd = _normalize_shell_command_for_os(cmd)
         proc = subprocess.run(
-            cmd,
+            exec_cmd,
             cwd=str(repo_root),
             shell=True,
             capture_output=True,
