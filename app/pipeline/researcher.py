@@ -1,0 +1,244 @@
+"""按国家、院校检索来源，将有出处的实时值交给知识库裁决。"""
+
+import json
+import os
+import re
+from datetime import datetime, timezone
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+from app.assets_loader import KnowledgeBase, load_knowledge_base
+from app.pipeline.models import (
+    LiveOfficialEvidence, LiveSearchCategory, MergedResearchBundle, TopicRequest,
+)
+
+_ADMISSIONS = "university_official_admissions"
+_POLICY = "government_immigration_and_education_policy"
+_NEWS = "study_abroad_breaking_news"
+_COUNTRY_TERMS = {
+    "UK": ("英国", "英本", "英硕"), "HK": ("香港", "港硕", "港大", "港三"),
+    "SG": ("新加坡", "新二"), "AU": ("澳洲", "澳大利亚", "土澳"), "NZ": ("新西兰",),
+    "US": ("美国", "美本", "美硕", "藤校"), "MO": ("澳门",), "CA": ("加拿大",),
+    "EU_CH_ASIA": ("瑞士", "德国", "法国", "意大利", "荷兰", "日韩", "日本", "韩国", "马来西亚", "欧盟"),
+}
+
+
+class LiveSearchBackend(Protocol):
+    def search(
+        self, query: str, allowed_domains: list[str] | None = None,
+        category: LiveSearchCategory = _POLICY, max_results: int = 5,
+    ) -> list[LiveOfficialEvidence]: ...
+
+
+class MockLiveSearchBackend:
+    def __init__(
+        self, evidences: list[LiveOfficialEvidence] | None = None,
+        raise_error: Exception | None = None,
+    ):
+        self.evidences = list(evidences or [])
+        self.raise_error = raise_error
+        self.recorded_calls: list[dict[str, Any]] = []
+
+    def search(
+        self, query: str, allowed_domains: list[str] | None = None,
+        category: LiveSearchCategory = _POLICY, max_results: int = 5,
+    ) -> list[LiveOfficialEvidence]:
+        self.recorded_calls.append(dict(query=query, allowed_domains=allowed_domains,
+                                        category=category, max_results=max_results))
+        if self.raise_error is not None:
+            raise self.raise_error
+        return [item for item in self.evidences if item.category == category][:max_results]
+
+
+class GeminiGroundedSearchBackend:
+    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash"):
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        self.model = model
+
+    def search(
+        self, query: str, allowed_domains: list[str] | None = None,
+        category: LiveSearchCategory = _POLICY, max_results: int = 5,
+    ) -> list[LiveOfficialEvidence]:
+        if not self.api_key:
+            raise RuntimeError("官网联网检索需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
+        from google import genai
+        from google.genai import types
+
+        sites = " OR ".join(f"site:{domain}" for domain in allowed_domains or [])
+        prompt = (
+            f"检索 {category}，最多 {max_results} 条。{query}\n站点约束：{sites}\n"
+            '每行仅输出一条有来源支持的 JSON 事实，如 {"field":"tuition","value":"HK$468,000",'
+            '"summary":"项目页面列出的学费为 HK$468,000"}。保留单位、适用范围及年份。'
+        )
+        with genai.Client(api_key=self.api_key) as client:
+            response = client.models.generate_content(
+                model=self.model, contents=prompt, config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                ),
+            )
+        if not response.candidates:
+            return []
+        candidate = response.candidates[0]
+        grounding = candidate.grounding_metadata
+        if not grounding:
+            return []
+        # Grounding offsets are UTF-8 byte positions relative to each response part.
+        parts = candidate.content.parts if candidate.content else []
+        fragments: dict[int, list[str]] = {}
+        facts: dict[int, dict[str, str]] = {}
+        for support in grounding.grounding_supports or []:
+            segment = support.segment
+            if segment is None:
+                continue
+            part_index = segment.part_index or 0
+            raw = (parts[part_index].text or "").encode() if part_index < len(parts or []) else b""
+            start, end = segment.start_index or 0, segment.end_index
+            cited = segment.text or raw[start:end].decode(errors="replace")
+            for index in support.grounding_chunk_indices or []:
+                fragments.setdefault(index, []).append(cited)
+                # Accept a value only if it actually occurs in this cited segment.
+                line_start = raw.rfind(b"\n", 0, start) + 1
+                line_end = raw.find(b"\n", end) if end is not None else -1
+                rows = raw[line_start:line_end if line_end >= 0 else None]
+                for line in (rows or cited.encode()).splitlines():
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and isinstance(row.get("field"), str):
+                        value = row.get("value")
+                        if isinstance(value, str) and value and value in cited:
+                            facts.setdefault(index, {})[row["field"]] = value
+        timestamp = datetime.now(timezone.utc).isoformat()
+        results = []
+        for index, chunk in enumerate(grounding.grounding_chunks or []):
+            web = chunk.web
+            if not web or not web.uri:
+                continue
+            host = (urlsplit(web.uri).hostname or "").lower()
+            domain = host
+            if host == "vertexaisearch.cloud.google.com":
+                domain = (web.domain or web.title or "").strip().lower()
+            if allowed_domains is not None and not any(
+                domain == d or domain.endswith("." + d) for d in allowed_domains
+            ):
+                continue
+            results.append(LiveOfficialEvidence(
+                title=web.title or domain, url=web.uri, domain=domain, category=category,
+                snippet="\n".join(fragments.get(index, [])), retrieved_at=timestamp,
+                extracted_facts=facts.get(index, {}),
+            ))
+        return results[:max_results]
+
+
+def _first_match(text: str, names: tuple[str, ...]) -> int | None:
+    positions = []
+    for name in names:
+        if name.isascii():
+            match = re.search(r"\b" + re.escape(name) + r"\b", text, re.ASCII | re.IGNORECASE)
+            if match:
+                positions.append(match.start())
+        elif name in text:
+            positions.append(text.index(name))
+    return min(positions, default=None)
+
+
+def _magnet(topic: str, countries: list[str], schools: list[str]) -> str:
+    if "ucl" in schools:
+        return "MAGNET-03"
+    if "HK" in countries and re.search("截止|ddl", topic, re.I):
+        return "MAGNET-05"
+    if re.search(r"QS\s*50\s*[-–—至]\s*100", topic, re.I):
+        return "MAGNET-02"
+    if re.search("留服|DIY|网站", topic, re.I):
+        return "MAGNET-06"
+    if "HK" in countries:
+        return "MAGNET-04"
+    return "MAGNET-01" if "UK" in countries else "MAGNET-06"
+
+
+class LiveOfficialResearcher:
+    def __init__(
+        self, kb: KnowledgeBase | None = None, search_backend: LiveSearchBackend | None = None,
+    ):
+        self.kb = kb if kb is not None else load_knowledge_base()
+        self.search_backend = search_backend
+
+    def detect_countries_and_schools(self, request: TopicRequest) -> tuple[list[str], list[str]]:
+        countries: dict[str, None] = {}
+        schools: dict[str, None] = {}
+        for text in [*request.target_countries, *request.target_schools, request.topic]:
+            matches = []
+            for country in self.kb.facts.countries:
+                code = country.country_code
+                names = (code, country.name_zh, country.name_en, *_COUNTRY_TERMS[code])
+                pos = _first_match(text, names)
+                if pos is not None:
+                    matches.append((pos, code, ""))
+                for school in country.universities:
+                    names = (school.school_id, school.name_zh, school.name_en, *school.aliases)
+                    pos = _first_match(text, names)
+                    if pos is not None:
+                        matches.append((pos, code, school.school_id))
+            for _, code, school_id in sorted(matches, key=lambda match: match[0]):
+                countries[code] = None
+                if school_id:
+                    schools[school_id] = None
+        return list(countries), list(schools)
+
+    def research(
+        self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
+    ) -> MergedResearchBundle:
+        countries, schools = self.detect_countries_and_schools(request)
+        targets = self.kb.get_official_research_targets(countries or None, schools or None)
+        local = {}
+        for country in self.kb.facts.countries:
+            if country.country_code in countries:
+                local.update({p.policy_id: p.summary for p in country.national_policies})
+            for school in country.universities:
+                if school.school_id in schools and school.annual_cost_cny != "详见官网或国家区间":
+                    local[f"{school.school_id}_annual_cost"] = school.annual_cost_cny
+        local.update(local_fact_overrides or {})
+        notes = []
+        evidence: list[LiveOfficialEvidence] = []
+        succeeded = self.search_backend is not None
+        if self.search_backend is not None:
+            sites = list(dict.fromkeys(d for ds in targets.university_domains.values() for d in ds))
+            context = " ".join([request.topic, *countries, *schools])
+            fields = ", ".join(local)
+            for category, domains, intent in (
+                (_ADMISSIONS, sites, "最新院校招生要求及费用"),
+                (_POLICY, targets.policy_domains, "最新政府移民与教育政策"),
+                (_NEWS, None, "最新留学政策与新闻"),
+            ):
+                try:
+                    evidence.extend(self.search_backend.search(
+                        f"{context} {intent}。适用时复用以下字段名：{fields}",
+                        allowed_domains=domains, category=category,
+                    ))
+                except Exception as exc:
+                    notes.append(f"{category}: {exc}")
+                    succeeded = False
+        else:
+            notes.append("未配置联网检索后端，本地事实待官网核验。")
+        priority = {_POLICY: 0, _ADMISSIONS: 1, _NEWS: 2}
+        live = {}
+        for item in sorted(evidence, key=lambda ev: priority[ev.category]):
+            for key, value in item.extracted_facts.items():
+                live.setdefault(key, (value, item.url, item.retrieved_at))
+        resolved = []
+        for key in dict.fromkeys([*local, *live]):
+            value, url, timestamp = live.get(key, (None, None, None))
+            resolved.append(self.kb.resolve_fact_with_official_live(
+                key, local.get(key, value), value, url, timestamp,
+            ))
+        return MergedResearchBundle(
+            topic=request.topic, country_codes=countries, school_ids=schools,
+            official_targets=targets, live_evidences=evidence, resolved_facts=resolved,
+            conflicts_found=[f.conflict_record for f in resolved if f.conflict_detected and f.conflict_record],
+            matched_case_ids=[c.case_id for c in self.kb.get_cases() if c.country_code in countries][:3],
+            matched_insight_ids=[i.insight_id for i in self.kb.get_contrarian_insights()
+                                 if any(c in countries for c in i.country_codes)][:5],
+            recommended_magnet_id=_magnet(request.topic, countries, schools) if request.include_lead_magnet else None,
+            live_search_succeeded=succeeded, research_notes=notes,
+        )
