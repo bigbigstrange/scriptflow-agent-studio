@@ -1,0 +1,1238 @@
+meta:
+  version: "0.1.0"
+  updated_at: "2026-12-10"
+  organization_hierarchy: "country -> university"
+  fact_grounding_rule: "政策、费用和门槛需有事实依据，使用前实时检索政府及院校官网；有冲突时采用官网实时值并标记本地条目过期。"
+verification_policy:
+  require_live_official_fetch: true
+  conflict_resolution_rule: "official_live_overrides_local"
+  priority_order: ["official_government_and_university_live","authoritative_exam_and_ranking_live","verified_study_abroad_news_live","local_static_asset"]
+  on_conflict_action: "adopt_official_live_and_flag_local_stale"
+  live_search_categories: ["university_official_admissions","government_immigration_and_education_policy","study_abroad_breaking_news"]
+  freshness_sensitive_fields: ["tuition","visa_rules","application_deadlines","admission_thresholds","scholarships","immigration_quotas","tax_levy"]
+countries:
+  - country_code: "UK"
+    name_zh: "英国"
+    name_en: "United Kingdom"
+    official_policy_sources:
+      - name: "UK Government / UKVI / DfE"
+        domain: "gov.uk"
+        category: "government_immigration_and_education_policy"
+      - name: "UCAS"
+        domain: "ucas.com"
+        category: "university_official_admissions"
+      - name: "UK Research and Innovation (UKRI)"
+        domain: "ukri.org"
+        category: "government_immigration_and_education_policy"
+      - name: "Office for Students (OfS)"
+        domain: "officeforstudents.org.uk"
+        category: "government_immigration_and_education_policy"
+      - name: "UKCISA"
+        domain: "ukcisa.org.uk"
+        category: "study_abroad_breaking_news"
+    annual_cost_summary_cny: "非伦敦40–50万元/年，伦敦硕士40–70万元/年。"
+    national_policies:
+      - policy_id: "uk_levy"
+        title: "英格兰国际学生税"
+        summary: "OfS按每名国际生每年£925向英格兰高校计征，各校每年前220人豁免（约20万英镑）。苏格兰、威尔士、北爱尔兰不适用。用于本土弱势学生助学金。按曼大约1.45万名国际生估算，年新增税负超1,300万英镑，全行业预计约£330m。涨学费、缩奖学金或提高门槛属于可能影响。26Fall/27Fall为实施前窗口。"
+        effective_date: "2028-08-01"
+        verified_official: true
+        key_numbers: ["£925/人/年","220人","2028/29学年"]
+      - policy_id: "ukri_budget"
+        title: "UKRI科研预算"
+        summary: "2026–27至2029–30四年合计386亿英镑。首年92亿英镑，较上年实际增长4.6%，其后约96亿、98亿、接近100亿英镑。重点为AI、量子、清洁能源、生命科学、先进制造，以及博士培养和高成长创新企业。"
+        effective_date: "2026–27至2029–30财年"
+        verified_official: true
+        key_numbers: ["386亿英镑（£38.6B）","92亿英镑","4.6%"]
+      - policy_id: "ucas_cycle"
+        title: "26Cycle早申与个人陈述"
+        summary: "截至2025-10-15共79,160份（+7.4%），本土54,820人，国际生超2.4万（+11%），大陆5,750人（+15.7%）。账本列常规1月29日、补录7月4日，须按当季UCAS核对。2026季PS改为学术兴趣、学习准备、职业规划三问；G5热门专业常需LNAT/TSA/TMUA。"
+        effective_date: "2026申请季"
+        verified_official: false
+        key_numbers: ["79,160","5,750","15.7%"]
+      - policy_id: "uk_finances"
+        title: "高校财政与签证担保金"
+        summary: "OfS报告预计2023–24学年40%高校赤字，43所连续三年亏损。UKVI自2025年1月上调学签生活费担保金约10%。"
+        effective_date: "2023–24学年；2025-01"
+        verified_official: false
+        key_numbers: ["40%","43所","约10%"]
+      - policy_id: "uk_g5"
+        title: "26Fall G5硕士申请"
+        summary: "陆本985/211均分85+常见，双非部分要求90–93+。推荐信要求推荐人上传，关注先修课，牛剑首轮在10月中旬。以项目页面核对。"
+        effective_date: "26Fall"
+        verified_official: false
+        key_numbers: ["85+","90–93+"]
+      - policy_id: "uk_phd"
+        title: "博士学制、试用期与套磁"
+        summary: "官方3–4年，化学、生物实验类常4–5年，文史约3年，多数3.5–5.5年毕业，签证期后常有4–6个月缓冲。首年底Probation Review审核修订的研究计划、综述和初步成果，未过可能转硕或终止。通常相关硕士Merit（80–85），G5常需Distinction（85–90+）；直博参考双一流90+及SCI/SSCI。理工雅思6.5(6.0)/托福90+，文科7.0(6.5)/托福100+。英硕毕业2年内多校可豁免语言，部分要求英语国家满3年。主副导师制，同院一次联系一位，10–14天无回复再换。提前12–18个月，用1页CV和研究计划大纲。"
+        effective_date: "按项目核对"
+        verified_official: false
+        key_numbers: ["3–4年","4–5年","10–14天"]
+      - policy_id: "uk_psw"
+        title: "毕业工签时长"
+        summary: "HC1333载明毕业生工签由24个月缩至18个月，企业招聘周期3–6个月，可能只余一次完整秋招。"
+        effective_date: "2027-01"
+        verified_official: true
+        key_numbers: ["24个月","18个月"]
+    visa_and_employment:
+      graduate_route: "见uk_psw。"
+      employment: "ISE约120万份申请竞争1.7万个岗位，约70份申请/岗，录取率约1.4%。英国总体院校录取率75.1%，中国学生约51.1%，两者为升学统计。"
+      employer_preferences: "High Fliers 2025前五为伯明翰、曼大、诺丁汉、华威、布里斯托。两段及以上英国本地实习者求职成功率高出47%。"
+      recognition: "QS50–100样本：回国为布里斯托>华威≈伯明翰>利兹>格拉斯哥>谢菲尔德>杜伦>诺丁汉；本土为杜伦>华威>布里斯托>谢菲尔德>伯明翰>利兹>格拉斯哥>诺丁汉；性价比为杜伦>华威>诺丁汉>谢菲尔德>利兹>格拉斯哥>伯明翰>布里斯托。"
+    universities:
+      - school_id: "oxford"
+        name_zh: "牛津大学"
+        name_en: "University of Oxford"
+        aliases: ["牛津","Oxford","Oxbridge"]
+        official_domains: ["ox.ac.uk"]
+        admissions_urls: ["https://www.ox.ac.uk/admissions"]
+        ranking_and_tier_note: "科研第一梯队，国内HR样本最高档"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["牛剑经济/CS均分约88，双非90+配国家级竞赛/论文"]
+        flagship_programs: ["金三角生物交叉"]
+        special_rules: ["社科新增5000字Writing Sample","Clarendon博士奖可在申博时勾选参评"]
+      - school_id: "cambridge"
+        name_zh: "剑桥大学"
+        name_en: "University of Cambridge"
+        aliases: ["剑桥","Cambridge","Oxbridge"]
+        official_domains: ["cam.ac.uk"]
+        admissions_urls: ["https://www.undergraduate.study.cam.ac.uk","https://www.postgraduate.study.cam.ac.uk"]
+        ranking_and_tier_note: "科研第一梯队，国内HR样本最高档"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["牛剑经济/CS均分约88，双非90+配国家级竞赛/论文","经济系雅思8.0","数据科学要求机器学习与高阶统计先修课"]
+        flagship_programs: ["金三角生物交叉"]
+        special_rules: []
+      - school_id: "imperial"
+        name_zh: "帝国理工学院"
+        name_en: "Imperial College London"
+        aliases: ["帝国理工","IC","Imperial"]
+        official_domains: ["imperial.ac.uk"]
+        admissions_urls: ["https://www.imperial.ac.uk/study/apply"]
+        ranking_and_tier_note: "科研第一梯队，国内HR样本顶级"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["商学院新增方向限计算机/数学背景","商科211均分85%+，双非基本不收"]
+        flagship_programs: ["AI有30+活跃研究小组","合成生物学"]
+        special_rules: ["本科常考TMUA等加试","商科面试及1封学术和1封职业推荐信，申请费£90–£150"]
+      - school_id: "lse"
+        name_zh: "伦敦政治经济学院"
+        name_en: "London School of Economics and Political Science"
+        aliases: ["LSE","伦政经"]
+        official_domains: ["lse.ac.uk"]
+        admissions_urls: ["https://www.lse.ac.uk/study-at-lse"]
+        ranking_and_tier_note: "国内HR样本顶级"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["经济金融985需90+，双非需前5%证明","跨申相关课程学分≥30%，雅思7.0起"]
+        flagship_programs: ["经济金融"]
+        special_rules: ["PS缩至800字","博士奖可在申博时勾选"]
+      - school_id: "ucl"
+        name_zh: "伦敦大学学院"
+        name_en: "University College London"
+        aliases: ["UCL","伦大学院"]
+        official_domains: ["ucl.ac.uk"]
+        admissions_urls: ["https://www.ucl.ac.uk/prospective-students"]
+        ranking_and_tier_note: "科研第二梯队，国内HR样本顶级"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["商科与CS严卡List，均分87，Priority List清北复交可降2分"]
+        flagship_programs: ["计算机科学","建筑","语言学","生化工程"]
+        special_rules:
+          - "取消8周语言班，保留12周（雅思6.5起）"
+          - "本科CS 283申13录（4.59%），建筑140申9录（6.43%），纯艺79申9录（11.39%），商业统计与管理155申18录（11.61%），数据科学177申23录（12.99%）"
+          - "实验语言学90.9%，应用医学92.7%，BEng生化工程93.2%，BA语言学97.4%，古典考古、Classics、Dutch/Scandinavian with Management及MEng生化工程100.0%"
+      - school_id: "kcl"
+        name_zh: "伦敦国王学院"
+        name_en: "King's College London"
+        aliases: ["KCL","王爱曼华-王"]
+        official_domains: ["kcl.ac.uk"]
+        admissions_urls: ["https://www.kcl.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队，伦敦核心产学研，王爱曼华"
+        annual_cost_cny: "45–70万元/年"
+        admission_thresholds: []
+        flagship_programs: ["政治、国关、传媒、心理全英前5","自建医学院"]
+        special_rules: []
+      - school_id: "edinburgh"
+        name_zh: "爱丁堡大学"
+        name_en: "University of Edinburgh"
+        aliases: ["爱丁堡","爱大","王爱曼华-爱"]
+        official_domains: ["ed.ac.uk"]
+        admissions_urls: ["https://www.ed.ac.uk/studying"]
+        ranking_and_tier_note: "科研第二梯队，王爱曼华"
+        annual_cost_cny: "55–60万元/年"
+        admission_thresholds: []
+        flagship_programs: ["CS/AI、生物医学","信息学院与阿兰·图灵研究所节点"]
+        special_rules: ["本科4年制","苏格兰不适用英格兰国际学生税"]
+      - school_id: "manchester"
+        name_zh: "曼彻斯特大学"
+        name_en: "University of Manchester"
+        aliases: ["曼大","王爱曼华-曼"]
+        official_domains: ["manchester.ac.uk"]
+        admissions_urls: ["https://www.manchester.ac.uk/study"]
+        ranking_and_tier_note: "科研第二梯队，雇主声誉全英前5，王爱曼华"
+        annual_cost_cny: "约55万元/年"
+        admission_thresholds: []
+        flagship_programs: ["MBS商科全英第8","材料与工科"]
+        special_rules: ["按约1.45万名国际生估算，年税负增加超1300万英镑"]
+      - school_id: "warwick"
+        name_zh: "华威大学"
+        name_en: "University of Warwick"
+        aliases: ["华威","WBS","王爱曼华-华"]
+        official_domains: ["warwick.ac.uk"]
+        admissions_urls: ["https://warwick.ac.uk/study"]
+        ranking_and_tier_note: "26QS第74，王爱曼华"
+        annual_cost_cny: "45–50万元/年"
+        admission_thresholds: []
+        flagship_programs: ["WBS商科与经济，源文档列FT商学院全球第3"]
+        special_rules: []
+      - school_id: "bristol"
+        name_zh: "布里斯托大学"
+        name_en: "University of Bristol"
+        aliases: ["布里斯托","布大"]
+        official_domains: ["bristol.ac.uk"]
+        admissions_urls: ["https://www.bristol.ac.uk/study"]
+        ranking_and_tier_note: "科研第二梯队，样本回国认可度居首"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["量子技术"]
+        special_rules: []
+      - school_id: "birmingham"
+        name_zh: "伯明翰大学"
+        name_en: "University of Birmingham"
+        aliases: ["伯明翰","伯大"]
+        official_domains: ["birmingham.ac.uk"]
+        admissions_urls: ["https://www.birmingham.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队；High Fliers 2025雇主青睐榜第一"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["年均300+场企业专场招聘"]
+      - school_id: "leeds"
+        name_zh: "利兹大学"
+        name_en: "University of Leeds"
+        aliases: ["利兹"]
+        official_domains: ["leeds.ac.uk"]
+        admissions_urls: ["https://www.leeds.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+      - school_id: "southampton"
+        name_zh: "南安普顿大学"
+        name_en: "University of Southampton"
+        aliases: ["南安普顿","南安"]
+        official_domains: ["southampton.ac.uk"]
+        admissions_urls: ["https://www.southampton.ac.uk/study"]
+        ranking_and_tier_note: "科研第二梯队"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+      - school_id: "durham"
+        name_zh: "杜伦大学"
+        name_en: "Durham University"
+        aliases: ["杜伦"]
+        official_domains: ["durham.ac.uk"]
+        admissions_urls: ["https://www.durham.ac.uk/study"]
+        ranking_and_tier_note: "QS50–100样本本土认可度及性价比居首"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+      - school_id: "glasgow"
+        name_zh: "格拉斯哥大学"
+        name_en: "University of Glasgow"
+        aliases: ["格拉斯哥","格拉"]
+        official_domains: ["gla.ac.uk"]
+        admissions_urls: ["https://www.gla.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["苏格兰不适用英格兰国际学生税"]
+      - school_id: "sheffield"
+        name_zh: "谢菲尔德大学"
+        name_en: "University of Sheffield"
+        aliases: ["谢菲尔德","谢菲"]
+        official_domains: ["sheffield.ac.uk"]
+        admissions_urls: ["https://www.sheffield.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["先进制造与产教融合"]
+        special_rules: []
+      - school_id: "nottingham"
+        name_zh: "诺丁汉大学"
+        name_en: "University of Nottingham"
+        aliases: ["诺丁汉"]
+        official_domains: ["nottingham.ac.uk"]
+        admissions_urls: ["https://www.nottingham.ac.uk/studywithus"]
+        ranking_and_tier_note: "科研第三梯队，High Fliers 2025雇主青睐榜第三"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+      - school_id: "cranfield"
+        name_zh: "克兰菲尔德大学"
+        name_en: "Cranfield University"
+        aliases: ["克兰菲尔德"]
+        official_domains: ["cranfield.ac.uk"]
+        admissions_urls: ["https://www.cranfield.ac.uk/study"]
+        ranking_and_tier_note: "科研第三梯队"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["先进制造与产教融合"]
+        special_rules: ["仅设研究生"]
+  - country_code: "HK"
+    name_zh: "中国香港"
+    name_en: "Hong Kong SAR"
+    official_policy_sources:
+      - name: "Hong Kong Education Bureau (EDB)"
+        domain: "edb.gov.hk"
+        category: "government_immigration_and_education_policy"
+      - name: "University Grants Committee (UGC)"
+        domain: "ugc.edu.hk"
+        category: "government_immigration_and_education_policy"
+      - name: "Hong Kong Immigration Department (IANG)"
+        domain: "immd.gov.hk"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "港硕学费15–30万元，一年总花费25–35万元；跨国比较区间约30–40万元/年。"
+    national_policies:
+      - policy_id: "hk_intake"
+        title: "非本地学额与申请画像"
+        summary: "2025教育局数据：八大非本地生17,161人，占本地学额23.2%，规划配额40%。港三录取中985/211约80%，深大、广大等有地域优势。自测参考：本科背景30%+GPA 30%+语言20%+实习科研10%+文书推荐10%，属于定位工具。"
+        effective_date: "2025"
+        verified_official: false
+        key_numbers: ["17,161","23.2%","40%"]
+      - policy_id: "hk_rounds"
+        title: "26Fall招生节奏"
+        summary: "港大、港中文、港科大商学院常分3–4轮，前两轮发60%–70%名额，首轮10月中至11月初，第二轮12月底至次年1月初，第三轮2–4月。单一截止项目多在9–10月开放、次年1–6月截止。"
+        effective_date: "26Fall"
+        verified_official: false
+        key_numbers: ["3–4轮","60%–70%"]
+      - policy_id: "hk_switch"
+        title: "跨专业申请"
+        summary: "八大逾60个硕士项目接受任何本科背景。参考GPA 3.3/4.0+，提前12个月补数学或编程等先修课程，相关实习不少于3个月，说明转专业动机与职业规划。港三侧重综合、实习和职业故事。"
+        effective_date: "按项目核对"
+        verified_official: false
+        key_numbers: ["60+","3.3/4.0+","3个月"]
+    visa_and_employment:
+      iang: "本地毕业后2年IANG，读书和工作满7年可申永居，配偶和18岁以下子女可随行。"
+      recruitment: "秋季入学可覆盖当年9–10月秋招、次年2–3月春招与毕业后秋招。"
+      salary: "UGC约2万毕业生调查：八大平均年薪30.3万港币，港大37万港币。CTgoodjobs 2024调查预计月薪18,317港币，不计奖金双薪。"
+      recognition: "中留服认证不标一年制，须全日制面授并满足在港停留要求。"
+    universities:
+      - school_id: "hku"
+        name_zh: "香港大学"
+        name_en: "The University of Hong Kong"
+        aliases: ["港大","HKU"]
+        official_domains: ["hku.hk"]
+        admissions_urls: ["https://admissions.hku.hk","https://www.hkubs.hku.hk"]
+        ranking_and_tier_note: "港三"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["法学IB由37升至39，商科及文律双学位40，A-Level多为3A*–4A*，SAT实际多1500+","BGLIS托福100+/雅思7.5+"]
+        flagship_programs: ["法律、医学、商科与FinTech","BGLIS创领未来学士：AI、人文与商业","26Fall MBI生物医学创新硕士","MSc CS通用方向接受跨申"]
+        special_rules:
+          - "BGLIS自资学费HK$468,000/年，四年含生活费超250万港币，超修/重修每6学分HK$46,800"
+          - "约40人/届，独立申请，多轮面试及评估营，香港筑基、环球学习、全年实习、毕设可抵硕课，最快5年本硕"
+          - "自动评奖：Full Ride含津贴、100%、50%、25% Dean's Award"
+          - "MBI含技术管理、创业、数据科学与产品开发，细分细胞分子技术及数字健康，组队做融资方案，对接港交所18A章，接受生医、CS/工程和商科背景"
+          - "多数单一截止专业1–4月截止"
+      - school_id: "cuhk"
+        name_zh: "香港中文大学"
+        name_en: "The Chinese University of Hong Kong"
+        aliases: ["港中文","CUHK"]
+        official_domains: ["cuhk.edu.hk"]
+        admissions_urls: ["https://admission.cuhk.edu.hk","https://www.gs.cuhk.edu.hk"]
+        ranking_and_tier_note: "港三"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["人文与交叉","会计设无基础预科班"]
+        special_rules: ["商学院多分轮，会计曾提前4个月关闭，多数单一截止专业1–4月截止"]
+      - school_id: "hkust"
+        name_zh: "香港科技大学"
+        name_en: "The Hong Kong University of Science and Technology"
+        aliases: ["港科大","港科","HKUST"]
+        official_domains: ["hkust.edu.hk"]
+        admissions_urls: ["https://join.hkust.edu.hk","https://fytgs.hkust.edu.hk"]
+        ranking_and_tier_note: "港三"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["录取画像中有核心论文者约65%"]
+        flagship_programs: ["AI与CS","金融科技三级模块含Python和区块链工作坊"]
+        special_rules: ["商学院多分轮，单一截止专业多集中1–2月"]
+      - school_id: "cityu"
+        name_zh: "香港城市大学"
+        name_en: "City University of Hong Kong"
+        aliases: ["港城大","CityU"]
+        official_domains: ["cityu.edu.hk"]
+        admissions_urls: ["https://www.cityu.edu.hk/admissions"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["单一截止项目多在3–6月"]
+      - school_id: "polyu"
+        name_zh: "香港理工大学"
+        name_en: "The Hong Kong Polytechnic University"
+        aliases: ["港理工","PolyU"]
+        official_domains: ["polyu.edu.hk"]
+        admissions_urls: ["https://www.polyu.edu.hk/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["截止时间分散在2–6月"]
+      - school_id: "hkbu"
+        name_zh: "香港浸会大学"
+        name_en: "Hong Kong Baptist University"
+        aliases: ["港浸会","HKBU"]
+        official_domains: ["hkbu.edu.hk"]
+        admissions_urls: ["https://admissions.hkbu.edu.hk"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["单一截止项目多在3–6月"]
+      - school_id: "lingnan"
+        name_zh: "香港岭南大学"
+        name_en: "Lingnan University"
+        aliases: ["岭南大学","LU"]
+        official_domains: ["ln.edu.hk"]
+        admissions_urls: ["https://www.ln.edu.hk/admissions"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["多在3–6月截止","部分专业接受双一流本科用考研英语替代雅思或托福，以当季招生页为准"]
+      - school_id: "eduhk"
+        name_zh: "香港教育大学"
+        name_en: "The Education University of Hong Kong"
+        aliases: ["港教大","EdUHK"]
+        official_domains: ["eduhk.hk"]
+        admissions_urls: ["https://www.eduhk.hk/acadprog"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["分批录取：首轮11月中至2月初，二轮2月底至4月初，三轮视余位至5–6月"]
+  - country_code: "SG"
+    name_zh: "新加坡"
+    name_en: "Singapore"
+    official_policy_sources:
+      - name: "Ministry of Education Singapore (MOE)"
+        domain: "moe.gov.sg"
+        category: "government_immigration_and_education_policy"
+      - name: "Ministry of Manpower Singapore (MOM / COMPASS)"
+        domain: "mom.gov.sg"
+        category: "government_immigration_and_education_policy"
+      - name: "A*STAR SINGA"
+        domain: "a-star.edu.sg"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "部分项目约25–35万元/年。"
+    national_policies: []
+    visa_and_employment:
+      employment: "南洋理工新增方向对接紧缺职业清单及绿色、数字化战略，工作准证政策查MOM。"
+    universities:
+      - school_id: "nus"
+        name_zh: "新加坡国立大学"
+        name_en: "National University of Singapore"
+        aliases: ["新国立","NUS"]
+        official_domains: ["nus.edu.sg"]
+        admissions_urls: ["https://www.nus.edu.sg/oam","https://nusgs.nus.edu.sg"]
+        ranking_and_tier_note: "新二，生命科学全球前10"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["关注论文、竞赛与专业纵深"]
+        flagship_programs: ["商科、FinTech、AI、CS、生命科学"]
+        special_rules: []
+      - school_id: "ntu"
+        name_zh: "南洋理工大学"
+        name_en: "Nanyang Technological University"
+        aliases: ["南洋理工","NTU"]
+        official_domains: ["ntu.edu.sg"]
+        admissions_urls: ["https://www.ntu.edu.sg/admissions"]
+        ranking_and_tier_note: "新二"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["25Fall申请+90%，录取+103%，整体录取率仅微升4%","985/211占73%（同比+6%），双非降1.6%，平均GPA约3.4，雅思均分6.5升至6.8，6.5–7.0占60%，GRE/GMAT可选后提交率19.2%"]
+        flagship_programs: ["人文与交叉","26Fall新增11个项目含3个AI+方向"]
+        special_rules: ["2025/26研究生15,729人，五年+65%","全日制13,602人（同比+31%），授课硕士11,457人（+27%），理工扩招26.9%","增幅排序为理学院、工学院、计算机与数据科学学院、商学院，源文档列理、商、CS/DS接近或超200%"]
+  - country_code: "AU"
+    name_zh: "澳大利亚"
+    name_en: "Australia"
+    official_policy_sources:
+      - name: "Australian Department of Home Affairs (MD115 / Subclass 500 / 485)"
+        domain: "homeaffairs.gov.au"
+        category: "government_immigration_and_education_policy"
+      - name: "Australian Department of Education (NPL / NOSC)"
+        domain: "education.gov.au"
+        category: "government_immigration_and_education_policy"
+      - name: "TEQSA"
+        domain: "teqsa.gov.au"
+        category: "government_immigration_and_education_policy"
+      - name: "Study Australia"
+        domain: "studyaustralia.gov.au"
+        category: "study_abroad_breaking_news"
+    annual_cost_summary_cny: "约30–40万元/年，多读一年约增加40–60万元。"
+    national_policies:
+      - policy_id: "au_md115"
+        title: "MD115境外500类学生签证审理顺序"
+        summary: "替代MD111，按所申院校年度国际新生配额NOSC使用率排优先级。Priority 1：<80%；Priority 2：80–115%；Priority 3：>115%。不按专业排队，慢档不会自动拒签。博士、研究型硕士、TAFE、中小学、独立ELICOS、TNE、太平洋岛国/东帝汶学生及政府奖学金生优先。"
+        effective_date: "年度周期11月15日至次年11月14日"
+        verified_official: true
+        key_numbers: ["<80%","80-115%",">115%"]
+      - policy_id: "au_education"
+        title: "2025教育立法修正案"
+        summary: "放弃硬性人数上限，ATEC与NPL调节。教育部预计2026年国际生约29.5万。禁止境内转学中介佣金，严查学校换壳，TEQSA统管海外分校与合作办学。"
+        effective_date: "2025年法案"
+        verified_official: true
+        key_numbers: ["29.5万"]
+      - policy_id: "au_priority_fields"
+        title: "紧缺行业与财政投入"
+        summary: "5年建设120万套住房及配套基建；幼教投入50亿澳元，含36亿薪资补贴与10亿扩建；医护、可再生能源与矿业也在账本中列为紧缺方向。"
+        effective_date: "按当期预算核对"
+        verified_official: false
+        key_numbers: ["120万套","50亿澳元"]
+      - policy_id: "au_485"
+        title: "485毕业工签学制要求"
+        summary: "账本要求在澳完成至少两个学术年度的CRICOS注册课程；一年制单独就读无法满足，两年制需核验课程。1年与1.5年可正常留服认证，个别国内岗位要求两年制。跨专业补基础、Extension/Advanced研究与实习会延长学制。"
+        effective_date: "按当季移民局说明核对"
+        verified_official: false
+        key_numbers: ["2个学术年度","2–4年"]
+    visa_and_employment:
+      student_visa: "账本载500类申请费由710升至1,600澳元，2025技术移民配额13万。建议提前10–12个月，语言班易满。"
+      graduate_visa: "485 GWS/PSW及期限依当期规则核验，见au_485。"
+      employment: "查各校Handbook的Assessment与强制实习。"
+    universities:
+      - school_id: "unimelb"
+        name_zh: "墨尔本大学"
+        name_en: "The University of Melbourne"
+        aliases: ["墨大","墨尔本","UniMelb"]
+        official_domains: ["unimelb.edu.au"]
+        admissions_urls: ["https://study.unimelb.edu.au"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["不接受中国高考直录，普高须先读预科","A-Level、IB、美高+AP可直录","设计、艺术、音乐须3–5个完整项目作品集及面试，生物医学有化学A等单科先修要求"]
+        flagship_programs: []
+        special_rules: ["Melbourne Model要求25%跨学科广度课程，19个研究生院提供400+硕士"]
+      - school_id: "usyd"
+        name_zh: "悉尼大学"
+        name_en: "The University of Sydney"
+        aliases: ["悉大","USYD"]
+        official_domains: ["sydney.edu.au"]
+        admissions_urls: ["https://www.sydney.edu.au/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "25学年人文社科学费16–24万元，商科21–29万元，悉尼生活费12万元+/年"
+        admission_thresholds: ["商科对211多要求80+"]
+        flagship_programs: ["IT含12周行业项目","健康数据科学适合工转医，起薪约12万澳元"]
+        special_rules: []
+      - school_id: "unsw"
+        name_zh: "新南威尔士大学"
+        name_en: "UNSW Sydney"
+        aliases: ["新南","UNSW"]
+        official_domains: ["unsw.edu.au"]
+        admissions_urls: ["https://www.unsw.edu.au/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["商科对211多要求80+"]
+        flagship_programs: ["可再生能源列入CSOL、带EA认证","会计Extension两年"]
+        special_rules: ["工程强制60天实习"]
+      - school_id: "anu"
+        name_zh: "澳大利亚国立大学"
+        name_en: "Australian National University"
+        aliases: ["澳国立","ANU"]
+        official_domains: ["anu.edu.au"]
+        admissions_urls: ["https://www.anu.edu.au/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["设25%减免"]
+      - school_id: "uq"
+        name_zh: "昆士兰大学"
+        name_en: "The University of Queensland"
+        aliases: ["昆士兰","UQ"]
+        official_domains: ["uq.edu.au"]
+        admissions_urls: ["https://study.uq.edu.au"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["TESOL雅思6.5可申"]
+        flagship_programs: ["会计本专业1.5年、跨专业2年","TESOL"]
+        special_rules: ["设25%减免"]
+      - school_id: "monash"
+        name_zh: "蒙纳士大学"
+        name_en: "Monash University"
+        aliases: ["蒙纳士","莫纳什","Monash"]
+        official_domains: ["monash.edu"]
+        admissions_urls: ["https://www.monash.edu/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["国际领导力奖学金可全免"]
+      - school_id: "uwa"
+        name_zh: "西澳大学"
+        name_en: "The University of Western Australia"
+        aliases: ["西澳","UWA"]
+        official_domains: ["uwa.edu.au"]
+        admissions_urls: ["https://www.uwa.edu.au/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["采矿对接BHP与力拓"]
+        special_rules: ["账本列偏远地区移民加分15分，依当期官网核验"]
+      - school_id: "uts"
+        name_zh: "悉尼科技大学"
+        name_en: "University of Technology Sydney"
+        aliases: ["UTS","悉尼科大"]
+        official_domains: ["uts.edu.au"]
+        admissions_urls: ["https://www.uts.edu.au/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["2年加速护理"]
+        special_rules: []
+      - school_id: "rmit"
+        name_zh: "皇家墨尔本理工大学"
+        name_en: "RMIT University"
+        aliases: ["RMIT","皇家墨尔本理工"]
+        official_domains: ["rmit.edu.au"]
+        admissions_urls: ["https://www.rmit.edu.au/study-with-us"]
+        ranking_and_tier_note: "连续5年QS设计前20"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["网络安全硕士不限背景"]
+        flagship_programs: ["网络安全硕士具ACS认证","设计"]
+        special_rules: []
+  - country_code: "NZ"
+    name_zh: "新西兰"
+    name_en: "New Zealand"
+    official_policy_sources:
+      - name: "Immigration New Zealand (INZ / Green List)"
+        domain: "immigration.govt.nz"
+        category: "government_immigration_and_education_policy"
+      - name: "Education New Zealand"
+        domain: "studywithnewzealand.govt.nz"
+        category: "study_abroad_breaking_news"
+    annual_cost_summary_cny: "详见官网或国家区间"
+    national_policies:
+      - policy_id: "nz_work_hours"
+        title: "国际教育促进增长计划：学期内工作权"
+        summary: "新批合格学签由每周20小时增至25小时，假期仍可全职。旧签不自动升级，须申请VoC，费用约325纽币。扩及获批短期交换/游学项目。"
+        effective_date: "2025-11-03"
+        verified_official: true
+        key_numbers: ["20小时/周","25小时/周","约325纽币"]
+    visa_and_employment:
+      wages: "源文档列最低时薪23.15纽币（约108元人民币），使用前核验当期数值。"
+      green_list: "IT/AI缺口约1.2万，AI年薪中位9.5万纽币，资深15万+。注册护士缺口约8,500，起薪6.5万，工作3年约8万，属紧缺方向。土木基建对接奥克兰轻轨与机场项目。"
+    universities:
+      - school_id: "auckland"
+        name_zh: "奥克兰大学"
+        name_en: "The University of Auckland"
+        aliases: ["奥克兰","UoA"]
+        official_domains: ["auckland.ac.nz"]
+        admissions_urls: ["https://www.auckland.ac.nz/en/study.html"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["土木工程与基建"]
+        special_rules: []
+      - school_id: "canterbury"
+        name_zh: "坎特伯雷大学"
+        name_en: "University of Canterbury"
+        aliases: ["坎特伯雷","UC NZ"]
+        official_domains: ["canterbury.ac.nz"]
+        admissions_urls: ["https://www.canterbury.ac.nz/study"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["土木工程与基建"]
+        special_rules: []
+  - country_code: "US"
+    name_zh: "美国"
+    name_en: "United States"
+    official_policy_sources:
+      - name: "Common App"
+        domain: "commonapp.org"
+        category: "university_official_admissions"
+      - name: "U.S. Department of State Visas"
+        domain: "travel.state.gov"
+        category: "government_immigration_and_education_policy"
+      - name: "U.S. Bureau of Industry and Security (BIS / EAR)"
+        domain: "bis.gov"
+        category: "government_immigration_and_education_policy"
+      - name: "USCIS (OPT / H-1B)"
+        domain: "uscis.gov"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "通常50–60万元+/年，顶级商科/MBA可超100万元/年。"
+    national_policies:
+      - policy_id: "us_cycle"
+        title: "26Fall标化与早申"
+        summary: "Common App账号437万（+13%），中国学生超1.6万（+6%）。哈佛/MIT/哥大录取不足4%，耶鲁不足5%，波士顿大学从18.3%降至14%。提交SAT/ACT者增11%，SAT均分由2020年的1350升至1420；8所藤校中7所恢复或采用Test-Flexible，普林斯顿明确恢复。早申人数+7%、常规-1%，藤校早申录取率常为常规2–3倍，圣路易斯华盛顿ED 25%/RD 8%。"
+        effective_date: "26Fall"
+        verified_official: false
+        key_numbers: ["437万","1420","2–3倍"]
+      - policy_id: "us_application_timeline"
+        title: "美本申请时间线"
+        summary: "8月前定8–12所ED/EA/RD名单，7–10月写主文书及补充文书，1–3月交Mid-Year Report，3–4月放榜，5月1日National College Decision Day，5–7月办I-20及签证。"
+        effective_date: "按当季招生页核对"
+        verified_official: false
+        key_numbers: ["8–12所","5月1日"]
+      - policy_id: "us_cc"
+        title: "社区大学转学路径"
+        summary: "全美1,500+所，两年制副学士，学费为四年制1/3–1/2。托福61–70可申，多有条件录取，小班授课。UC/CSU等转学协议依参与学校与专业要求修学分和维持GPA，常见3.2–3.5+，冲顶尖建议3.5+，最终获相同学士学位。"
+        effective_date: "按协议核对"
+        verified_official: false
+        key_numbers: ["1/3–1/2","3.2–3.5+"]
+      - policy_id: "transcript_review"
+        title: "成绩单六步解码"
+        summary: "初审约8分钟，成绩单占3–4分钟。先看总GPA，再看母校声誉和相对排名、3–4年走势、AP/IB/Honors及高阶课挑战度、选课与目标专业一致性及核心课GPA，最后和SAT/ACT/GRE/GMAT交叉验证。低分可结合重修及高阶课解释。"
+        effective_date: "按项目核对"
+        verified_official: false
+        key_numbers: ["8分钟","3–4分钟"]
+    visa_and_employment:
+      career: "AI起薪约12万美元，主要去向含头部科技公司；CS起薪8–10万美元，覆盖金融、医疗、游戏、软件等行业。独立AI专业重数学与竞赛，CS下设AI方向重编程基础。"
+      opt: "STEM OPT可长达36个月。"
+      screening: "STEM/AI项目需核对课程技术点、导师经费和适用的EAR要求。"
+    universities:
+      - school_id: "harvard"
+        name_zh: "哈佛大学"
+        name_en: "Harvard University"
+        aliases: ["哈佛","Harvard"]
+        official_domains: ["harvard.edu"]
+        admissions_urls: ["https://college.harvard.edu/admissions"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["源文档整体录取率约3.6%–4%，CDS Section C-International所列中国学生占比不足1%"]
+        flagship_programs: ["生物交叉"]
+        special_rules: ["本科Need-Blind，需CSS Profile家庭收入证明"]
+      - school_id: "mit"
+        name_zh: "麻省理工学院"
+        name_en: "Massachusetts Institute of Technology"
+        aliases: ["MIT","麻省理工"]
+        official_domains: ["mit.edu"]
+        admissions_urls: ["https://mitadmissions.org"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["录取率不足4%"]
+        flagship_programs: ["独立AI专业Course 6-4","生物交叉"]
+        special_rules: ["源文档列2024年CS Fellowship全球12席"]
+      - school_id: "stanford"
+        name_zh: "斯坦福大学"
+        name_en: "Stanford University"
+        aliases: ["斯坦福","Stanford"]
+        official_domains: ["stanford.edu"]
+        admissions_urls: ["https://admission.stanford.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["CS下设AI Track","生物交叉"]
+        special_rules: []
+      - school_id: "cmu"
+        name_zh: "卡耐基梅隆大学"
+        name_en: "Carnegie Mellon University"
+        aliases: ["CMU","卡梅"]
+        official_domains: ["cmu.edu"]
+        admissions_urls: ["https://www.cmu.edu/admission"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["源文档列CS有12门数学课"]
+        flagship_programs: ["独立BS in AI"]
+        special_rules: []
+      - school_id: "ucb"
+        name_zh: "加州大学伯克利分校"
+        name_en: "University of California, Berkeley"
+        aliases: ["UCB","伯克利","UC系统"]
+        official_domains: ["berkeley.edu","universityofcalifornia.edu"]
+        admissions_urls: ["https://admissions.berkeley.edu","https://admission.universityofcalifornia.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["EECS下设AI选项","生物交叉"]
+        special_rules: []
+      - school_id: "usc"
+        name_zh: "南加州大学"
+        name_en: "University of Southern California"
+        aliases: ["USC","南加大"]
+        official_domains: ["usc.edu"]
+        admissions_urls: ["https://admission.usc.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["商学院和会计学院首次试行ED，11月1日截止"]
+      - school_id: "yale"
+        name_zh: "耶鲁大学"
+        name_en: "Yale University"
+        aliases: ["耶鲁","Yale"]
+        official_domains: ["yale.edu"]
+        admissions_urls: ["https://admissions.yale.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["录取率不足5%，早申>10%，常规3.65%","允许用AP/IB替代标化"]
+        flagship_programs: []
+        special_rules: ["本科Need-Blind，需CSS Profile"]
+      - school_id: "brown"
+        name_zh: "布朗大学"
+        name_en: "Brown University"
+        aliases: ["布朗","Brown"]
+        official_domains: ["brown.edu"]
+        admissions_urls: ["https://admission.brown.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["ED 18%，RD 4%"]
+        flagship_programs: []
+        special_rules: []
+      - school_id: "rpi"
+        name_zh: "伦斯勒理工学院"
+        name_en: "Rensselaer Polytechnic Institute"
+        aliases: ["RPI","伦斯勒理工"]
+        official_domains: ["rpi.edu"]
+        admissions_urls: ["https://admissions.rpi.edu"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+  - country_code: "MO"
+    name_zh: "中国澳门"
+    name_en: "Macao SAR"
+    official_policy_sources:
+      - name: "Macao Education and Youth Development Bureau (DSEDJ)"
+        domain: "dsedj.gov.mo"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "澳大本科4年40–80万元，年均10–20万元；校内宿舍1.2–2万元/年，食堂20–30澳门元/餐。"
+    national_policies:
+      - policy_id: "mo_admissions"
+        title: "本科与考研成绩复用"
+        summary: "高考门槛参考一本线及英语110分（满分150）。部分高校拥有内地985/211推免名额。澳门理工与澳门城市支持凭过国家线的内地考研总分申请。"
+        effective_date: "按当季招生页核对"
+        verified_official: false
+        key_numbers: ["110/150"]
+    visa_and_employment:
+      employment: "大湾区有专项招聘通道。"
+    universities:
+      - school_id: "um"
+        name_zh: "澳门大学"
+        name_en: "University of Macau"
+        aliases: ["澳大","UM"]
+        official_domains: ["um.edu.mo"]
+        admissions_urls: ["https://reg.um.edu.mo/admissions"]
+        ranking_and_tier_note: "24QS第254"
+        annual_cost_cny: "本科4年40–80万元，年学费3.6–5.4万元"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["全英文教学"]
+      - school_id: "must"
+        name_zh: "澳门科技大学"
+        name_en: "Macau University of Science and Technology"
+        aliases: ["澳科大","MUST"]
+        official_domains: ["must.edu.mo"]
+        admissions_urls: ["https://www.must.edu.mo/admission"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "年学费7.2–10.8万元"
+        admission_thresholds: []
+        flagship_programs: ["月球与行星科学实验室对接国家深空探测项目"]
+        special_rules: []
+      - school_id: "mpu_cityu_mo"
+        name_zh: "澳门理工大学与澳门城市大学"
+        name_en: "Macao Polytechnic University & City University of Macau"
+        aliases: ["澳门理工","澳门城市","MPU","CityU Macau"]
+        official_domains: ["mpu.edu.mo","cityu.edu.mo"]
+        admissions_urls: ["https://www.mpu.edu.mo/admission","https://ado.cityu.edu.mo"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: ["内地考研总分过国家线可申请"]
+        flagship_programs: []
+        special_rules: []
+  - country_code: "CA"
+    name_zh: "加拿大"
+    name_en: "Canada"
+    official_policy_sources:
+      - name: "IRCC (PGWP / Study Permits)"
+        domain: "canada.ca"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "约30–40万元/年。"
+    national_policies:
+      - policy_id: "ca_pgwp"
+        title: "硕士毕业工签"
+        summary: "自2024年2月起，8–24个月硕士可申3年PGWP，使用时查IRCC。"
+        effective_date: "2024-02"
+        verified_official: false
+        key_numbers: ["8–24个月","3年"]
+    visa_and_employment:
+      graduate_visa: "PGWP最长3年。"
+      employment: "生物交叉领域平均年薪约7.2万加元。"
+    universities:
+      - school_id: "utoronto"
+        name_zh: "多伦多大学"
+        name_en: "University of Toronto"
+        aliases: ["多大","UofT"]
+        official_domains: ["utoronto.ca"]
+        admissions_urls: ["https://future.utoronto.ca"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["AI与生物医学交叉"]
+        special_rules: []
+      - school_id: "ubc"
+        name_zh: "不列颠哥伦比亚大学"
+        name_en: "University of British Columbia"
+        aliases: ["UBC"]
+        official_domains: ["ubc.ca"]
+        admissions_urls: ["https://you.ubc.ca","https://www.grad.ubc.ca"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["生物交叉"]
+        special_rules: []
+      - school_id: "mcgill"
+        name_zh: "麦吉尔大学"
+        name_en: "McGill University"
+        aliases: ["麦吉尔","McGill"]
+        official_domains: ["mcgill.ca"]
+        admissions_urls: ["https://www.mcgill.ca/admissions"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["神经科学"]
+        special_rules: []
+      - school_id: "ecuad"
+        name_zh: "艾米丽卡尔艺术与设计大学"
+        name_en: "Emily Carr University of Art + Design"
+        aliases: ["艾米丽卡尔","ECUAD"]
+        official_domains: ["ecuad.ca"]
+        admissions_urls: ["https://www.ecuad.ca/admissions"]
+        ranking_and_tier_note: "24QS艺术设计第45"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["艺术与设计"]
+        special_rules: ["账本列BC省Tech Talent Pathway含交互设计、动画，须核对当期适用条件"]
+  - country_code: "EU_CH_ASIA"
+    name_zh: "欧陆/瑞士/日韩/马来西亚（高性价比与特色区）"
+    name_en: "Continental Europe, Switzerland, Japan, Korea & Malaysia"
+    official_policy_sources:
+      - name: "China Scholarship Council (CSC)"
+        domain: "csc.edu.cn"
+        category: "government_immigration_and_education_policy"
+      - name: "Erasmus Mundus (European Commission)"
+        domain: "erasmus-plus.ec.europa.eu"
+        category: "government_immigration_and_education_policy"
+      - name: "Chinese Service Center for Scholarly Exchange (CSCSE)"
+        domain: "cscse.edu.cn"
+        category: "government_immigration_and_education_policy"
+      - name: "IND Netherlands (Orientation Year)"
+        domain: "ind.nl"
+        category: "government_immigration_and_education_policy"
+    annual_cost_summary_cny: "德国/法国公立低学费路径年生活费约8–10万元，按院校与州核对。马来西亚读完硕士约15万元；日韩约25–35万元/年。"
+    national_policies: []
+    visa_and_employment:
+      netherlands: "荷兰Orientation Year为1年寻职签。"
+      switzerland: "2024瑞士生物医药平均年薪11.5万瑞郎。"
+    universities:
+      - school_id: "eth_zurich"
+        name_zh: "苏黎世联邦理工学院"
+        name_en: "ETH Zurich"
+        aliases: ["ETH","苏黎世联邦理工"]
+        official_domains: ["ethz.ch"]
+        admissions_urls: ["https://ethz.ch/en/studies.html"]
+        ranking_and_tier_note: "QS工程全球前4"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["生物医药，与罗氏和诺华合作"]
+        special_rules: ["毕业6个月就业率89%"]
+      - school_id: "epfl"
+        name_zh: "洛桑联邦理工学院"
+        name_en: "EPFL"
+        aliases: ["EPFL","洛桑联邦理工"]
+        official_domains: ["epfl.ch"]
+        admissions_urls: ["https://www.epfl.ch/education/admission"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["微纳生物机器人"]
+        special_rules: []
+      - school_id: "polimi"
+        name_zh: "意大利米兰理工大学"
+        name_en: "Politecnico di Milano"
+        aliases: ["米兰理工","PoliMi"]
+        official_domains: ["polimi.it"]
+        admissions_urls: ["https://www.polimi.it/en/prospective-students"]
+        ranking_and_tier_note: "24QS艺术设计全球第5"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["设计"]
+        special_rules: []
+      - school_id: "tudelft"
+        name_zh: "代尔夫特理工大学"
+        name_en: "Delft University of Technology"
+        aliases: ["代尔夫特理工","TU Delft"]
+        official_domains: ["tudelft.nl"]
+        admissions_urls: ["https://www.tudelft.nl/en/education/admission-and-application"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: ["源文档所列非欧盟学费约18,716欧元"]
+      - school_id: "tum"
+        name_zh: "慕尼黑工业大学"
+        name_en: "Technical University of Munich"
+        aliases: ["慕尼黑工大","TUM"]
+        official_domains: ["tum.de"]
+        admissions_urls: ["https://www.tum.de/en/studies/application"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: []
+        special_rules: []
+      - school_id: "beaux_arts_paris"
+        name_zh: "巴黎国立高等美术学院"
+        name_en: "Beaux-Arts de Paris"
+        aliases: ["巴黎美院"]
+        official_domains: ["beauxartsparis.fr"]
+        admissions_urls: ["https://beauxartsparis.fr/en/admissions"]
+        ranking_and_tier_note: "详见官网或国家区间"
+        annual_cost_cny: "详见官网或国家区间"
+        admission_thresholds: []
+        flagship_programs: ["艺术"]
+        special_rules: ["注册费约436欧元/年"]
+cross_country_rules:
+  top_up_region_matrix:
+    - region: "英国"
+      friendliness: "★★★★★"
+      assessment: "体系同源，按荣誉学位等级审核，2:1及以上是冲罗素院校的重要条件。"
+    - region: "澳大利亚/新西兰"
+      friendliness: "★★★★☆"
+      assessment: "提交国内前置成绩单，重最后一年英国荣誉学位成绩。"
+    - region: "中国香港/新加坡"
+      friendliness: "★★★☆☆"
+      assessment: "查前置院校与核心课GPA，用GMAT/GRE及科研实习说明学术能力。"
+    - region: "美国/加拿大"
+      friendliness: "★★☆☆☆"
+      assessment: "通过WES/ECE合并认证国内和英国学分并换算GPA，以标化和科研深度补充。"
+  global_scholarships:
+    - program: "美国Fellowship"
+      support: "学费及生活费4–7.5万美元/年"
+      conditions: "稀缺，参考GPA 3.8+和顶会论文，MIT CS 2024年全球12席。"
+    - program: "美国Scholarship及TA/RA"
+      support: "学术奖0.5–3万美元/年，Top50成功率约15–20%；TA/RA每月2,000–3,500美元"
+      conditions: "参考GPA 3.5+、科研权重超60%；TA/RA常需托福口语26+，每周≤20小时。"
+    - program: "美国Need-Blind本科"
+      support: "按家庭需求免学费或给补助"
+      conditions: "哈佛、耶鲁等少数私立校，须交CSS Profile。"
+    - program: "香港HKPFS、港大校长奖、怡和"
+      support: "HKPFS每年32.52万港币加1.36万差旅，全球300席，12月1日截止；怡和全包"
+      conditions: "怡和绑定3年服务期，违约按比例退还并付年化8%利息；港大校长奖与港府奖不可叠加。"
+    - program: "新加坡SINGA与SM2/SM3"
+      support: "SINGA博士免学费加2,200新币/月，SM本科全免加1,200新币/月"
+      conditions: "理工受资助概率较高；SM不可叠加企业奖，违约全额退还加年化3%利息。"
+    - program: "国家公派CSC"
+      support: "免学费、生活费和旅费，德法1,000–2,000欧元/月"
+      conditions: "须先获外方无条件免学费录取，可关注欧洲公立院校。"
+    - program: "Erasmus Mundus"
+      support: "联合硕士免学费、1,400欧元/月及安置和旅费"
+      conditions: "全球录取率约10%，细分冷门项目竞争低于常规商科和CS。"
+    - program: "英国GREAT与Chevening"
+      support: "GREAT为1万英镑，中国区约30人；志奋领全奖，中国区50–60人"
+      conditions: "单独申请，按项目核对工作经历，账本列常见2年以上。"
+    - program: "英国博士资助"
+      support: "UKRI免学费加约£18,600/年生活费，面向全籍"
+      conditions: "牛津Clarendon、LSE博士奖在申博时勾选参评。"
+    - program: "澳洲高校减免与462 WHV"
+      support: "澳国立/UQ等25%减免，蒙纳士国际领导力可全免；WHV打工最低时薪参考23.23澳元"
+      conditions: "462是过渡或储蓄路径，需5,000澳元存款证明，偏远地区满88天可续二签，须考虑体力成本。"
+  biotech_global_hubs:
+    - region: "美国波士顿-剑桥/硅谷"
+      evidence: "2023年融资360亿美元，占全球40%+；波士顿超1,000家生科企业，含Moderna、Biogen。Payscale 2024生物信息起薪9.8万美元，STEM OPT最长36个月。"
+      universities: "MIT、斯坦福、哈佛、UCB、UCSF"
+    - region: "瑞士苏黎世/洛桑"
+      evidence: "瑞士联邦统计局2024生物医药平均年薪11.5万瑞郎，ETH毕业6个月就业率89%，合作罗氏、诺华，EPFL强于微纳生物机器人。"
+      universities: "ETH、EPFL"
+    - region: "英国金三角"
+      evidence: "合成生物学方向，账本列HPI高潜力人才签证2年，资格须实时核验。"
+      universities: "剑桥、牛津、帝国理工"
+    - region: "新加坡"
+      evidence: "Biopolis有超300家企业，含辉瑞、赛诺菲亚洲研发中心。NUS生命科学全球前10。"
+      universities: "NUS"
+    - region: "加拿大"
+      evidence: "学费为美国的1/3–1/2，最长3年PGWP，平均年薪约7.2万加元。"
+      universities: "多伦多大学、UBC、麦吉尔"
+  art_high_roi_destinations:
+    - region: "法国与意大利"
+      summary: "巴黎国立高等美院约436欧/年；意大利公立1,000–4,000欧/年，凭ISEE可减至156–2,000欧。米兰理工24QS艺术设计全球第5。"
+    - region: "德国与荷兰"
+      summary: "账本以柏林艺大、包豪斯为例，德国公立低学费路径每学期注册费200–500欧，州与项目须核验；荷兰非欧盟学费1–1.8万欧/年，代尔夫特约18,716欧，另有埃因霍温设计学院DAE，Orientation Year为1年。"
+    - region: "日韩"
+      summary: "国公立学费3–5万元人民币/年，私立7–10万元/年；武藏野、多摩、东京艺大、弘益、中央，对接动漫、游戏、K-Pop产业。"
+    - region: "加拿大与澳大利亚"
+      summary: "艾米丽卡尔24QS第45，账本列3年PGWP与BC省Tech Talent Pathway含交互设计和动画；RMIT连续5年QS设计前20，485资格依课程与当期规则核验。"
+  diy_official_tools:
+    - name: "QS World University Rankings"
+      domain: "topuniversities.com"
+      purpose: "回国就业与雇主声誉参考"
+    - name: "Times Higher Education (THE)"
+      domain: "timeshighereducation.com"
+      purpose: "教学与科研质量参考"
+    - name: "ARWU 软科世界大学排名"
+      domain: "shanghairanking.com"
+      purpose: "理工科深度研究实力参考"
+    - name: "U.S. News Rankings"
+      domain: "usnews.com"
+      purpose: "锁定美国高校参考"
+    - name: "Common Data Set (CDS)"
+      domain: "commondataset.org"
+      purpose: "查美校真实录取率、国际生比例、资助与分数区间"
+    - name: "WES iGPA Calculator"
+      domain: "wes.org"
+      purpose: "美式 GPA 换算（结合官网均分留 ±0.23 区间校验）"
+    - name: "College Confidential"
+      domain: "collegeconfidential.com"
+      purpose: "美校留学问答、录取案例与院校列表"
+    - name: "Appily"
+      domain: "appily.com"
+      purpose: "整合4000+高校本科数据、宿舍/学费与GPA匹配测算"
+    - name: "The GradCafe"
+      domain: "thegradcafe.com"
+      purpose: "全球硕博实时录取回报与审理进度"
+    - name: "Niche"
+      domain: "niche.com"
+      purpose: "在校生真实校园口碑与吐槽"
+    - name: "Reddit"
+      domain: "reddit.com"
+      purpose: "全球申请人真实经验、隐藏费用与小道细节"
+    - name: "ResearchGate"
+      domain: "researchgate.net"
+      purpose: "查目标教授近期论文与课题方向，精准套磁"
+  cscse_verification_rules:
+    before_enrollment: "入学前确认院校在教育部涉外监管备案名单，查是否加强审查。核对全日制面授及境外停留要求，按中国口岸出入境记录核算。"
+    application: "登录留服网上服务大厅，经国家政务服务平台APP实人认证。从高中填写至少2条经历，境外超6个月和2+2/3+0等中外合办分别勾选；分步保存，上传彩色清晰电子原件，勿寄纸质原件。"
+    documents: "护照、成绩单、学位证、出入境记录；可补充往返机票票根、校园卡/图书卡、英国BRP、学校抬头通知或教案邮件。团队记录墨大学生9天完成，常规约20+天。"
+  domestic_public_sector_redline: "国安、移民局、公检法等部分涉密定向岗限制自费留学超6个月，按具体岗位条件核验。预算还应计入放弃国内工作的机会成本。"
+contrarian_insights:
+  - insight_id: "01"
+    title: "商业集团预科的二次筛选"
+    myth_debunked: "分数不够必须多读一年商业预科"
+    fact_support: "INTO、Study Group、CEG、Oxford International等集团模式多花一年时间与费用，仍面临升学率和二次淘汰。"
+    country_codes: ["UK"]
+    recommended_architecture: "onion_four_layers"
+  - insight_id: "02"
+    title: "同校专业录取率可差20倍"
+    myth_debunked: "看学校总均分就能定位热门专业"
+    fact_support: "UCL CS 283申13录（4.59%），建筑6.43%，应用医学92.7%，生化工程93.2%，语言学97.4%，古典考古100%。"
+    country_codes: ["UK"]
+    recommended_architecture: "multi_entity_comparison"
+  - insight_id: "03"
+    title: "英国大学国内外认可顺序倒挂"
+    myth_debunked: "按QS数字排序即可选校"
+    fact_support: "回国样本布里斯托>华威≈伯明翰>利兹；英国本土杜伦>华威>布里斯托。布里斯托性价比在八校样本中垫底。"
+    country_codes: ["UK"]
+    recommended_architecture: "multi_entity_comparison"
+  - insight_id: "04"
+    title: "陆本申请G5的隐形分数通胀"
+    myth_debunked: "985均分85或双非90就稳进G5"
+    fact_support: "26Fall UCL商科/CS均分87、严卡List并取消8周语言班，LSE经金985需90+，非List双非高分仍可能过不了初审。"
+    country_codes: ["UK"]
+    recommended_architecture: "onion_four_layers"
+  - insight_id: "05"
+    title: "一年制港硕的校招窗口"
+    myth_debunked: "一年太短因而没有就业价值"
+    fact_support: "秋季入学可赶当年秋招、次年春招及毕业后秋招。认证不标一年制，比内地学硕早2年入职，可利用香港金融人才缺口。"
+    country_codes: ["HK"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "06"
+    title: "成绩单的课程与走势"
+    myth_debunked: "总GPA够高就能跨申"
+    fact_support: "8分钟初审中3–4分钟看成绩单；关注排名、3–4年走势、挑战度与专业GPA。人大金融跨申LSE传媒缺先修被拒，LSE相关学分≥30%，CMU CS涉及12门数学课。"
+    country_codes: ["UK","US"]
+    recommended_architecture: "evolution_blocks"
+  - insight_id: "07"
+    title: "用CDS校验藤校定位"
+    myth_debunked: "标化达标即可凭个例推断录取"
+    fact_support: "哈佛整体3.6%–4%，源文档列Section C-International中国学生占比不足1%。交叉查CDS、WES、Niche与GradCafe。"
+    country_codes: ["US"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "08"
+    title: "港三与新二的录取侧重"
+    myth_debunked: "一套文书通申港新"
+    fact_support: "港三偏综合实习、沟通与职业故事，新二偏论文、竞赛与专业深度；港科大有核心论文者约65%。"
+    country_codes: ["HK","SG"]
+    recommended_architecture: "multi_entity_comparison"
+  - insight_id: "09"
+    title: "学费之外的机会成本"
+    myth_debunked: "G5毕业回国自然有高薪"
+    fact_support: "国内30万年薪Offer属于机会成本。UCL传媒硕士花40–50万元回沪做运营，月薪8,000元，部分涉密岗限制自费留学超6个月。"
+    country_codes: ["UK"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "10"
+    title: "英格兰留学生税的地区边界"
+    myth_debunked: "英国每所大学同样承担税负"
+    fact_support: "2028-08-01起英格兰高校每人每年£925，前220人免。曼大估算新增超1,300万英镑，苏格兰和威尔士不在适用范围。"
+    country_codes: ["UK"]
+    recommended_architecture: "onion_four_layers"
+  - insight_id: "11"
+    title: "生物与AI、工程交叉的职业出口"
+    myth_debunked: "生物方向都难就业"
+    fact_support: "美国生物信息起薪9.8万美元，瑞士生物医药年薪11.5万瑞郎；港大26Fall MBI对接18A章，毕设做可融资产品方案。"
+    country_codes: ["US","EU_CH_ASIA","HK"]
+    recommended_architecture: "evolution_blocks"
+  - insight_id: "12"
+    title: "王爱曼华按专业与费用分工"
+    myth_debunked: "存在适合所有人的绝对G6"
+    fact_support: "华威WBS全球第3，年花费45–50万元；爱丁堡强于CS与生物，KCL人文社科强，伦敦开销可至70万元，差额可达25万元。"
+    country_codes: ["UK"]
+    recommended_architecture: "multi_entity_comparison"
+  - insight_id: "13"
+    title: "常规与多元通道看不同条件"
+    myth_debunked: "分数有短板就无缘QS前50"
+    fact_support: "常规申请要补短板；港八大超60个项目欢迎跨申，有先修课和可核验项目的申请人可跨转CS。"
+    country_codes: ["HK"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "14"
+    title: "澳硕学制与485资格的成本"
+    myth_debunked: "学制越短或越长总是更划算"
+    fact_support: "1年与1.5年可正常留服认证；多读一年约40–60万元，两学年CRICOS课程是2–4年485工签的资格条件。"
+    country_codes: ["AU"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "15"
+    title: "社区大学的转学路径"
+    myth_debunked: "社区大学没有转名校的机会"
+    fact_support: "学费为四年制1/3–1/2，按UC/CSU等具体转学协议修学分并达到指定GPA（常见3.2–3.5+），最终取得与直录相同的学士学位。"
+    country_codes: ["US"]
+    recommended_architecture: "evolution_blocks"
+  - insight_id: "16"
+    title: "南洋理工扩招与生源变化"
+    myth_debunked: "扩招等于录取门槛降低"
+    fact_support: "五年研究生增65%；25Fall申请+90%、录取+103%，录取率微升4%；985/211占比增6%至73%，双非降1.6%，雅思均分6.5升至6.8。"
+    country_codes: ["SG"]
+    recommended_architecture: "detective_flashback"
+  - insight_id: "17"
+    title: "财政赤字与资助机会分化"
+    myth_debunked: "高校推广和自费门槛松动意味着值得就读"
+    fact_support: "OfS报告40%高校赤字、43校连亏三年，国际生学费为本土2–4倍。短学制授课硕可补现金流，自费与全奖的竞争方向分化。"
+    country_codes: ["UK"]
+    recommended_architecture: "onion_four_layers"
+  - insight_id: "18"
+    title: "STEM项目审核会看具体技术与经费"
+    myth_debunked: "学术条件强就能确定获签"
+    fact_support: "源文档指出EAR适用范围和签证审查需结合课程技术点及导师是否承接DARPA/能源部国防课题。可比较真实研究内容不同的AI伦理、医疗、工业质检、基础设施或海外校区项目。"
+    country_codes: ["US"]
+    recommended_architecture: "detective_flashback"
+  - insight_id: "19"
+    title: "留英求职的时间窗口与岗位竞争"
+    myth_debunked: "高QS排名等于高就业率"
+    fact_support: "2027年1月起PSW缩至18个月，可能仅余一次完整秋招；ISE 120万份申请争1.7万岗，约1.4%。雇主青睐前五为伯明翰、曼大、诺丁汉、华威、布里斯托。"
+    country_codes: ["UK"]
+    recommended_architecture: "ideal_model_plus_friction"
+  - insight_id: "20"
+    title: "英国博士首年试用期考核"
+    myth_debunked: "英国博士三年稳毕业"
+    fact_support: "实验类常需4–5年，Probation Review未过可能转硕或劝退；有985高绩点生首年未通过案例。套磁忌同一学院海投。"
+    country_codes: ["UK"]
+    recommended_architecture: "detective_flashback"
+  - insight_id: "21"
+    title: "学费返佣对中介推荐的影响"
+    myth_debunked: "中介收入只来自学生服务费"
+    fact_support: "英澳合作渠道可获入学后的学费返佣，较贵项目返佣可能更高；部分机构同时收服务费。澳洲2025教育立法修正案禁止留学生境内转学佣金。"
+    country_codes: ["UK","AU"]
+    recommended_architecture: "onion_four_layers"
+  - insight_id: "22"
+    title: "国家财政投入与专业需求"
+    myth_debunked: "跟风泛商科或传媒最稳"
+    fact_support: "英国UKRI四年386亿英镑投向AI、量子、清洁能源、生科、先进制造等；澳洲120万套住房与50亿澳元幼教投入；新西兰25小时工作权和绿名单。"
+    country_codes: ["UK","AU","NZ"]
+    recommended_architecture: "evolution_blocks"

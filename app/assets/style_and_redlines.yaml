@@ -1,0 +1,104 @@
+meta:
+  version: "0.1.0"
+  updated_at: "2026-12-10"
+four_plus_one_redlines:
+  - id: "hook_strength"
+    name: "开头钩子强度"
+    severity: "VETO"
+    check_type: "开头文本与语义检查"
+    numeric_thresholds:
+      opening_characters: 25
+    pass_criteria: "前25字含反差、具体数字、痛点或冲突中的至少一项，开头直接进入问题。"
+    fail_examples: ["大家好，今天我们来聊一下选校定位的重要性。"]
+  - id: "conclusion_early"
+    name: "核心结论前置"
+    severity: "VETO"
+    check_type: "首段语义检查"
+    numeric_thresholds:
+      max_sentences: 3
+      approx_seconds: 15
+    pass_criteria: "前3句（约前15秒）明确核心结论、矛盾或能帮听众解决的具体问题。"
+    fail_examples: ["先讲45秒背景和定义，到第1分钟才给结论。"]
+  - id: "emotion_and_metaphor"
+    name: "情绪与生活化比喻"
+    severity: "VETO"
+    check_type: "全文结构检查"
+    numeric_thresholds:
+      min_core_metaphors: 1
+      min_emotional_turns: 2
+    pass_criteria: "至少1个核心生活化比喻解释机制，并安排至少2次可辨认的情绪转折。"
+    fail_examples: ["全篇逐点陈述利弊，缺少人物视角、转折与生活比喻。"]
+  - id: "anti_ai_and_conciseness"
+    name: "去AI与口播简洁度"
+    severity: "VETO"
+    check_type: "词表与朗读检查"
+    numeric_thresholds:
+      recommended_max_sentence_characters: 28
+    pass_criteria: "口播单句建议不超过28字。禁用综上所述、值得注意的是、不仅如此、此外、总而言之、赋能、格局，以及Bonjour、笨猪、关注李博士获得更多留学干货等旧稿话术。"
+    fail_examples: ["值得注意的是，文书的逻辑连贯性至关重要。","关注李博士获得更多留学干货"]
+  - id: "fact_grounding_and_compliance"
+    name: "事实依据与公域合规"
+    severity: "VETO"
+    check_type: "来源、案例、立场与禁词检查"
+    numeric_thresholds: {}
+    pass_criteria: "政策、费用、门槛须锚定实时官网或本地事实库；按official_live_overrides_local采用官网实时结果，标记本地过期。案例须真实；禁止硬广和导流，保持对商业集团预科的审慎批判及高端规划定位。"
+    fail_examples: ["为没有记录的学生编造录取结果。","官网已更新学费仍采用旧金额。","推荐无脑读商业预科，承诺全包保录。"]
+xiaohongshu_compliance:
+  content_ratio_rule: "80%泛流量认知干货 + 20%轻工具筛选"
+  hard_ban_words:
+    - "加我微信"
+    - "扫码进群"
+    - "私信报价"
+    - "留联系方式"
+    - "全程带"
+    - "全包"
+    - "保录"
+    - "不卡分数"
+    - "不限背景"
+    - "无需语言"
+    - "低分录取"
+    - "申请费30W"
+    - "申请费40W"
+    - "申请预算60W"
+    - "高净值家庭定制"
+    - "名额有限先到先得"
+    - "免中介费送iPad"
+    - "全程带全包"
+    - "不卡分保录"
+    - "申请预算 40W 起"
+    - "1V1 高端定制实体线下"
+    - "先录后付"
+  old_script_ban_phrases: ["Bonjour","笨猪","关注李博士获得更多留学干货","关注李颖博士获得更多留学干货"]
+  # 仅供评论区运营参考，禁止用于公域正文与结尾引导。
+  comment_homophone_reference: ["厚台丝我","厚台丝我哦","厚台联系哦","厚台滴滴我","丝您了","厚台找我"]
+lead_magnet_catalog:
+  - magnet_id: "MAGNET-01"
+    title: "英国 QS 前 100 高校（16 所）学术/雅思/申请费与 List 底线总表"
+    source_ref: "小红书 #13"
+    status: "ready_to_package"
+    target_audience: "核对英国院校申请门槛的学生"
+  - magnet_id: "MAGNET-02"
+    title: "QS 50–100 英国大学五维度综合选校对比指南"
+    source_ref: "小红书 #12"
+    status: "ready_to_package"
+    target_audience: "比较回国认可度、本土认可度、性价比、中国生占比与治安的申请人"
+  - magnet_id: "MAGNET-03"
+    title: "UCL 本科最难 vs 最易录取专业录取率对照表"
+    source_ref: "小红书 #15"
+    status: "ready_to_package"
+    target_audience: "准备申请UCL本科的学生与家长"
+  - magnet_id: "MAGNET-04"
+    title: "香港硕士申请加权自测打分表"
+    source_ref: "小红书 #16"
+    status: "ready_to_package"
+    target_audience: "需要初步定位的港硕申请人"
+  - magnet_id: "MAGNET-05"
+    title: "香港八大 26Fall 硕士分轮次截止时间总表"
+    source_ref: "本地整理，源文档03"
+    status: "ready_to_package"
+    target_audience: "安排港硕分轮次与单一截止项目的申请人"
+  - magnet_id: "MAGNET-06"
+    title: "DIY 选校八大官方工具站 + 教育部留服认证材料核对清单"
+    source_ref: "本地整理，源文档03"
+    status: "ready_to_package"
+    target_audience: "自行选校或准备留服认证材料的学生"
