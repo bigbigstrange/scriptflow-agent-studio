@@ -168,3 +168,84 @@ def commit_task_changes(repo_root: Path, task_id: str, summary: str, files: list
         return False, f"git commit 失败: {res_commit.stderr}"
     sha = get_head_sha(repo_root) or ""
     return True, f"已自动提交检查点 {sha[:8]}: {msg}"
+
+
+def get_current_branch(repo_root: Path) -> str:
+    res = _run_git(repo_root, "branch", "--show-current")
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def get_remote_url(repo_root: Path, remote: str = "origin") -> str | None:
+    res = _run_git(repo_root, "remote", "get-url", remote)
+    return res.stdout.strip() if res.returncode == 0 else None
+
+
+def start_feature_branch(
+    repo_root: Path,
+    branch_name: str,
+    base_branch: str = "master",
+    sync_remote: bool = True,
+) -> tuple[bool, str]:
+    """Create and switch to a feature branch from base_branch to enforce PR-only workflow."""
+    if branch_name in ("master", "main", base_branch):
+        return False, f"禁止使用受保护分支名 '{branch_name}' 作为特性分支。"
+
+    dirty = get_dirty_files(repo_root)
+    if dirty:
+        return False, f"工作区有未提交改动（{sorted(dirty)}），请先提交或回滚后再切分支。"
+
+    cur = get_current_branch(repo_root)
+    if cur != base_branch:
+        res_co = _run_git(repo_root, "checkout", base_branch)
+        if res_co.returncode != 0:
+            return False, f"切换至基线分支 {base_branch} 失败: {res_co.stderr.strip()}"
+
+    if sync_remote and get_remote_url(repo_root):
+        _run_git(repo_root, "pull", "--ff-only", "origin", base_branch)
+
+    # Checkout existing or create new feature branch
+    exists = _run_git(repo_root, "rev-parse", "--verify", f"refs/heads/{branch_name}").returncode == 0
+    if exists:
+        res_sw = _run_git(repo_root, "checkout", branch_name)
+    else:
+        res_sw = _run_git(repo_root, "checkout", "-b", branch_name)
+
+    if res_sw.returncode != 0:
+        return False, f"切出特性分支 {branch_name} 失败: {res_sw.stderr.strip()}"
+    return True, f"已就绪特性分支：{branch_name}（基于 {base_branch}）"
+
+
+def push_feature_branch(
+    repo_root: Path,
+    base_branch: str = "master",
+    remote: str = "origin",
+) -> tuple[bool, str, str]:
+    """Push current non-protected branch to remote; refuses direct push to master/main."""
+    branch = get_current_branch(repo_root)
+    if not branch:
+        return False, "", "当前处于 detached HEAD 状态，无法推送特性分支。"
+    if branch in ("master", "main", base_branch):
+        return False, branch, f"受保护分支 '{branch}' 禁止直接推送！请先用 `uv run bridge start-task` 切出特性分支后通过 PR 合并。"
+
+    res = _run_git(repo_root, "push", "-u", remote, branch)
+    if res.returncode != 0:
+        return False, branch, f"推送分支 {branch} 失败: {(res.stderr or res.stdout).strip()}"
+    return True, branch, f"已推送特性分支 {branch} 至 {remote}/{branch}"
+
+
+def sync_base_after_merge(
+    repo_root: Path,
+    base_branch: str = "master",
+    merged_branch: str | None = None,
+) -> tuple[bool, str]:
+    """Switch back to base_branch, fast-forward pull from origin, and prune merged local branch."""
+    res_co = _run_git(repo_root, "checkout", base_branch)
+    if res_co.returncode != 0:
+        return False, f"切回 {base_branch} 失败: {res_co.stderr.strip()}"
+    res_pull = _run_git(repo_root, "pull", "--ff-only", "origin", base_branch)
+    if res_pull.returncode != 0:
+        return False, f"拉取 origin/{base_branch} 失败: {res_pull.stderr.strip()}"
+    if merged_branch and merged_branch not in ("master", "main", base_branch):
+        _run_git(repo_root, "branch", "-d", merged_branch)
+    return True, f"已同步最新 {base_branch}" + (f" 并清理已合并分支 {merged_branch}" if merged_branch else "")
+

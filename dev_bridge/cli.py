@@ -12,7 +12,19 @@ from rich.table import Table
 from dev_bridge.codex_executor import CodexCLIExecutor, MockExecutor
 from dev_bridge.config import BridgeSettings
 from dev_bridge.gemini_planner import GeminiPlanner, MockPlanner
-from dev_bridge.git_guard import capture_snapshot, get_dirty_files, is_git_repo, rollback_to_snapshot
+from dev_bridge.gitee_pr import build_new_pr_web_url, create_gitee_pr, merge_gitee_pr, parse_gitee_remote
+from dev_bridge.git_guard import (
+    capture_snapshot,
+    commit_task_changes,
+    get_current_branch,
+    get_dirty_files,
+    get_remote_url,
+    is_git_repo,
+    push_feature_branch,
+    rollback_to_snapshot,
+    start_feature_branch,
+    sync_base_after_merge,
+)
 from dev_bridge.orchestrator import BridgeOrchestrator
 from dev_bridge.schemas import (
     CodexExecutionReport,
@@ -104,6 +116,20 @@ def doctor(
         f"路径: {codex_exe} (sandbox={settings.codex_sandbox})"
         if codex_exe
         else "请运行 `npm.cmd install -g @openai/codex` 后执行 `codex.cmd login`",
+    )
+    remote_url = get_remote_url(settings.repo_root) if git_ok else None
+    cur_branch = get_current_branch(settings.repo_root) if git_ok else "-"
+    table.add_row(
+        "Gitee 远程 & 分支",
+        "[green]OK[/green]" if remote_url else "[yellow]NOT SET[/yellow]",
+        f"{remote_url} | 当前分支: {cur_branch}" if remote_url else "尚未配置 origin 远程仓库",
+    )
+    table.add_row(
+        "GITEE_TOKEN（自动PR）",
+        "[green]OK[/green]" if settings.gitee_token else "[dim]OPTIONAL[/dim]",
+        "已配置，可全自动 API 创建并合并 PR"
+        if settings.gitee_token
+        else "未配置时推送分支后会输出 Gitee 一键建 PR 链接；填入 .env 可实现 CLI 自动建/合并 PR",
     )
     console.print(table)
 
@@ -297,4 +323,129 @@ def rollback(
     ok, msg = rollback_to_snapshot(settings.repo_root, clean_snap)
     console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
     if not ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("start-task")
+def start_task(
+    task_id: str = typer.Argument(..., help="里程碑编号，如 stage1-task-01，将自动切出 feat/<task_id> 分支"),
+    repo: Optional[Path] = typer.Option(None, "--repo", help="仓库根目录，默认当前目录"),
+    no_sync: bool = typer.Option(False, "--no-sync", help="切分支前不执行 git pull 同步远端基线"),
+) -> None:
+    """从最新 master 切出特性分支 feat/<task_id>，强制执行 PR 合并规范。"""
+    settings = BridgeSettings.load(repo)
+    clean_slug = task_id.strip().lower().replace("_", "-").replace(" ", "-")
+    branch_name = clean_slug if clean_slug.startswith(("feat/", "fix/", "chore/")) else f"feat/{clean_slug}"
+    ok, msg = start_feature_branch(
+        settings.repo_root,
+        branch_name=branch_name,
+        base_branch=settings.git_base_branch,
+        sync_remote=not no_sync,
+    )
+    console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("push-pr")
+def push_pr(
+    title: str = typer.Option(..., "--title", "-t", help="PR 标题，例如 '[STAGE1-TASK-01] 搭建 4 个留学资产库'"),
+    body: str = typer.Option("", "--body", "-b", help="PR 变更说明与验收摘要"),
+    auto_commit_all: bool = typer.Option(False, "--commit-all", help="推送前自动提交当前分支上所有未提交文件"),
+    merge: bool = typer.Option(False, "--merge", help="创建 PR 后立即调用 Gitee API 合并并同步回 master（需 GITEE_TOKEN）"),
+    repo: Optional[Path] = typer.Option(None, "--repo", help="仓库根目录，默认当前目录"),
+) -> None:
+    """将当前特性分支推送至 Gitee 并创建 Pull Request（禁止直接推送 master）。"""
+    settings = BridgeSettings.load(repo)
+    if auto_commit_all:
+        dirty = sorted(get_dirty_files(settings.repo_root))
+        if dirty:
+            ok_c, msg_c = commit_task_changes(settings.repo_root, get_current_branch(settings.repo_root), title, dirty)
+            console.print(f"[cyan]{msg_c}[/cyan]")
+            if not ok_c:
+                raise typer.Exit(code=1)
+
+    ok, branch, msg = push_feature_branch(settings.repo_root, base_branch=settings.git_base_branch)
+    console.print(f"[green]{msg}[/green]" if ok else f"[red]{msg}[/red]")
+    if not ok:
+        raise typer.Exit(code=1)
+
+    remote_url = get_remote_url(settings.repo_root) or ""
+    parsed = parse_gitee_remote(remote_url)
+    owner = parsed[0] if parsed else settings.gitee_owner
+    repo_name = parsed[1] if parsed else settings.gitee_repo
+
+    if not settings.gitee_token:
+        pr_url = build_new_pr_web_url(owner, repo_name, branch, settings.git_base_branch)
+        console.print(
+            Panel.fit(
+                f"分支 [bold cyan]{branch}[/bold cyan] 已推送到 Gitee！\n"
+                f"当前 `.env` 未配置 `GITEE_TOKEN`，请点开下方链接一键创建并合并 PR：\n"
+                f"[bold green]{pr_url}[/bold green]\n\n"
+                f"[dim]提示：在 Gitee 个人设置 → 私人令牌 生成 Token 并填入 .env 的 GITEE_TOKEN，后续即可 CLI 全自动创建与合并 PR。[/dim]",
+                title="Gitee PR 发起链接",
+            )
+        )
+        return
+
+    pr = create_gitee_pr(
+        owner=owner,
+        repo=repo_name,
+        access_token=settings.gitee_token,
+        title=title,
+        head_branch=branch,
+        base_branch=settings.git_base_branch,
+        body=body or f"由 Gemini -> Codex 桥接工作流自动提交（分支 `{branch}`）。",
+    )
+    console.print(f"[bold green]已自动创建 Gitee PR #{pr.number}[/bold green]: {pr.html_url}")
+
+    if merge:
+        merge_gitee_pr(
+            owner=owner,
+            repo=repo_name,
+            access_token=settings.gitee_token,
+            pr_number=pr.number,
+            title=title,
+        )
+        ok_sync, sync_msg = sync_base_after_merge(
+            settings.repo_root,
+            base_branch=settings.git_base_branch,
+            merged_branch=branch,
+        )
+        console.print(f"[bold green]已合并 PR #{pr.number}[/bold green]；{sync_msg}")
+        if not ok_sync:
+            raise typer.Exit(code=1)
+
+
+@app.command("pr-merge")
+def pr_merge(
+    pr_number: int = typer.Argument(..., help="Gitee PR 编号"),
+    branch: Optional[str] = typer.Option(None, "--branch", help="合并后顺手清理的本地特性分支名"),
+    repo: Optional[Path] = typer.Option(None, "--repo", help="仓库根目录，默认当前目录"),
+) -> None:
+    """调用 Gitee OpenAPI v5 合并指定 PR，并自动切回同步最新 master。"""
+    settings = BridgeSettings.load(repo)
+    if not settings.gitee_token:
+        console.print("[red]缺少 GITEE_TOKEN，请在 .env 中配置 Gitee 私人令牌后再执行自动合并。[/red]")
+        raise typer.Exit(code=1)
+
+    remote_url = get_remote_url(settings.repo_root) or ""
+    parsed = parse_gitee_remote(remote_url)
+    owner = parsed[0] if parsed else settings.gitee_owner
+    repo_name = parsed[1] if parsed else settings.gitee_repo
+
+    cur_branch = branch or get_current_branch(settings.repo_root)
+    merge_gitee_pr(
+        owner=owner,
+        repo=repo_name,
+        access_token=settings.gitee_token,
+        pr_number=pr_number,
+    )
+    ok_sync, sync_msg = sync_base_after_merge(
+        settings.repo_root,
+        base_branch=settings.git_base_branch,
+        merged_branch=cur_branch if cur_branch != settings.git_base_branch else None,
+    )
+    console.print(f"[bold green]PR #{pr_number} 合并成功！[/bold green] {sync_msg}")
+    if not ok_sync:
         raise typer.Exit(code=1)
