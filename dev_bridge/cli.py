@@ -212,16 +212,21 @@ def run(
 def execute_plan(
     plan_file: Path = typer.Argument(..., exists=True, readable=True, help="已审批的 TaskPlan JSON 文件路径"),
     repo: Optional[Path] = typer.Option(None, "--repo", help="仓库根目录，默认当前目录"),
-    commit: bool = typer.Option(False, "--commit", help="验收 PASS 后自动 git commit"),
+    local_only: bool = typer.Option(
+        False,
+        "--local-only",
+        help="模式 A：不调用外部 Gemini API，仅执行 Codex CLI + Layer 2 硬校验并落盘客观审计报告",
+    ),
+    commit: bool = typer.Option(False, "--commit", help="验收通过后自动 git commit"),
     no_rollback: bool = typer.Option(False, "--no-rollback", help="失败时不自动回滚"),
     mock: bool = typer.Option(False, "--mock", help="使用离线 Mock 跑通执行与复核"),
 ) -> None:
-    """直接执行一份已保存的 approved_plan.json，并跑完 Layer 2 + Layer 3 校验闭环。"""
+    """直接执行一份已保存的 approved_plan.json，并跑完校验闭环。"""
     settings = BridgeSettings.load(repo)
     plan = TaskPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
     _render_plan(plan)
 
-    planner = MockPlanner() if mock else GeminiPlanner(settings)
+    planner = MockPlanner() if (mock or local_only) else GeminiPlanner(settings)
     executor = MockExecutor(settings.repo_root) if mock else CodexCLIExecutor(settings)
     orch = BridgeOrchestrator(
         settings=settings,
@@ -229,6 +234,38 @@ def execute_plan(
         executor=executor,
         on_status=lambda m: console.print(f"[cyan]{m}[/cyan]"),
     )
+
+    if local_only:
+        outcome = orch.execute_plan_local_only(
+            plan=plan,
+            rollback_on_fail=not no_rollback,
+        )
+        audit = outcome.last_audit
+        report = outcome.last_codex_report
+        if outcome.status == "READY_FOR_LAYER3_REVIEW":
+            console.print(
+                Panel.fit(
+                    f"[bold green]READY_FOR_LAYER3_REVIEW[/bold green]（Layer 2 硬校验全部通过）\n"
+                    f"Codex 状态: {report.overall_status if report else '-'}\n"
+                    f"变更文件: {audit.actual_changed_files if audit else []}\n"
+                    f"客观审计存档: {outcome.run_dir}",
+                    title=f"模式 A 执行完成 - {outcome.task_id}",
+                )
+            )
+            return
+
+        console.print(
+            Panel.fit(
+                f"[bold red]{outcome.status}[/bold red]（已回滚={outcome.rolled_back}）\n"
+                f"Codex 状态: {report.overall_status if report else '-'} ({report.deviation_reason if report else ''})\n"
+                f"越界文件: {audit.out_of_scope_files if audit else []}\n"
+                f"验收全部通过: {audit.all_verifications_passed if audit else False}\n"
+                f"客观审计存档: {outcome.run_dir}",
+                title=f"模式 A 拦截中止 - {outcome.task_id}",
+            )
+        )
+        raise typer.Exit(code=1)
+
     outcome = orch.execute_approved_plan(
         plan=plan,
         auto_commit=commit,

@@ -194,6 +194,65 @@ class BridgeOrchestrator:
             rollback_on_fail=rollback_on_fail,
         )
 
+    def execute_plan_local_only(
+        self,
+        plan: TaskPlan,
+        run_dir: Path | None = None,
+        rollback_on_fail: bool = True,
+    ) -> RunOutcome:
+        """
+        Mode A execution (no external Gemini API call):
+        1. Capture Git checkpoint snapshot
+        2. Run Codex CLI with strict --output-schema
+        3. Run Layer 2 Python hard scope guard + independent local verification commands
+        4. Persist objective artifacts for conversation-based Gemini Layer 3 review
+        """
+        active_run_dir = run_dir or (self.settings.runs_dir / plan.task_id)
+        active_run_dir.mkdir(parents=True, exist_ok=True)
+        (active_run_dir / "approved_plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+
+        attempt_no = 1
+        while (active_run_dir / f"attempt_{attempt_no}").exists():
+            attempt_no += 1
+        attempt_dir = active_run_dir / f"attempt_{attempt_no}"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+
+        snapshot = capture_snapshot(self.settings.repo_root)
+        self._log(f"[模式 A | 第 {attempt_no} 轮] 下发结构化计划给本地 Codex CLI...")
+        codex_report = self.executor.execute(plan, attempt_dir)
+        (attempt_dir / "codex_report.json").write_text(
+            codex_report.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+        self._log("[Layer 2 硬校验] 执行 Git 范围越界审计 + 独立本地验收命令...")
+        audit = build_scope_audit(
+            repo_root=self.settings.repo_root,
+            plan=plan,
+            snapshot=snapshot,
+            run_verifications=True,
+        )
+        (attempt_dir / "layer2_scope_audit.json").write_text(
+            audit.model_dump_json(indent=2), encoding="utf-8"
+        )
+
+        hard_ok = audit.hard_passed and codex_report.overall_status == "DONE"
+        rolled_back = False
+        if not hard_ok and rollback_on_fail and snapshot.is_git_repo:
+            ok, rb_msg = rollback_to_snapshot(self.settings.repo_root, snapshot)
+            rolled_back = ok
+            self._log(f"[Layer 2 未通过，自动回滚] {rb_msg}")
+
+        return RunOutcome(
+            task_id=plan.task_id,
+            status="READY_FOR_LAYER3_REVIEW" if hard_ok else "LAYER2_FAILED",
+            run_dir=attempt_dir,
+            attempts=attempt_no,
+            final_plan=plan,
+            last_codex_report=codex_report,
+            last_audit=audit,
+            rolled_back=rolled_back,
+        )
+
     def execute_approved_plan(
         self,
         plan: TaskPlan,

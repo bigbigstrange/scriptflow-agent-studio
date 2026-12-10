@@ -47,9 +47,12 @@ uv run bridge run "阶段一 Task-01：搭建 4 个留学资产库配置文件�
 # 3. 正式运行完整闭环（含人工确认 + PASS 后自动 git commit 检查点）
 uv run bridge run "阶段一 Task-01：搭建 4 个留学资产库配置文件与加载校验单测" --commit
 
-# 4. 直接执行已审批的计划 JSON
+# 4. 【模式 A 推荐，免 GEMINI_API_KEY】由对话中的 Gemini 下发 plan.json，交给本地 Codex CLI 执行 + Layer 2 硬校验
+uv run bridge execute-plan .bridge_runs/TASK-001/approved_plan.json --local-only
+
+# 5. 【模式 B】直接执行已审批的计划 JSON 并调外部 Gemini API 复核
 uv run bridge execute-plan .bridge_runs/TASK-xxx/approved_plan.json --commit
 
-# 5. 运行桥接器自身单元测试
+# 6. 运行桥接器自身单元测试
 uv run pytest -v
 ```

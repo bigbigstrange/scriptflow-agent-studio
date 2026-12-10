@@ -198,3 +198,39 @@ def test_orchestrator_hard_overrides_false_pass_from_llm(tmp_path: Path) -> None
     assert outcome.status == "ESCALATE_TO_HUMAN"
     assert outcome.rolled_back is True
     assert not (tmp_path / "must_be_ok.txt").exists()
+
+
+def test_execute_plan_local_only_mode_a(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    plan = _plan_for_target("TASK-MODE-A", "mode_a.txt")
+
+    class DummyPlanner:
+        def generate_plan(self, *args, **kwargs):
+            raise AssertionError("Mode A 不应调用外部 Planner API")
+
+        def pre_check_plan(self, *args, **kwargs):
+            raise AssertionError("Mode A 不应调用外部 Planner API")
+
+        def post_review(self, *args, **kwargs):
+            raise AssertionError("Mode A 不应调用外部 Planner API")
+
+    class GoodLocalExecutor:
+        def execute(self, plan: TaskPlan, run_dir: Path) -> CodexExecutionReport:
+            (tmp_path / "mode_a.txt").write_text("ok\n", encoding="utf-8")
+            return CodexExecutionReport(
+                task_id=plan.task_id,
+                overall_status="DONE",
+                step_results=[],
+                deviation_reason="",
+                expected_vs_actual="",
+                summary="mode a done",
+            )
+
+    orch = BridgeOrchestrator(_make_settings(tmp_path), DummyPlanner(), GoodLocalExecutor())
+    outcome = orch.execute_plan_local_only(plan)
+
+    assert outcome.status == "READY_FOR_LAYER3_REVIEW"
+    assert outcome.last_audit is not None and outcome.last_audit.hard_passed is True
+    assert (outcome.run_dir / "codex_report.json").is_file()
+    assert (outcome.run_dir / "layer2_scope_audit.json").is_file()
+
