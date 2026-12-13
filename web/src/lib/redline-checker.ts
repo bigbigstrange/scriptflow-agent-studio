@@ -24,11 +24,23 @@ export interface RedlineReport {
 const spokenAlternatives: Record<string, string> = {
   首先: "先说个事", 其次: "再看", 此外: "还有",
   综上所述: "说白了", 值得一提的是: "还有个细节", 值得注意的是: "注意啊",
-  不仅如此: "这还没完", 层面: "这块", 赋能: "帮一把", 格局: "眼界",
+  不仅如此: "这还没完", 总而言之: "说到底", 层面: "这块", 赋能: "帮一把", 格局: "眼界",
   Bonjour: "咱们开聊", 笨猪: "朋友",
 };
+const oldScriptBanPhrases = ["关注李博士获得更多留学干货", "关注李颖博士获得更多留学干货"];
+const aiStageBanPhrases = [
+  "案发现场", "案子破到这儿", "咱当回侦探", "用1.0到5.0搭积木", "搭积木",
+  "重头戏来了", "先看第一层", "这就到了第二层", "第三层才是", "讲到第四层",
+  "交叉验真", "底层逻辑",
+];
 const styleWords = Object.keys(spokenAlternatives);
-const complianceWords = ["保录", "100%", "百分百", "内部名额", "稳进", "全包", "全程带", "加我微信", "私聊微信"];
+const complianceWords = [
+  "保录", "100%", "百分百", "内部名额", "稳进", "全包", "全程带",
+  "加我微信", "私聊微信", "扫码进群", "私信报价", "留联系方式",
+  "不卡分数", "不限背景", "无需语言", "低分录取", "免中介费送iPad", "先录后付",
+];
+const unavailableMagnetPromise =
+  /(?:(?:整理好了|汇总好了|准备好了|免费领|评论区领|评论区回复.{0,12}发).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板))|(?:(?:把|一份).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板).{0,8}(?:整理好了|汇总好了|准备好了|发给你|送给你))/u;
 
 function charLength(value: string) {
   return Array.from(value.replace(/\s/gu, "")).length;
@@ -39,28 +51,47 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
   const charCount = Array.from(compact).length;
   const opening = Array.from(compact).slice(0, 25).join("");
   const sentences = text.split(/[。！？!?；;\n]+|(?<!\d)\.|\.(?!\d)/u).map(part => part.trim()).filter(Boolean);
-  const plainOpening = /^[“「"‘]*(?:大家好|今天我们来聊聊)/u.test(opening);
-  const hasHook = !plainOpening && /\d|[？?]|难道|凭什么|你以为|怎么|为什么|谁能想到|反而|却|竟然|别被|踩坑|亏|涨价|被拒|预算|负担|焦虑|来不及|到底/u.test(opening);
-  const conclusions = sentences.slice(0, 3).join(" ").match(/说白了|核心|只砍|赢麻|关键|本质|真相|直接|其实|我的判断|结论/gu) ?? [];
-  const longSentenceCount = sentences.filter(sentence => charLength(sentence) > 25).length;
+  const plainOpening = /^[“「"‘]*(?:大家好|欢迎来到|今天我们来聊|今天给大家分享|哈喽|同学们好)/u.test(opening);
+  const hasHook = !plainOpening && /\d|[？?？！!]|难道|凭什么|你以为|怎么|为什么|谁能想到|反而|却|竟然|别|踩坑|坑|亏|涨价|被拒|预算|负担|焦虑|来不及|到底|其实|难/u.test(opening);
+  const conclusions = sentences.slice(0, 3).join(" ").match(/说白了|核心|只砍|赢麻|关键|本质|真相|直接|其实|我的判断|结论|原因|不是|而是|规则|门槛|窗口|翻倍|缩水|涨|跌|[？?]/gu) ?? [];
+  const longSentenceCount = sentences.filter(sentence => charLength(sentence) > 28).length;
   const longSentenceRatio = sentences.length ? longSentenceCount / sentences.length : 0;
-  const analogies = compact.match(/好比|好像|就像|就跟|打个比方|相当于|跟.{1,10}一样/gu) ?? [];
-  const turns = compact.match(/没想到|这还没完|不过|可是|反而|偏偏|结果|你猜|但|哎|却|错啦/gu) ?? [];
-  const scanned = (title + "\n" + text).normalize("NFKC").toLowerCase();
-  const styleHits = styleWords.filter(word => scanned.includes(word.toLowerCase()));
-  const complianceHits = complianceWords.filter(word => scanned.includes(word));
+  const analogies = compact.match(/好比|好像|就像|就跟|打个比方|相当于|筛子|跳板|跟.{1,10}一样/gu) ?? [];
+  const turns = compact.match(/没想到|这还没完|不过|可是|反而|偏偏|结果|你猜|但|哎|却|错啦|其实|别慌|别急|反转/gu) ?? [];
+  const scannedAll = (title + "\n" + text).normalize("NFKC").toLowerCase();
+  const scannedCompactAll = scannedAll.replace(/\s/gu, "");
+  const bodyCompact = compact.normalize("NFKC").toLowerCase();
+  const styleHits = [
+    ...styleWords.filter(word => scannedAll.includes(word.toLowerCase())),
+    ...oldScriptBanPhrases.filter(word => scannedAll.includes(word.toLowerCase())),
+    ...aiStageBanPhrases.filter(word => bodyCompact.includes(word.toLowerCase())),
+  ];
+  const magnetPromiseHit = text.match(unavailableMagnetPromise)?.[0];
+  const complianceHits = [
+    ...complianceWords.filter(word => scannedCompactAll.includes(word.toLowerCase())),
+    ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
+  ];
+  const tooLong = charCount > 1000;
+  const rhythmPass = Boolean(sentences.length) && longSentenceRatio <= 0.35 && turns.length > 0 && !tooLong;
+  const rhythmDetailParts = [
+    "超过 28 字的句子占 " + Math.round(longSentenceRatio * 100) + "%",
+    turns.length ? "有情绪转折" : "缺少情绪转折",
+    analogies.length ? "含自然比喻" : "比喻按需使用",
+  ];
+  if (tooLong) rhythmDetailParts.push("正文 " + charCount + " 字偏长（建议 550–850 字，上限 1000 字）");
+
   const items: RedlineCheckItem[] = [
     { id: "hook", name: "前 25 字钩子", status: hasHook ? "pass" : "warn",
-      detail: hasHook ? "开头已亮出钩子。" : "把数字、反问、痛点或反差放进前 25 字。", matches: [] },
+      detail: hasHook ? "开头已亮出钩子。" : "把受众、数字、反问、痛点或反差放进前 25 字，交代清留学语境。", matches: [] },
     { id: "conclusion", name: "前三句核心结论", status: conclusions.length ? "pass" : "warn",
       detail: conclusions.length ? "前三句已出现判断。" : "在前三句说清你对这件事的判断。", matches: conclusions },
-    { id: "rhythm", name: "短句、比喻与情绪", status: sentences.length && longSentenceRatio <= .35 && analogies.length && turns.length ? "pass" : "warn",
-      detail: ["超过 25 字的句子占 " + Math.round(longSentenceRatio * 100) + "%", analogies.length ? "有生活比喻" : "缺少生活比喻", turns.length ? "有情绪转折" : "缺少情绪转折"].join("，") + "。",
+    { id: "rhythm", name: "短句、篇幅与情绪节奏", status: rhythmPass ? "pass" : "warn",
+      detail: rhythmDetailParts.join("，") + "。",
       matches: [...new Set([...analogies, ...turns])] },
-    { id: "style", name: "书面语与旧口癖", status: styleHits.length ? "veto" : "pass",
-      detail: styleHits.length ? "需要改写：" + styleHits.join("、") : "未发现指定书面语或旧口癖。", matches: styleHits },
-    { id: "compliance", name: "小红书合规", status: complianceHits.length ? "veto" : "pass",
-      detail: complianceHits.length ? "需要移除：" + complianceHits.join("、") : "未发现指定违规用语。", matches: complianceHits },
+    { id: "style", name: "书面语、AI 报幕词与旧口癖", status: styleHits.length ? "veto" : "pass",
+      detail: styleHits.length ? "需要改写或删去：" + styleHits.join("、") : "未发现书面套话、AI 报幕词或旧口癖。", matches: styleHits },
+    { id: "compliance", name: "小红书合规与现货承诺", status: complianceHits.length ? "veto" : "pass",
+      detail: complianceHits.length ? "需要移除：" + complianceHits.join("、") : "未发现违规导流词或未落地资料表承诺。", matches: complianceHits },
   ];
   return {
     overallScore: charCount ? items.reduce((score, item) => score + ({ pass: 20, warn: 10, veto: 0 }[item.status]), 0) : 0,
@@ -72,5 +103,9 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
 }
 
 export function autoCleanAiStyle(text: string): string {
-  return styleWords.reduce((result, word) => result.replace(new RegExp(word, "gi"), spokenAlternatives[word]), text);
+  let cleaned = styleWords.reduce((result, word) => result.replace(new RegExp(word, "gi"), spokenAlternatives[word]), text);
+  for (const phrase of [...oldScriptBanPhrases, ...aiStageBanPhrases]) {
+    cleaned = cleaned.replace(new RegExp(phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "");
+  }
+  return cleaned;
 }

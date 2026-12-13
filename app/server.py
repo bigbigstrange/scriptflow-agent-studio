@@ -207,7 +207,9 @@ def _rewrite_text(item, inputs, kb, mode):
             client, GeminiScriptProvider().model,
             contents=f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}",
             config=types.GenerateContentConfig(system_instruction=(
-                "只输出一个改写后的口播段落，保留事实，用短句、生活化比喻，不输出标题、解释或标记。"
+                "只输出一个改写后的口播段落，保留事实，用 12-22 字自然短句、像真人顾问面对镜头聊天，"
+                "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
+                "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
                 + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
             )),
         )
@@ -310,6 +312,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
             lead_magnets=[dict(id=m.magnet_id, title=m.title) for m in kb.style_and_redlines.lead_magnet_catalog],
             redline_banned_words=list(dict.fromkeys([
                 *kb.xiaolin.de_ai_oral_dictionary.banned_written_connectors, "总而言之",
+                *kb.style_and_redlines.ai_stage_direction_ban_phrases,
                 *kb.style_and_redlines.xiaohongshu_compliance.hard_ban_words,
             ])),
         )

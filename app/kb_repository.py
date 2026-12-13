@@ -19,6 +19,41 @@ KB_CATEGORY_SPECS = {
 READABLE = {".docx", ".md", ".txt", ".csv", ".json"}
 UPLOAD_EXTENSIONS = READABLE | {".doc", ".pdf", ".xls", ".xlsx"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_OLD_SCRIPT_NOISE = re.compile(
+    r"(Bonjour|笨猪|同学们好|同学们快看过来|关注李颖?博士获得更多留学干货|免中介费送\s*iPad)",
+    re.I,
+)
+_CJK_STOPWORDS = frozenset("的了吗呢吧啊是在和与及或就也都还把被让给对从到为以了么这那什么怎么如何为什么到底能可以是否值不值".split())
+
+
+def _extract_search_tokens(parts: list[str]) -> list[str]:
+    """同时支持英文词项与无空格中文选题切分，便于命中本地文档标题与正文。"""
+    tokens: list[str] = []
+    joined = " ".join(p for p in parts if p).casefold()
+    for chunk in re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]+", joined):
+        if chunk.isascii():
+            if len(chunk) >= 2:
+                tokens.append(chunk)
+            continue
+        if len(chunk) <= 4:
+            if chunk not in _CJK_STOPWORDS:
+                tokens.append(chunk)
+            continue
+        tokens.append(chunk)
+        for size in (2, 3):
+            for idx in range(0, len(chunk) - size + 1):
+                sub = chunk[idx:idx + size]
+                if not all(ch in "的了吗呢吧啊是在和与及或就也都还把被让给对从到为以这那" for ch in sub):
+                    tokens.append(sub)
+    return list(dict.fromkeys(tokens))
+
+
+def _sanitize_fact_snippet(text: str, fact_only_isolation: bool, max_chars: int) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if fact_only_isolation:
+        cleaned = _OLD_SCRIPT_NOISE.sub("", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_chars]
 
 
 class KBFileItem(BaseModel):
@@ -245,10 +280,41 @@ class LocalKBRepository:
 
     def retrieve_fact_references(self, topic: str, countries: list[str], schools: list[str],
                                  limit: int = 3) -> list[dict]:
-        keywords = re.findall(r"\w+", " ".join([topic, *countries, *schools]).casefold())
-        hits = self._search(list(dict.fromkeys(keywords)), None, limit)
+        keywords = _extract_search_tokens([topic, *countries, *schools])
+        hits = self._search(keywords, None, limit)
         return [
             dict(category_id=h.category_id, category_name=h.category_name, name=h.name,
                  relative_path=h.relative_path, rule_note="仅参考客观事实，与官网冲突时以官网为准")
             for h in hits
         ]
+
+    def retrieve_fact_snippets(
+        self, topic: str, countries: list[str], schools: list[str],
+        limit: int = 4, max_snippet_chars: int = 450,
+    ) -> list[dict]:
+        """检索本地知识库文档并输出带隔离与官网覆盖声明的客观事实摘要。"""
+        keywords = _extract_search_tokens([topic, *countries, *schools])
+        hits = self._search(keywords, None, limit)
+        snippets: list[dict] = []
+        for hit in hits:
+            raw_excerpt = hit.snippet
+            try:
+                preview = self.read_document_preview(hit.category_id, hit.relative_path, max_chars=2400)
+                body = preview.excerpt
+                lower = body.casefold()
+                first = min((lower.index(word) for word in keywords if word in lower), default=0)
+                start = max(0, first - 80)
+                raw_excerpt = body[start:start + max_snippet_chars * 2] or body
+            except (OSError, ValueError):
+                pass
+            _, isolation, notice = KB_CATEGORY_SPECS[hit.category_id]
+            snippets.append(dict(
+                category_id=hit.category_id,
+                category_name=hit.category_name,
+                name=hit.name,
+                relative_path=hit.relative_path,
+                fact_only_isolation=isolation,
+                snippet=_sanitize_fact_snippet(raw_excerpt, isolation, max_snippet_chars),
+                rule_note=notice,
+            ))
+        return snippets

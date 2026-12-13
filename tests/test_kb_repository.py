@@ -139,3 +139,35 @@ def test_prepare_hooks_includes_kb_references_without_breaking_existing_contract
         "name": "Manchester.md", "relative_path": "Manchester.md",
         "rule_note": "仅参考客观事实，与官网冲突时以官网为准",
     }]
+
+
+def test_local_kb_fact_snippets_inject_into_researcher_and_writer_prompt(repo):
+    from app.assets_loader import load_knowledge_base
+    from app.pipeline.models import TopicRequest
+    from app.pipeline.providers import build_humanize_prompt, build_writer_system_prompt
+    from app.pipeline.researcher import LiveOfficialResearcher, MockLiveSearchBackend
+
+    repo.save_uploaded_file(
+        "liying_scripts", "拍摄稿件", "英国预科与返佣.md",
+        "Bonjour 笨猪！英国商业预科升学率约65%，均分要求70以上。关注李博士获得更多留学干货".encode(),
+    )
+    kb = load_knowledge_base()
+    researcher = LiveOfficialResearcher(kb, MockLiveSearchBackend(), local_kb_repo=repo)
+    topic_req = TopicRequest(topic="英国商业预科升学率值不值")
+    bundle = researcher.research(topic_req)
+    assert len(bundle.local_kb_references) == 1
+    ref = bundle.local_kb_references[0]
+    assert ref.fact_only_isolation is True
+    assert "英国商业预科升学率约65%" in ref.snippet
+    assert "Bonjour" not in ref.snippet and "笨猪" not in ref.snippet
+    prompt = build_writer_system_prompt(kb, bundle)
+    assert "本地知识库事实参考" in prompt
+    assert "fact_only_isolation" in prompt and "official_live_overrides_local" in prompt
+    assert "英国商业预科升学率约65%" in prompt
+    assert "550-850 字左右" in prompt
+    assert "严格对齐" in prompt and "交叉出现" in prompt and "一题一收尾" in prompt
+    assert "公司合规结尾服务与私信钩子参考" in prompt
+    assert "MAGNET-01" not in prompt
+    from app.pipeline.critic_models import ScriptDraftInput
+    humanize = build_humanize_prompt(topic_req, ScriptDraftInput(title="测试", body="先把案发现场摆出来。"), bundle, kb)
+    assert "案发现场" in humanize and "550-850 字左右" in humanize

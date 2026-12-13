@@ -11,7 +11,7 @@ from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 
 __all__ = [
     "LiveSearchCategory", "HookOptionId", "TopicRequest", "LiveOfficialEvidence",
-    "MergedResearchBundle", "HookOption", "RouterOutput", "OutlineSection",
+    "LocalKBFactReference", "MergedResearchBundle", "HookOption", "RouterOutput", "OutlineSection",
     "ScriptOutline", "PipelineRunResult",
 ]
 
@@ -47,6 +47,16 @@ class LiveOfficialEvidence(_PipelineModel):
     extracted_facts: dict[str, str] = Field(default_factory=dict)
 
 
+class LocalKBFactReference(_PipelineModel):
+    category_id: str
+    category_name: str
+    name: str
+    relative_path: str
+    fact_only_isolation: bool
+    snippet: str
+    rule_note: str
+
+
 class MergedResearchBundle(_PipelineModel):
     topic: str
     country_codes: list[str]
@@ -59,6 +69,7 @@ class MergedResearchBundle(_PipelineModel):
     matched_insight_ids: list[str]
     recommended_magnet_id: str | None
     live_search_succeeded: bool
+    local_kb_references: list[LocalKBFactReference] = Field(default_factory=list)
     research_notes: list[str] = Field(default_factory=list)
 
 

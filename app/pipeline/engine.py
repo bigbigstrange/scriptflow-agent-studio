@@ -40,6 +40,7 @@ class ScriptPipelineEngine:
             raise ValueError(f"找不到钩子选项 {selected_option_id!r}")
         outline = self.provider.build_outline(request, research, router, selected, self.kb)
         draft = self.provider.write_draft(request, research, outline, self.kb)
+        draft = self.provider.humanize_draft(request, research, outline, draft, self.kb)
         history = []
         rounds = 0
         while True:

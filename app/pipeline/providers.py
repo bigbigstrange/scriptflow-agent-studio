@@ -37,14 +37,22 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
     style = kb.style_and_redlines
+    deliverable_magnets = [
+        m for m in style.lead_magnet_catalog
+        if m.magnet_id == research.recommended_magnet_id and m.has_deliverable_file
+    ]
     lines = [
-        "小Lin说是唯一写作方法论。依据以下7钩子、6承接桥、5架构、呼吸阀、比喻池与去AI词表写作。",
+        "小Lin说是唯一底层叙事方法论。吸收其7钩子、6承接桥、5架构、呼吸阀与去AI词表的逻辑，但严禁把框架术语念进正文。",
         kb.xiaolin.model_dump_json(),
-        "【前 3 秒与前 3 句】第一句 25 字内给出硬数字、反差或核心痛点。第 2-3 句用承接桥直接亮明核心判断，严禁寒暄铺垫。",
-        "【去废话、直奔留学决策】第一层只讲规则：谁受影响、何时生效、金额或门槛是多少。删掉与选校或申请无关的补贴用途和历史沿革。每层直接回答一个决策问题。",
-        "【提词器短句与去 AI 感】按自然停顿断句，绝大多数句子控制在 12-22 字。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。正文控制在 700-1500 字左右即可。",
+        "【标题生成逻辑（保持原爆款反差感 + 严格对齐正文）】title 字段保持强冲突、强数据反差或强悬念疑问，抓眼球、有信息钩子，不要把“XX同学注意”这类口播喊话套进标题里。若标题包含数字或分层概念（如“4个细节/3大坑”），正文必须严丝合缝对应，严禁标题写5层正文讲4点。",
+        "【正文开头规则（约70%圈人群 + 100%说清语境）】攻略、选校、门槛、避坑类选题（约70%稿件）正文前 1-2 句直接点明受众群体（如学历背景、目标地区或阶段）；热点反差类可灵活切入，但必须交代清楚具体留学语境（绝不抛无上下文术语）。首句 25 字内给痛点、数字或反差，第 2-3 句亮明判断，严禁寒暄铺垫。",
+        "【去废话、架构隐形、去换皮清单腔】结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；避免用“先看/接着看/第三件事/最后”平铺讲课，改用案例穿插与追问递进。每组密集数据或核心论点后，自然穿插 1 句观众视角共情或反问留白。",
+        "【比喻按需使用 & 语气张弛交叉】案例和数据本身够直观时直接讲人话，不硬凑比喻。语气上让犀利偏硬的评判句（保持冲击力）与资深顾问聊天的笃定温和语气交叉出现，有张有弛。",
+        "【本硕口径与数据出处严谨】同一条稿件不把美本标化（如SAT）与申硕背景无过渡硬混，涉及跨学段须一句话点明并补一句院校权重差异兜底提醒；严格区分校方/政府公开数据与行业往季录取样本，严禁把未核验样本包装成校方官方年报。",
+        "【短平快口播与去 AI 感】正文严格控制在 550-850 字左右（上限不超过 1000 字），绝大多数句子 12-22 字，像真人顾问面对镜头聊天，避免书面分析腔和三段式排比。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。",
+        "【极简差异化服务结尾与私信留资】结尾控制在 2-3 句以内，做到一题一收尾（紧扣本篇具体决策卡点定制私信动作，不套同一句万能模板），直接衔接公司真实留学服务并自然引导私信留资。仅当下方列出了已交付现货资料时才可提对应资料表，否则严禁承诺送任何未落地的表格或清单。",
         f"李颖博士仅作为人物履历锚点：{'、'.join(persona.academic_credentials)}；"
-        f"{persona.years_experience}年经验（浙大保送、NTU全奖硕、Vandy全奖博）。",
+        f"{persona.years_experience}年经验（浙大保送、NTU全奖硕、Vandy全奖博），不必每篇都背诵完整履历。",
         "写法隔离：严禁出现 Bonjour、笨猪、关注李博士获得更多留学干货、免费送iPad、推荐商业预科。",
         "执行 official_live_overrides_local。已核验最新官网事实：" + _official_facts(research),
         "以下为官网覆盖的过期本地旧值，严禁引用：" + json.dumps(old_values, ensure_ascii=False),
@@ -60,12 +68,35 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     lines.extend([
         "4+1 出厂红线：" + "\n".join(r.pass_criteria for r in style.four_plus_one_redlines),
         "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
-        "只引用下列真实案例与所选工具，未绑定工具时不引导领取。",
+        "公司合规结尾服务与私信钩子参考：" + json.dumps(
+            [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
+        ),
+        "只引用下列真实案例；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
-        *(m.model_dump_json() for m in style.lead_magnet_catalog if m.magnet_id == research.recommended_magnet_id),
+        *(m.model_dump_json() for m in deliverable_magnets),
         *(i.model_dump_json() for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
     ])
     return "\n".join(lines)
+
+
+def build_humanize_prompt(
+    request: TopicRequest, previous_draft: ScriptDraftInput, research: MergedResearchBundle, kb: KnowledgeBase,
+) -> str:
+    """两阶段去AI味口播润色指令（融合 Humanizer-zh / anti-vibe-writing / plainspoken-writing 减法原则）。"""
+    style = kb.style_and_redlines
+    return "\n".join([
+        "你现在是资深短视频口播主编，只做一件事：把下面的初稿改得彻底“像真人面对镜头聊天”。",
+        "【核心铁律】",
+        "1. 保真：所有官网核验数字、学校名称、真实案例结果和立场一字不改，绝不编造新案例或未交付的资料表。",
+        "2. 减法瘦身：删掉 20%-30% 的啰嗦铺垫、重复解释和过渡支架，把正文压到 550-850 字左右（绝不超过 1000 字）。",
+        "3. 彻底清除 AI 报幕词与书面腔：严禁保留以下任何词：" + "、".join(style.ai_stage_direction_ban_phrases)
+        + "；同步干掉“不仅……而且……、综上所述、值得注意的是、维度、底层逻辑、赋能、闭环、格局”等文章腔和机械三段式排比。",
+        "4. 口语呼吸感与节奏张弛：把长定语拆成 12-22 字的自然短句，打破“先看/接着看/第三件事/最后”的讲课清单感；在密集数据和案例间补 1 句观众共情或反问留白；让犀利偏硬的评判句和顾问聊天的笃定语气交叉来写，去掉刻意硬凑的多余比喻。",
+        "5. 标题对齐、口径严谨与差异化结尾：保留原 title 的强反差爆款张力且确保标题数字/结构与正文严格对齐；严禁把行业录取样本说成校方官方年报，本硕案例不无过渡混写；结尾精简到 2-3 句，紧扣本篇卡点做差异化私信引导，不承诺无现货资料。",
+        f"选题：{request.topic}｜受众：{request.target_audience}",
+        "待口播化润色的初稿：" + previous_draft.model_dump_json(),
+        "官网最新事实（不可篡改）：" + _official_facts(research),
+    ])
 
 
 def build_polish_prompt(
@@ -89,6 +120,9 @@ class ScriptLLMProvider(Protocol):
 
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput: ...
+
+    def humanize_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
+                       draft: ScriptDraftInput, kb: KnowledgeBase) -> ScriptDraftInput: ...
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
                      previous_draft: ScriptDraftInput, critic_report: CriticReport,
@@ -161,10 +195,18 @@ class GeminiScriptProvider:
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
         return self._generate(
             ScriptDraftInput,
-            "按目标平台、时长和大纲完成口播。前三句使用选定的钩子、桥与结论，首句 25 字内切中痛点、"
-            "反差或数字，第 2-3 句亮明判断。第一层只讲直接影响申请的规则。"
+            "按目标平台、时长和大纲完成口播初稿。前三句使用选定的钩子、桥与结论，交代清楚留学语境（多数选题前 1-2 句点明受众），"
+            "首句 25 字内切中痛点、反差或数字，第 2-3 句亮明判断。严禁念出任何框架报幕词，比喻按需自然使用不硬凑。"
             "充分借鉴已检索的官网核验事实与本地知识库客观事实摘要（严禁照搬旧稿写法，冲突以官网为准）。"
-            "全文控制在 700-1500 字左右即可，绝大多数句子 12-22 字，按提词器节奏自然断句，遵守去 AI 词表和硬广禁词要求。",
+            "全文控制在 550-850 字左右（不超过 1000 字），绝大多数句子 12-22 字，结尾 2-3 句结合公司真实服务引导私信留资，不承诺未落地资料表。",
+            request, research, kb, outline,
+        )
+
+    def humanize_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
+                       draft: ScriptDraftInput, kb: KnowledgeBase) -> ScriptDraftInput:
+        return self._generate(
+            ScriptDraftInput,
+            build_humanize_prompt(request, draft, research, kb),
             request, research, kb, outline,
         )
 
@@ -286,6 +328,13 @@ class DeterministicMockScriptProvider:
             referenced_case_ids=[c.case_id for c in cases],
             referenced_magnet_ids=[research.recommended_magnet_id] if research.recommended_magnet_id else [],
         )
+
+    def humanize_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
+                       draft: ScriptDraftInput, kb: KnowledgeBase) -> ScriptDraftInput:
+        body = draft.body
+        for phrase in kb.style_and_redlines.ai_stage_direction_ban_phrases:
+            body = body.replace(phrase, "")
+        return draft.model_copy(update={"body": _spoken_lines(body)})
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
                      previous_draft: ScriptDraftInput, critic_report: CriticReport,
