@@ -38,13 +38,13 @@ export function HistoryView({ scripts, onNew, onEdit, onNotify }: HistoryViewPro
     link.download = (script.title.trim() || "留学文稿").replace(/[<>:"/\\|?*]/g, "_") + ".md";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onNotify("已导出 Markdown 预览稿");
+    onNotify("已导出 Markdown 文稿");
   }
 
   return <section className="wb-history">
     <header className="wb-chips" style={{ justifyContent: "space-between" }}>
-      <div><h1>历史文稿</h1><p>查看已保存的文稿、质检得分和最近更新时间。</p></div>
-      <button className="wb-primary" onClick={onNew}>＋ 新建留学文稿</button>
+      <h1>历史文稿</h1>
+      <button className="wb-primary" onClick={onNew}>＋ 新建文稿</button>
     </header>
     <div className="wb-filter">
       <input type="search" aria-label="搜索文稿" placeholder="搜索文稿关键词" value={keyword}
@@ -60,7 +60,7 @@ export function HistoryView({ scripts, onNew, onEdit, onNotify }: HistoryViewPro
     </div>
     <div className="wb-table-wrap">
       <table className="wb-table" aria-label="历史文稿">
-        <thead><tr>{["文稿标题", "国家/地区", "主干架构", "红线状态", "段落数", "更新时间", "操作"].map(label =>
+        <thead><tr>{["文稿标题", "国家/地区", "架构", "质检", "更新时间", "操作"].map(label =>
           <th key={label} scope="col" style={{ whiteSpace: "nowrap" }}>{label}</th>
         )}</tr></thead>
         <tbody>{rows.map(({ script, country, architecture, statusLabel, score }) =>
@@ -69,7 +69,6 @@ export function HistoryView({ scripts, onNew, onEdit, onNotify }: HistoryViewPro
             <td style={{ color: statusLabel === "质检通过" ? "var(--status-success)" : "var(--status-waiting)" }}>
               {statusLabel} · {score} 分
             </td>
-            <td>{script.paragraphs.length}</td>
             <td><time dateTime={script.updatedAt}>{script.updatedAt.includes("T")
               ? new Date(script.updatedAt).toLocaleString("zh-CN") : script.updatedAt}</time></td>
             <td><div className="wb-chips" style={{ whiteSpace: "nowrap" }}>

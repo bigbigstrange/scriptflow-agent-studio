@@ -21,7 +21,6 @@ interface KnowledgeBaseViewProps {
 }
 
 const methodId = "methodology";
-const rootFolder = "运营留学xiaolin资料/知识库内容";
 const sampleChecks = analyzeScriptRedlines(SAMPLE_BAD_DRAFT).items;
 
 function KnowledgeDialog({ title, drawer, onClose, children }: {
@@ -75,27 +74,25 @@ function ImportDialog({ overview, active, onClose, onChange, onNotify }: {
       setBusy(null);
     }
   }
-  return <KnowledgeDialog title="同步/导入资料" onClose={onClose}>
+  return <KnowledgeDialog title="导入与更新资料" onClose={onClose}>
     {overview ? <div style={{ display: "grid", gap: 16 }}>
-      <section className="wb-panel"><h3>重新扫描本地文件夹</h3><p style={{ overflowWrap: "anywhere" }}>{overview.root_dir}</p>
-        <button className="wb-chip" disabled={!!busy} onClick={() => submit("sync")}>{busy === "sync" ? "扫描中…" : "重新扫描"}</button></section>
+      <button className="wb-chip" style={{ justifySelf: "start" }} disabled={!!busy} onClick={() => submit("sync")}>{busy === "sync" ? "刷新中…" : "刷新列表"}</button>
       <form className="wb-panel" style={{ display: "grid", gap: 12 }} onSubmit={event => { event.preventDefault(); void submit("upload"); }}>
-        <h3>上传新资料到知识库</h3>
-        <label>目标分类<select className="wb-field" value={target} onChange={event => { setTarget(event.target.value); setSubfolder(""); }}>
+        <label>分类<select className="wb-field" value={target} onChange={event => { setTarget(event.target.value); setSubfolder(""); }}>
           {overview.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
-        <label>子目录<input className="wb-field" list="kb-upload-folders" placeholder="选择或输入子目录，留空存入根目录"
+        <label>子目录（选填）<input className="wb-field" list="kb-upload-folders" placeholder="选择或输入子目录"
           value={subfolder} onChange={event => setSubfolder(event.target.value)} /></label>
         <datalist id="kb-upload-folders">{category?.subfolders.map(name => <option key={name} value={name} />)}</datalist>
-        <label>本地文件<input className="wb-field" type="file" accept=".docx,.md,.txt,.pdf,.xlsx,.csv,.json"
+        <label>文件<input className="wb-field" type="file" accept=".docx,.md,.txt,.pdf,.xlsx,.csv,.json"
           onChange={event => setFile(event.target.files?.[0] ?? null)} /></label>
-        <button className="wb-primary" type="submit" disabled={!!busy || !file || !category}>{busy === "upload" ? "上传中…" : "上传并入库"}</button>
+        <button className="wb-primary" type="submit" disabled={!!busy || !file || !category}>{busy === "upload" ? "上传中…" : "导入资料"}</button>
       </form>
       {message && <p role="status">{message}</p>}
-    </div> : <p className="wb-verification">当前为静态预览。连接本地引擎后可重新扫描或上传资料。</p>}
+    </div> : <p role="status">知识库尚未连接，连接后可导入资料。</p>}
   </KnowledgeDialog>;
 }
 
-function DocumentDrawer({ file, notice, onClose }: { file: KBFileItem; notice: string; onClose: () => void }) {
+function DocumentDrawer({ file, onClose }: { file: KBFileItem; onClose: () => void }) {
   const [preview, setPreview] = useState<KBDocumentPreview | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -108,8 +105,7 @@ function DocumentDrawer({ file, notice, onClose }: { file: KBFileItem; notice: s
     return () => { active = false; };
   }, [file.category_id, file.relative_path]);
   return <KnowledgeDialog title={file.name} drawer onClose={onClose}>
-    <p className="wb-verification">{preview?.isolation_notice ?? notice}</p>
-    {preview ? <><p>全文 {preview.char_count} 字 · {preview.truncated ? "预览已截断" : "完整正文"}</p>
+    {preview ? <>{preview.truncated && <p>仅显示部分正文 · 全文 {preview.char_count} 字</p>}
       <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.8 }}>{preview.excerpt || "正文为空"}</div>
     </> : <p role="status">{error || "正在读取正文…"}</p>}
   </KnowledgeDialog>;
@@ -124,21 +120,21 @@ function LocalFiles({ category, initialFile }: { category: KBCategorySummary; in
   const query = search.trim().toLowerCase();
   const files = category.files.filter(file => (!folder || file.subfolder === folder || file.subfolder.startsWith(folder + "/")) && file.name.toLowerCase().includes(query));
   function selectFolder(value: string) { setFolder(value); setLimit(30); }
-  return <section><p className="wb-verification">{category.isolation_notice}</p>
+  return <section>
     <div className="wb-subfolders" role="group" aria-label="子目录筛选">
       <button aria-pressed={!folder} onClick={() => selectFolder("")}>全部子目录</button>
       {category.subfolders.map(name => <button key={name} aria-pressed={folder === name} onClick={() => selectFolder(name)}>{name}</button>)}
     </div>
     <div className="wb-filter"><input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={search}
       onChange={event => { setSearch(event.target.value); setLimit(30); }} /></div>
-    <div className="wb-table-wrap"><table className="wb-table"><caption style={{ textAlign: "left", padding: "12px 16px" }}>文档 · {files.length} 条</caption>
-      <thead><tr>{["文件名", "子目录", "大小", "更新时间", "操作"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+    <div className="wb-table-wrap"><table className="wb-table" aria-label="资料列表">
+      <thead><tr>{["文件名", "子目录", "更新时间"].map(label => <th key={label} scope="col">{label}</th>)}<th scope="col" aria-label="操作" /></tr></thead>
       <tbody>{files.slice(0, limit).map(file => <tr key={file.file_id}><td>{file.name}</td><td>{file.subfolder || "根目录"}</td>
-        <td>{file.size_bytes.toLocaleString()} B</td><td>{new Date(file.updated_at).toLocaleString("zh-CN")}</td>
+        <td>{new Date(file.updated_at).toLocaleDateString("zh-CN")}</td>
         <td><button className="wb-rewrite" disabled={!file.readable} onClick={() => setPreview(file)}>预览正文</button></td></tr>)}</tbody>
     </table>{!files.length && <p className="wb-empty">{category.file_count ? "没有匹配的文档" : "等待导入资料"}</p>}</div>
     {files.length > limit && <button className="wb-chip" onClick={() => setLimit(limit + 30)}>显示更多</button>}
-    {preview && <DocumentDrawer key={preview.file_id} file={preview} notice={category.isolation_notice} onClose={() => setPreview(null)} />}
+    {preview && <DocumentDrawer key={preview.file_id} file={preview} onClose={() => setPreview(null)} />}
   </section>;
 }
 
@@ -159,17 +155,14 @@ function CategoryFiles({ category }: { category: KnowledgeCategory }) {
     </div>
     <div className="wb-filter"><input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={search} onChange={event => setSearch(event.target.value)} /></div>
     {ready ? <>
-      <p className="wb-verification">仅提取客观事实与政策，不照搬旧稿写法</p>
-      <div className="wb-table-wrap"><table className="wb-table"><caption style={{ textAlign: "left", padding: "12px 16px" }}>代表文档 · {files.length} 条</caption>
+      <div className="wb-table-wrap"><table className="wb-table" aria-label="资料列表">
         <thead><tr><th scope="col">文件名</th><th scope="col">子目录</th></tr></thead>
         <tbody>{files.map(file => <tr key={file.path}><td>{file.filename}</td><td>{file.folderName}</td></tr>)}</tbody>
       </table>{files.length === 0 && <p className="wb-empty">没有匹配的文档</p>}</div>
     </> : <>
       <div className="wb-openings">{category.subfolders.filter(name => !folder || name === folder).map(name =>
         <div className="wb-panel" key={name}><strong>{name}</strong></div>)}</div>
-      <div className="wb-panel wb-empty"><h3>{query ? "没有匹配的文档" : "等待导入资料"}</h3>
-        <p>本地目录 · {rootFolder}/{category.name}{folder && "/" + folder}</p>
-        <p>将资料放入对应子目录，接通索引后即可按文件名查找。</p></div>
+      <p className="wb-empty">{query ? "没有匹配的文档" : "等待导入资料"}</p>
     </>}
   </section>;
 }
@@ -215,9 +208,8 @@ function KnowledgeTabs({ initialCategoryId, initialFile, apiConnected, kbOvervie
   const local = overview?.categories.find(c => c.id === active);
   return <section className="wb-content">
     <header className="wb-chips" style={{ justifyContent: "space-between", marginBottom: 20 }}>
-      <div style={{ minWidth: 0 }}><h1>留学知识库</h1><p style={{ overflowWrap: "anywhere" }}>{overview ?
-        overview.root_dir + " · 已同步 " + overview.total_files + " 份文档" : "本地目录规划 · " + rootFolder}</p></div>
-      <button className="wb-primary" onClick={() => setImportOpen(true)}>同步/导入资料{!overview && "（预览）"}</button>
+      <div><h1>知识库</h1>{overview && <p>共 {overview.total_files} 份资料</p>}</div>
+      <button className="wb-primary" onClick={() => setImportOpen(true)}>导入资料</button>
     </header>
     <div className="wb-categories" role="tablist" aria-label="知识库目录">{tabs.map(tab =>
       <button key={tab.id} role="tab" aria-selected={tab.id === active} onClick={() => setActive(tab.id)}>{tab.label}</button>)}</div>

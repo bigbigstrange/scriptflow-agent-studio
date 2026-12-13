@@ -133,7 +133,7 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
         {results.map(entry => (
           <button key={entry.group + "/" + entry.label + "/" + entry.destination.kind + "/" + ("id" in entry.destination ? entry.destination.id : "")}
             className="wb-result" onClick={() => select(entry)}>
-            <span>{entry.label}</span><small>{entry.group}</small>
+            <span>{entry.destination.kind === "category" && entry.destination.file ? entry.label.split(/[\\/]/).pop() : entry.label}</span><small>{entry.group}</small>
           </button>
         ))}
         {!results.length && <div className="wb-empty" role="status">未找到匹配结果</div>}
@@ -143,9 +143,9 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 }
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
-  apiConnected, hasGeminiKey, apiMode = "auto", schoolsCount, onChangeApiMode, kbCategories }: WorkbenchShellProps) {
+  apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories }: WorkbenchShellProps) {
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
-  const engineLabel = apiConnected ? "引擎已连接 · " + (live ? "Gemini 联网" : "演示模式") : "离线预览模式";
+  const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [expanded, setExpanded] = useState(true);
@@ -264,9 +264,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           }}><Settings size={17} /><span className="wb-label">账号设置</span></button>
           <button className="wb-preview" disabled={!apiConnected}
             style={{ ...(!apiConnected && { "--status-success": "var(--text-muted)" }), border: 0, background: "transparent" }}
-            title={apiConnected ? schoolsCount + " 所院校 · 点击切换引擎模式" : engineLabel}
+            title={apiConnected ? "切换写作模式" : engineLabel}
             onClick={() => {
-              if (!hasGeminiKey) window.alert("请在后端配置 Gemini API 密钥并重启引擎，再切换联网模式。");
+              if (!hasGeminiKey) window.alert("AI 写作尚未启用，请联系管理员。");
               else onChangeApiMode?.(live ? "mock" : "live");
             }}>{engineLabel}</button>
         </footer>
@@ -285,11 +285,11 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
           </div>
           <div ref={accountWrap} className="wb-account-wrap">
-            <button ref={accountButton} aria-label="示例运营账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
-              <span className="wb-avatar">运</span><span className="wb-label">示例运营</span><small>企业</small><ChevronDown size={14} />
+            <button ref={accountButton} aria-label="留学顾问账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
+              <span className="wb-avatar">顾</span><span className="wb-label">留学顾问</span><ChevronDown size={14} />
             </button>
             {account && <div className="wb-account-menu" aria-label="账号设置">
-              <strong>示例运营</strong><div>企业账号 · 前端预览版</div>
+              <strong>留学顾问</strong><div>企业账号</div>
               <button className="wb-nav-btn" onClick={() => { setAccount(false); accountButton.current?.focus(); }}>收起菜单<ArrowRight size={14} /></button>
             </div>}
           </div>
