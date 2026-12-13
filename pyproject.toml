@@ -5,13 +5,16 @@ description = "Deterministic CLI bridge: Gemini (Structured Planner & Reviewer) 
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.115.0",
     "google-genai>=1.0.0",
+    "httpx>=0.28.0",
     "pydantic>=2.7.0",
     "python-docx>=1.1.0",
     "python-dotenv>=1.0.1",
     "pyyaml>=6.0.0",
     "rich>=13.7.0",
     "typer>=0.12.0",
+    "uvicorn>=0.32.0",
 ]
 
 [project.optional-dependencies]
@@ -22,6 +25,7 @@ dev = [
 [project.scripts]
 bridge = "dev_bridge.cli:app"
 scriptgen = "app.cli:app"
+scriptgen-api = "app.server:main"
 
 [build-system]
 requires = ["hatchling"]
