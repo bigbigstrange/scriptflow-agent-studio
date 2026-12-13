@@ -12,13 +12,14 @@ from uuid import uuid4
 import uvicorn
 from docx import Document
 from docx.shared import Pt
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
+from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
@@ -229,7 +230,7 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
     return output.getvalue()
 
 
-def create_app(history_path: Path | None = None) -> FastAPI:
+def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> FastAPI:
     api = FastAPI()
     api.add_middleware(
         CORSMiddleware, allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1")
@@ -237,8 +238,40 @@ def create_app(history_path: Path | None = None) -> FastAPI:
         allow_methods=["*"], allow_headers=["*"],
     )
     kb: KnowledgeBase = load_knowledge_base()
+    repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
     sessions: dict[str, Session] = {}
+
+    @api.get("/api/kb/categories")
+    @api.post("/api/kb/sync")
+    def kb_overview():
+        return repo.list_overview()
+
+    @api.get("/api/kb/document")
+    def kb_document(category_id: str, relative_path: str):
+        try:
+            return repo.read_document_preview(category_id, relative_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "找不到知识库文件") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @api.post("/api/kb/upload")
+    def kb_upload(category_id: str = Form(...), subfolder: str = Form(""), file: UploadFile = File(...)):
+        try:
+            item = repo.save_uploaded_file(category_id, subfolder, file.filename or "",
+                                           file.file.read(MAX_UPLOAD_BYTES + 1))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"uploaded": item, "overview": repo.list_overview()}
+
+    @api.get("/api/kb/search")
+    def kb_search(q: str = "", category_id: str | None = None, limit: int = 30):
+        try:
+            hits = repo.search_documents(q, category_id=category_id, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"query": q, "hits": hits}
 
     @api.get("/api/health")
     def health():
@@ -279,6 +312,7 @@ def create_app(history_path: Path | None = None) -> FastAPI:
         sid = str(uuid4())
         session = sessions[sid] = Session(mode, request, research, router)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
+                    kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
                     official_findings=_findings(session), conflicts_found=[
                         c.model_dump(include={"field_name", "local_value", "official_live_value", "resolution_rule"})
