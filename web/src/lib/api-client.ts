@@ -1,0 +1,178 @@
+import type { Country, HistoryScript, OfficialFinding, School, ScriptParagraph } from "@/data/preview-data";
+import type { RedlineReport } from "@/lib/redline-checker";
+
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
+export type ApiMode = "auto" | "live" | "mock";
+type EngineMode = Exclude<ApiMode, "auto">;
+type HookId = "A" | "B" | "C";
+
+export interface HealthResponse {
+  status: string;
+  has_gemini_key: boolean;
+  default_mode: EngineMode;
+  countries_count: number;
+  schools_count: number;
+  cases_count: number;
+}
+export interface MetaResponse {
+  countries: (Omit<Country, "schools"> & { schools: (School & { admissions_urls: string[] })[] })[];
+  architectures: { id: string; name: string; best_for: string; stages: string[]; xiaolin_examples: string[] }[];
+  hooks: { id: string; name: string; approx_count: number; psychology: string; examples: string[]; template: string; study_abroad_adaptation: string }[];
+  bridges: { id: string; name: string; solves_flaw: string; logic: string; examples: string[] }[];
+  cases_count: number;
+  lead_magnets: { id: string; title: string }[];
+  redline_banned_words: string[];
+}
+interface TopicFields {
+  topic: string;
+  target_countries?: string[];
+  target_schools?: string[];
+  target_audience?: string;
+  mode?: ApiMode;
+}
+export interface PrepareHooksPayload extends TopicFields {
+  preferred_architecture?: string;
+  preferred_hook_id?: string;
+  preferred_bridge_id?: string;
+}
+export interface PrepareHooksResponse {
+  session_id: string;
+  mode_used: EngineMode;
+  recommended_arch_id: string;
+  recommended_arch_name: string;
+  routing_rationale: string;
+  official_findings: OfficialFinding[];
+  conflicts_found: { field_name: string; local_value: unknown; official_live_value: unknown; resolution_rule: string }[];
+  hook_options: { option_id: HookId; hook_type_id: string; bridge_type_id: string; opening_3s_text: string;
+    bridge_sentence: string; core_conclusion_sentence: string; rationale: string; full_opening_text: string }[];
+}
+export interface GenerateScriptPayload extends TopicFields {
+  session_id?: string;
+  architecture_id?: string;
+  selected_hook_option_id: HookId;
+  locked_opening_text?: string;
+  lock_opening?: boolean;
+}
+export interface GenerateScriptResponse {
+  title: string;
+  architecture_id: string;
+  architecture_name: string;
+  mode_used: EngineMode;
+  revision_rounds: number;
+  paragraphs: ScriptParagraph[];
+  official_findings: OfficialFinding[];
+  critic_report: BackendCriticReport;
+}
+export interface RewriteParagraphPayload {
+  title: string;
+  paragraphs: ScriptParagraph[];
+  target_paragraph_id: string;
+  instruction: string;
+  mode?: ApiMode;
+}
+export interface RewriteParagraphResponse {
+  paragraphs: ScriptParagraph[];
+  rewritten_paragraph_id: string;
+  mode_used: EngineMode;
+  critic_report: BackendCriticReport;
+}
+const redlineIds = {
+  hook_strength: "hook", conclusion_early: "conclusion", emotion_and_metaphor: "rhythm",
+  anti_ai_and_conciseness: "style", fact_grounding_and_compliance: "compliance",
+} as const;
+interface Violation {
+  redline_id: keyof typeof redlineIds;
+  severity: "VETO" | "WARNING";
+  code: string;
+  message: string;
+  evidence: string;
+  fix_suggestion: string;
+}
+export interface BackendCriticReport {
+  overall_score: number;
+  passed: boolean;
+  veto_count: number;
+  warning_count: number;
+  scorecards: { redline_id: keyof typeof redlineIds; name: string; passed: boolean; score: number; violations: Violation[] }[];
+  metrics: { total_chars: number; sentence_count: number; opening_25_chars: string; first_3_sentences: string[];
+    avg_sentence_chars: number; max_sentence_chars: number; long_sentence_count: number; long_sentence_ratio: number;
+    ai_banned_hits: string[]; old_script_hits: string[]; xhs_hard_ban_hits: string[]; metaphor_markers_found: string[]; emotional_turn_markers_found: string[] };
+  violations: Violation[];
+  rewrite_instructions: string[];
+}
+export interface StoredScriptRecordPayload extends HistoryScript {
+  topic?: string;
+  countries?: string[];
+  schools?: string[];
+  audience?: string;
+  currentVersion?: number;
+  versions?: { version: number; label: string; createdAt: string; paragraphs: ScriptParagraph[] }[];
+  officialFindings?: OfficialFinding[];
+  criticScore?: number;
+  criticPassed?: boolean;
+  modeUsed?: string;
+}
+interface ExportPayload {
+  title: string;
+  topic?: string;
+  architecture_id?: string;
+  paragraphs: ScriptParagraph[];
+  official_findings?: OfficialFinding[];
+}
+
+async function request(path: string, method = "GET", payload?: unknown) {
+  let response: Response;
+  try {
+    response = await fetch(API_BASE.replace(/\/$/, "") + path, {
+      method, cache: "no-store",
+      ...(payload === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+    });
+  } catch {
+    throw new Error("无法连接本地引擎，请检查后端是否已启动。");
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    const detail = Array.isArray(error?.detail)
+      ? error.detail.map((item: { loc: string[]; msg: string }) => item.loc.join(".") + " " + item.msg).join("，")
+      : error?.detail;
+    throw new Error("引擎请求失败（" + response.status + "）" + (detail || response.statusText));
+  }
+  return response;
+}
+async function json<T>(path: string, method?: string, payload?: unknown): Promise<T> {
+  return (await request(path, method, payload)).json();
+}
+export const fetchHealth = () => json<HealthResponse>("/api/health");
+export const fetchMeta = () => json<MetaResponse>("/api/meta");
+export const prepareHooks = (payload: PrepareHooksPayload) => json<PrepareHooksResponse>("/api/prepare-hooks", "POST", payload);
+export const generateScript = (payload: GenerateScriptPayload) => json<GenerateScriptResponse>("/api/generate", "POST", payload);
+export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<RewriteParagraphResponse>("/api/rewrite-paragraph", "POST", payload);
+export const checkRedlinesApi = (title: string, body: string) => json<BackendCriticReport>("/api/check-redlines", "POST", { title, body });
+export const exportDocxBlob = async (payload: ExportPayload) => (await request("/api/export/docx", "POST", payload)).blob();
+export const fetchHistory = () => json<StoredScriptRecordPayload[]>("/api/history");
+export const saveHistory = (record: StoredScriptRecordPayload) => json<StoredScriptRecordPayload>("/api/history", "POST", record);
+export const deleteHistory = (id: string) => json<{ deleted: boolean }>("/api/history/" + encodeURIComponent(id), "DELETE");
+
+export function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string): RedlineReport {
+  const charCount = report.metrics.total_chars ?? Array.from(text.replace(/\s/g, "")).length;
+  return {
+    overallScore: report.overall_score, passed: report.passed, vetoCount: report.veto_count,
+    stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4),
+      longSentenceCount: report.metrics.long_sentence_count, longSentenceRatio: report.metrics.long_sentence_ratio },
+    items: report.scorecards.map(card => ({
+      id: redlineIds[card.redline_id], name: card.name,
+      status: card.violations.some(v => v.severity === "VETO") ? "veto" : card.violations.length || !card.passed ? "warn" : "pass",
+      detail: card.violations.map(v => [v.message, v.fix_suggestion].filter(Boolean).join(" ")).join("；") || "通过",
+      matches: [...new Set(card.violations.map(v => v.evidence).filter(Boolean))],
+    })),
+  };
+}

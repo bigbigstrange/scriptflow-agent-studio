@@ -6,21 +6,61 @@ import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { RedlineCheckerView } from "@/components/redline-checker-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
+import { fetchHealth, fetchHistory, fetchMeta, saveHistory, type ApiMode, type StoredScriptRecordPayload } from "@/lib/api-client";
 import {
-  ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type HistoryScript,
+  ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
 
 export default function WorkbenchPage() {
+  const [apiConnected, setApiConnected] = useState(false);
+  const [hasGeminiKey, setHasGeminiKey] = useState(false);
+  const [apiMode, setApiMode] = useState<ApiMode>("auto");
+  const [countries, setCountries] = useState<Country[]>();
+  const [schoolsCount, setSchoolsCount] = useState(0);
   const [activePage, setActivePage] = useState<NavPageId>("create");
   const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
-  const [historyScripts, setHistoryScripts] = useState(() =>
+  const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>(() =>
     [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
   const [toast, setToast] = useState<{ message: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let connected = false;
+    let timer: number;
+    async function syncConnection() {
+      try {
+        if (connected) {
+          const health = await fetchHealth();
+          if (!active) return;
+          setHasGeminiKey(health.has_gemini_key);
+          if (!health.has_gemini_key) setApiMode("mock");
+        } else {
+          const [health, meta, history] = await Promise.all([fetchHealth(), fetchMeta(), fetchHistory()]);
+          if (!active) return;
+          setCountries(meta.countries);
+          setSchoolsCount(health.schools_count);
+          setHasGeminiKey(health.has_gemini_key);
+          setApiMode(health.default_mode);
+          setHistoryScripts(history);
+          setApiConnected(true);
+          connected = true;
+        }
+      } catch {
+        if (!active) return;
+        connected = false;
+        setApiConnected(false);
+      } finally {
+        if (active) timer = window.setTimeout(syncConnection, 15000);
+      }
+    }
+    void syncConnection();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -46,8 +86,10 @@ export default function WorkbenchPage() {
     setActivePage("create");
   }
 
-  function saveScript(script: HistoryScript) {
-    setHistoryScripts(previous => [script, ...previous.filter(item => item.id !== script.id)]);
+  async function saveScript(script: StoredScriptRecordPayload) {
+    const saved = apiConnected ? await saveHistory(script) : script;
+    setHistoryScripts(previous => [saved, ...previous.filter(item => item.id !== saved.id)]);
+    if (apiConnected) notify("已保存到本地历史库");
   }
 
   function handleOpenPage(page: NavPageId, destination?: WorkbenchDestination) {
@@ -83,9 +125,11 @@ export default function WorkbenchPage() {
   }
 
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
+    apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode}
+    schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal}
+      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries} apiConnected={apiConnected} apiMode={apiMode}
         recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onNotify={notify} />
@@ -94,7 +138,7 @@ export default function WorkbenchPage() {
       initialCategoryId={activeKnowledgeCategoryId} onNotify={notify} />}
     {activePage === "history" && <HistoryView scripts={historyScripts}
       onEdit={openScript} onNew={newScript} onNotify={notify} />}
-    {activePage === "checker" && <RedlineCheckerView onNotify={notify} />}
+    {activePage === "checker" && <RedlineCheckerView onNotify={notify} apiConnected={apiConnected} />}
     {architecture && <ArchitectureDrawer architecture={architecture} onClose={() => setArchitecture(null)} />}
     {toast && <div className="wb-toast" role="status">{toast.message}</div>}
   </WorkbenchShell>;

@@ -10,6 +10,7 @@ import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
 } from "@/data/preview-data";
 import "@/styles/workbench.css";
+import type { ApiMode } from "@/lib/api-client";
 
 export type NavPageId = "create" | "knowledge" | "history" | "checker";
 
@@ -19,6 +20,11 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  apiConnected?: boolean;
+  hasGeminiKey?: boolean;
+  apiMode?: ApiMode;
+  schoolsCount?: number;
+  onChangeApiMode?: (mode: ApiMode) => void;
   page: NavPageId;
   children: ReactNode;
   onNavigate: (page: NavPageId, destination?: WorkbenchDestination) => void;
@@ -101,7 +107,10 @@ function SearchModal({ history, onNavigate, onClose }: {
   );
 }
 
-export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere }: WorkbenchShellProps) {
+export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
+  apiConnected, hasGeminiKey, apiMode = "auto", schoolsCount, onChangeApiMode }: WorkbenchShellProps) {
+  const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
+  const engineLabel = apiConnected ? "引擎已连接 · " + (live ? "Gemini 联网" : "演示模式") : "离线预览模式";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [expanded, setExpanded] = useState(true);
@@ -218,7 +227,13 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             setAccount(true);
             requestAnimationFrame(() => accountButton.current?.focus());
           }}><Settings size={17} /><span className="wb-label">账号设置</span></button>
-          <span className="wb-preview">前端预览版</span>
+          <button className="wb-preview" disabled={!apiConnected}
+            style={{ ...(!apiConnected && { "--status-success": "var(--text-muted)" }), border: 0, background: "transparent" }}
+            title={apiConnected ? schoolsCount + " 所院校 · 点击切换引擎模式" : engineLabel}
+            onClick={() => {
+              if (!hasGeminiKey) window.alert("请在后端配置 Gemini API 密钥并重启引擎，再切换联网模式。");
+              else onChangeApiMode?.(live ? "mock" : "live");
+            }}>{engineLabel}</button>
         </footer>
       </aside>
       <header className="wb-topbar" inert={drawer}>

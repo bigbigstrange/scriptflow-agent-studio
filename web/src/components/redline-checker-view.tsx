@@ -3,14 +3,18 @@
 import { useState } from "react";
 import { ARCHITECTURES, SAMPLE_BAD_DRAFT } from "@/data/preview-data";
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
+import { checkRedlinesApi, mapBackendCriticToRedlineReport, type BackendCriticReport } from "@/lib/api-client";
 
 const v1 = ARCHITECTURES.find(item => item.id === "onion_four_layers")!;
 const statusLabels = { pass: "通过", warn: "待优化", veto: "否决" };
 
-export function RedlineCheckerView({ onNotify }: { onNotify: (message: string) => void }) {
+export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (message: string) => void; apiConnected?: boolean }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const report = analyzeScriptRedlines(body, title);
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState<{ title: string; body: string; report: BackendCriticReport } | null>(null);
+  const authoritative = apiConnected && checked?.title === title && checked.body === body ? checked.report : null;
+  const report = authoritative ? mapBackendCriticToRedlineReport(authoritative, body) : analyzeScriptRedlines(body, title);
   const { charCount, estimatedSeconds, longSentenceRatio } = report.stats;
   const hasText = Boolean(title.trim() || body.trim());
   const result = report.vetoCount ? "否决" : report.passed ? "质检通过" : hasText ? "待优化" : "待输入";
@@ -18,6 +22,13 @@ export function RedlineCheckerView({ onNotify }: { onNotify: (message: string) =
   function fill(nextTitle: string, nextBody: string) {
     setTitle(nextTitle);
     setBody(nextBody);
+  }
+
+  async function review() {
+    setChecking(true);
+    try { setChecked({ title, body, report: await checkRedlinesApi(title, body) }); }
+    catch (error) { onNotify(error instanceof Error ? error.message : "后端复核失败，请重试。"); }
+    finally { setChecking(false); }
   }
 
   async function copy() {
@@ -49,12 +60,18 @@ export function RedlineCheckerView({ onNotify }: { onNotify: (message: string) =
             一键清理 AI 书面词
           </button>
           <button className="wb-chip" disabled={!hasText} onClick={copy}>复制修改后文稿</button>
+          {apiConnected && <button className="wb-chip" disabled={!body.trim() || checking} onClick={review}>
+            {checking ? "复核中…" : "调用后端权威复核"}
+          </button>}
         </div>
       </section>
       <section className="wb-panel" aria-label="实时体检结果">
         <header className="wb-chips" style={{ justifyContent: "space-between" }}>
           <h2>总分 {report.overallScore} / 100</h2><strong role="status">{result}</strong>
         </header>
+        {authoritative && <div role="status"><strong>后端权威 4+1 复核 · {report.vetoCount} 项否决</strong>
+          {authoritative.rewrite_instructions.length > 0 && <ul>{authoritative.rewrite_instructions.map((item, i) => <li key={i}>{item}</li>)}</ul>}
+        </div>}
         <div className="wb-chips" style={{ color: "var(--text-muted)" }}>
           <span>正文 {charCount} 字</span><span>预计口播 {estimatedSeconds} 秒</span>
           <span>超过 25 字长句占比 {Math.round(longSentenceRatio * 100)}%</span>
