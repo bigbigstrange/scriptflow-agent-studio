@@ -35,7 +35,60 @@ export interface PrepareHooksPayload extends TopicFields {
   preferred_hook_id?: string;
   preferred_bridge_id?: string;
 }
+export interface KBFileItem {
+  file_id: string;
+  category_id: string;
+  name: string;
+  relative_path: string;
+  subfolder: string;
+  extension: string;
+  size_bytes: number;
+  updated_at: string;
+  readable: boolean;
+}
+export interface KBCategorySummary {
+  id: string;
+  name: string;
+  folder_name: string;
+  exists: boolean;
+  file_count: number;
+  status: "synced" | "pending_import";
+  fact_only_isolation: boolean;
+  isolation_notice: string;
+  subfolders: string[];
+  files: KBFileItem[];
+}
+export interface KBOverview {
+  root_dir: string;
+  root_exists: boolean;
+  total_files: number;
+  categories: KBCategorySummary[];
+}
+export interface KBDocumentPreview extends Pick<KBFileItem, "category_id" | "relative_path" | "name" | "extension" | "size_bytes" | "updated_at"> {
+  fact_only_isolation: boolean;
+  isolation_notice: string;
+  excerpt: string;
+  char_count: number;
+  truncated: boolean;
+}
+export interface KBSearchHit {
+  category_id: string;
+  category_name: string;
+  relative_path: string;
+  name: string;
+  subfolder: string;
+  snippet: string;
+  fact_only_isolation: boolean;
+}
+export interface KBReferenceItem {
+  category_id: string;
+  category_name: string;
+  name: string;
+  relative_path: string;
+  rule_note: string;
+}
 export interface PrepareHooksResponse {
+  kb_references?: KBReferenceItem[];
   session_id: string;
   mode_used: EngineMode;
   recommended_arch_id: string;
@@ -125,7 +178,8 @@ async function request(path: string, method = "GET", payload?: unknown) {
   try {
     response = await fetch(API_BASE.replace(/\/$/, "") + path, {
       method, cache: "no-store",
-      ...(payload === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+      ...(payload instanceof FormData ? { body: payload } :
+        payload === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
     });
   } catch {
     throw new Error("无法连接本地引擎，请检查后端是否已启动。");
@@ -144,6 +198,24 @@ async function json<T>(path: string, method?: string, payload?: unknown): Promis
 }
 export const fetchHealth = () => json<HealthResponse>("/api/health");
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
+export const fetchKbCategories = () => json<KBOverview>("/api/kb/categories");
+export const syncKb = () => json<KBOverview>("/api/kb/sync", "POST");
+export function fetchKbDocument(categoryId: string, relativePath: string) {
+  const params = new URLSearchParams({ category_id: categoryId, relative_path: relativePath });
+  return json<KBDocumentPreview>("/api/kb/document?" + params);
+}
+export function uploadKbFile(categoryId: string, subfolder: string, file: File) {
+  const form = new FormData();
+  form.set("category_id", categoryId);
+  form.set("subfolder", subfolder);
+  form.set("file", file);
+  return json<{ uploaded: KBFileItem; overview: KBOverview }>("/api/kb/upload", "POST", form);
+}
+export function searchKb(query: string, categoryId?: string) {
+  const params = new URLSearchParams({ q: query });
+  if (categoryId) params.set("category_id", categoryId);
+  return json<{ query: string; hits: KBSearchHit[] }>("/api/kb/search?" + params);
+}
 export const prepareHooks = (payload: PrepareHooksPayload) => json<PrepareHooksResponse>("/api/prepare-hooks", "POST", payload);
 export const generateScript = (payload: GenerateScriptPayload) => json<GenerateScriptResponse>("/api/generate", "POST", payload);
 export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<RewriteParagraphResponse>("/api/rewrite-paragraph", "POST", payload);

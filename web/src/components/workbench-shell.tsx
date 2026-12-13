@@ -10,7 +10,7 @@ import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
 } from "@/data/preview-data";
 import "@/styles/workbench.css";
-import type { ApiMode } from "@/lib/api-client";
+import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
 export type NavPageId = "create" | "knowledge" | "history" | "checker";
 
@@ -20,6 +20,7 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  kbCategories?: KBCategorySummary[];
   apiConnected?: boolean;
   hasGeminiKey?: boolean;
   apiMode?: ApiMode;
@@ -46,33 +47,67 @@ interface SearchEntry {
   destination: WorkbenchDestination;
 }
 
-function SearchModal({ history, onNavigate, onClose }: {
+function SearchModal({ history, kbCategories, onNavigate, onClose }: {
   history: HistoryScript[];
+  kbCategories?: KBCategorySummary[];
   onNavigate: WorkbenchShellProps["onNavigate"];
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
+  const term = query.trim();
+  const [remote, setRemote] = useState<{ query: string; hits: KBSearchHit[] } | null>(null);
+  useEffect(() => {
+    if (!kbCategories || !term) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await searchKb(term);
+        if (active) setRemote(response);
+      } catch {
+        if (active) setRemote(null);
+      }
+    }, 300);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [kbCategories, term]);
   useEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
   }, []);
+  const categories = kbCategories ?? KNOWLEDGE_BASE_CATEGORIES;
+  const documents: SearchEntry[] = [];
+  for (const category of categories) {
+    for (const file of category.files) {
+      if (kbCategories && documents.length >= 120) break;
+      const path = typeof file === "string" ? file : file.relative_path;
+      documents.push({ label: path, group: category.name, page: "knowledge",
+        destination: { kind: "category", id: category.id, file: path } });
+    }
+  }
   const entries: SearchEntry[] = [
     ...history.map((script): SearchEntry => ({
       label: script.title, group: "历史文稿", page: "history", destination: { kind: "script", id: script.id },
     })),
-    ...KNOWLEDGE_BASE_CATEGORIES.flatMap((category): SearchEntry[] => [
-      { label: category.name, group: "知识库", page: "knowledge", destination: { kind: "category", id: category.id } },
-      ...category.files.map((file): SearchEntry => ({
-        label: file, group: category.name, page: "knowledge", destination: { kind: "category", id: category.id, file },
-      })),
-    ]),
+    ...categories.map((category): SearchEntry => ({
+      label: category.name, group: "知识库", page: "knowledge", destination: { kind: "category", id: category.id },
+    })),
+    ...documents,
     ...ARCHITECTURES.map((arch): SearchEntry => ({
       label: arch.name, group: "架构", page: "create", destination: { kind: "architecture", id: arch.id },
     })),
   ];
-  const results = entries.filter(entry => (entry.label + " " + entry.group).toLowerCase().includes(query.trim().toLowerCase()));
+  const results = entries.filter(entry => (entry.label + " " + entry.group).toLowerCase().includes(term.toLowerCase()));
+  if (kbCategories && remote?.query === term) {
+    const displayed = new Set(results.flatMap(({ destination }) => destination.kind === "category" && destination.file
+      ? [destination.id + "/" + destination.file] : []));
+    for (const hit of remote.hits) {
+      if (!displayed.has(hit.category_id + "/" + hit.relative_path)) {
+        results.push({ label: hit.relative_path, group: hit.category_name, page: "knowledge",
+          destination: { kind: "category", id: hit.category_id, file: hit.relative_path } });
+      }
+    }
+  }
   function select(entry: SearchEntry) {
     onClose();
     onNavigate(entry.page, entry.destination);
@@ -108,7 +143,7 @@ function SearchModal({ history, onNavigate, onClose }: {
 }
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
-  apiConnected, hasGeminiKey, apiMode = "auto", schoolsCount, onChangeApiMode }: WorkbenchShellProps) {
+  apiConnected, hasGeminiKey, apiMode = "auto", schoolsCount, onChangeApiMode, kbCategories }: WorkbenchShellProps) {
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
   const engineLabel = apiConnected ? "引擎已连接 · " + (live ? "Gemini 联网" : "演示模式") : "离线预览模式";
   const [collapsed, setCollapsed] = useState(false);
@@ -261,7 +296,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
         </div>
       </header>
       <main className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
-      {search && <SearchModal history={history} onNavigate={navigate} onClose={() => setSearch(false)} />}
+      {search && <SearchModal history={history} kbCategories={kbCategories} onNavigate={navigate} onClose={() => setSearch(false)} />}
     </div>
   );
 }

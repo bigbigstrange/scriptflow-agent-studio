@@ -207,6 +207,7 @@ function StudioSession({
   const selectedSchools = availableSchools.filter(s => schoolIds.includes(s.id));
   const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "准备申请的同学";
   const rec = prepared?.recommended_arch_id ?? recommend(topic + " " + extra, audience, preset);
+  const kbReferences = prepared?.kb_references ?? [];
   const findings = prepared?.official_findings ?? [...(preset?.officialFindings || []), ...selectedSchools.map(s => ({
     domain: s.official_domains[0], url: "https://" + s.official_domains[0] + "/", summary: s.name + "官网入口，申请要求待核对。", conflictNote: "",
   }))];
@@ -383,6 +384,13 @@ function StudioSession({
       <summary className="wb-verification">官网实时核验条 · {prepared ? (prepared.mode_used === "live" ? "联网核验" : "演示模式") : "本地预览依据"}（{findings.length}）</summary><Findings items={findings} />
       {prepared?.conflicts_found.map((c, i) => <p key={i}>{c.field_name} · 本地 {JSON.stringify(c.local_value)} → 官网 {JSON.stringify(c.official_live_value)}</p>)}
       {prepared && <p>{prepared.routing_rationale}</p>}
+      {kbReferences.length > 0 && <section>
+        <h3>本地知识库事实参考</h3>
+        <p>仅抽客观事实，与官网冲突时以官网为准。</p>
+        <ul>{kbReferences.map(item => <li key={item.category_id + "/" + item.relative_path}>
+          {item.name} · {item.category_name}
+        </li>)}</ul>
+      </section>}
       </details><div className="wb-architectures">{ARCHITECTURES.map(a => <article className="wb-architecture-card" key={a.id} style={{ borderColor: architecture === a.id ? "var(--accent)" : undefined }}>
         {a.id === rec && <small className="wb-verification">最匹配推荐</small>}<h3>{a.name}</h3><p>{a.bestFor}</p>
         <div className="wb-chips"><button className="wb-chip" aria-pressed={a.id === architecture} onClick={() => setArchitecture(a.id)}>{a.id === architecture ? "已选架构" : "选择架构"}</button>
