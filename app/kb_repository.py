@@ -147,10 +147,13 @@ class LocalKBRepository:
         subfolders = []
         for directory, folders, names in os.walk(root):
             parent = Path(directory)
-            folders[:] = [folder for folder in folders if (parent / folder).resolve() == parent / folder]
+            folders[:] = [
+                folder for folder in folders
+                if not folder.startswith(".") and (parent / folder).resolve() == parent / folder
+            ]
             subfolders.extend((parent / folder).relative_to(root).as_posix() for folder in folders)
             for filename in names:
-                if filename.startswith("~$") or filename.casefold() in {".ds_store", "thumbs.db"}:
+                if filename.startswith((".", "~$")) or filename.casefold() == "thumbs.db":
                     continue
                 path = parent / filename
                 if path.is_file() and path.resolve().is_relative_to(root):

@@ -51,9 +51,9 @@ class MockLiveSearchBackend:
 
 
 class GeminiGroundedSearchBackend:
-    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-flash"):
+    def __init__(self, api_key: str | None = None, model: str | None = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        self.model = model
+        self.model = model or os.getenv("GEMINI_SEARCH_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash"
 
     def search(
         self, query: str, allowed_domains: list[str] | None = None,
@@ -70,7 +70,7 @@ class GeminiGroundedSearchBackend:
             '每行仅输出一条有来源支持的 JSON 事实，如 {"field":"tuition","value":"HK$468,000",'
             '"summary":"项目页面列出的学费为 HK$468,000"}。保留单位、适用范围及年份。'
         )
-        with genai.Client(api_key=self.api_key) as client:
+        with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=25000)) as client:
             response = client.models.generate_content(
                 model=self.model, contents=prompt, config=types.GenerateContentConfig(
                     tools=[types.Tool(google_search=types.GoogleSearch())],

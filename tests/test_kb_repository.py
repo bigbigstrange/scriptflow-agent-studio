@@ -33,7 +33,8 @@ def document_bytes():
 def test_list_overview_scans_4_categories_and_ignores_office_temp_files(repo):
     root = repo.root_dir / "李颖留学稿件文档修改"
     (root / "香港" / "案例").mkdir(parents=True)
-    for name in ("~$temp.docx", ".DS_Store", "Thumbs.db"):
+    (root / ".Temp").mkdir()
+    for name in ("~$temp.docx", ".DS_Store", "Thumbs.db", ".WeDrive", ".Temp/cache.docx"):
         (root / name).write_bytes(b"ignored")
     (repo.root_dir / "文书存档").mkdir()
     (root / "香港" / "案例" / "文书.pdf").write_bytes(b"sample")
@@ -44,7 +45,7 @@ def test_list_overview_scans_4_categories_and_ignores_office_temp_files(repo):
     scripts = categories["liying_scripts"]
     assert scripts.fact_only_isolation and scripts.status == "synced"
     assert scripts.subfolders == ["香港", "香港/案例"]
-    assert scripts.files[0].relative_path == "香港/案例/文书.pdf"
+    assert [item.relative_path for item in scripts.files] == ["香港/案例/文书.pdf"]
     assert not scripts.files[0].readable
     assert categories["essay_archive"].exists and categories["essay_archive"].status == "pending_import"
     assert not categories["study_library"].exists

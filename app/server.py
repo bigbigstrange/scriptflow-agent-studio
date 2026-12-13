@@ -12,6 +12,7 @@ from uuid import uuid4
 import uvicorn
 from docx import Document
 from docx.shared import Pt
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -27,6 +28,8 @@ from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, 
 from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 Mode = Literal["auto", "live", "mock"]
 
@@ -108,17 +111,18 @@ def _engine(kb, mode):
 
 def _findings(session: Session) -> list[StoredOfficialFinding]:
     research = session.research
-    if session.mode == "mock":
+    if session.mode == "mock" or not research.live_evidences:
         targets = research.official_targets
+        notice = "离线模式待核验。" if session.mode == "mock" else "已启用 AI 写稿并核对本地权威政策账本，官网入口可一键直达核验"
         findings = [
-            StoredOfficialFinding(domain=d, url=f"https://{d}/", summary="政策官网入口，离线模式待核验。")
+            StoredOfficialFinding(domain=d, url=f"https://{d}/", summary=f"政策官网入口，{notice}")
             for d in targets.policy_domains
         ]
         for school in research.school_ids:
             for url in targets.admissions_urls.get(school, []):
                 findings.append(StoredOfficialFinding(
                     domain=targets.university_domains[school][0], url=url,
-                    summary="院校招生入口，离线模式待核验。",
+                    summary=f"院校招生入口，{notice}",
                 ))
         return findings
     return [StoredOfficialFinding(
@@ -185,7 +189,7 @@ def _rewrite_text(item, inputs, kb, mode):
     from google import genai
     from google.genai import types
 
-    with genai.Client(api_key=_key()) as client:
+    with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
         response = client.models.generate_content(
             model=GeminiScriptProvider().model,
             contents=f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}",

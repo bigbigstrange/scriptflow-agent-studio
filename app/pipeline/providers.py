@@ -28,6 +28,11 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     return "\n".join([
         "小Lin说是唯一写作方法论。依据以下7钩子、6承接桥、5架构、呼吸阀、比喻池与去AI词表写作。",
         kb.xiaolin.model_dump_json(),
+        "【前 3 秒与前 3 句】第一句 25 字内给出硬数字、反差或核心痛点。第 2-3 句用承接桥直接亮明核心判断，严禁寒暄铺垫。",
+        "【去废话、直奔留学决策】第一层只讲规则：谁受影响、何时生效、金额或门槛是多少。删掉与选校或申请无关的补贴用途和历史沿革。每层直接回答一个决策问题。",
+        "【一句话点透的生活比喻】用最日常的 1-2 句讲透机制，例如用连锁餐厅加服务费解释费用如何转嫁。说清对应关系就停，别让比喻比原概念更绕。",
+        "【第四层硬核实操破局】给足 3 条可执行策略：何时行动、可以改申哪所院校或哪个专业方向、该按哪些维度算账。写清具体时间窗口、替代选项和比较口径。禁用“提前规划、理性选择、多了解信息”等套话。",
+        "【提词器短句与去 AI 感】按自然停顿断句，绝大多数句子控制在 12-22 字。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。正文控制在 700-1000 字。",
         f"李颖博士仅作为人物履历锚点：{'、'.join(persona.academic_credentials)}；"
         f"{persona.years_experience}年经验（浙大保送、NTU全奖硕、Vandy全奖博）。",
         "写法隔离：严禁出现 Bonjour、笨猪、关注李博士获得更多留学干货、免费送iPad、推荐商业预科。",
@@ -74,9 +79,9 @@ _Output = TypeVar("_Output", bound=BaseModel)
 
 
 class GeminiScriptProvider:
-    def __init__(self, api_key: str | None = None, model: str = "gemini-2.5-pro"):
+    def __init__(self, api_key: str | None = None, model: str | None = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        self.model = model
+        self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash"
         self._client = None
 
     def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
@@ -87,7 +92,7 @@ class GeminiScriptProvider:
         from google.genai import types
 
         if self._client is None:
-            self._client = genai.Client(api_key=self.api_key)
+            self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=60000))
         response_schema = schema.model_json_schema()
         # The engine owns adjudication records. Do not ask Gemini to synthesize Any-valued facts.
         if schema is ScriptDraftInput:
@@ -121,8 +126,14 @@ class GeminiScriptProvider:
 
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
-        return self._generate(ScriptDraftInput, "按目标平台、时长和大纲完成口播。前三句使用选定的钩子、桥与结论。",
-                              request, research, kb, outline)
+        return self._generate(
+            ScriptDraftInput,
+            "按目标平台、时长和大纲完成口播。前三句使用选定的钩子、桥与结论，首句 25 字内切中痛点、"
+            "反差或数字，第 2-3 句亮明判断。第一层只讲直接影响申请的规则，生活比喻用 1-2 句讲透。"
+            "第四层给出 3 条能照做的策略，写清时间窗口、替代院校或专业、算账维度。"
+            "全文 700-1000 字，绝大多数句子 12-22 字，按提词器节奏自然断句，遵守去 AI 词表和硬广禁词要求。",
+            request, research, kb, outline,
+        )
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
                      previous_draft: ScriptDraftInput, critic_report: CriticReport,
