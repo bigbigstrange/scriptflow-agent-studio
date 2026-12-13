@@ -14,3 +14,6 @@ web/.next/
 web/out/
 web/next-env.d.ts
 web/tsconfig.tsbuildinfo
+
+# Local runtime history & exports
+.local_data/
