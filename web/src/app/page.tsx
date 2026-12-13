@@ -6,7 +6,8 @@ import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { RedlineCheckerView } from "@/components/redline-checker-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
-import { fetchHealth, fetchHistory, fetchMeta, saveHistory, type ApiMode, type StoredScriptRecordPayload } from "@/lib/api-client";
+import { fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, saveHistory, type ApiMode, type KBOverview,
+  type StoredScriptRecordPayload } from "@/lib/api-client";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
@@ -20,6 +21,8 @@ export default function WorkbenchPage() {
   const [activePage, setActivePage] = useState<NavPageId>("create");
   const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
+  const [activeKnowledgeFile, setActiveKnowledgeFile] = useState<string>();
+  const [kbOverview, setKbOverview] = useState<KBOverview | null>(null);
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
   const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>(() =>
     [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
@@ -40,13 +43,16 @@ export default function WorkbenchPage() {
           setHasGeminiKey(health.has_gemini_key);
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
-          const [health, meta, history] = await Promise.all([fetchHealth(), fetchMeta(), fetchHistory()]);
+          const [health, meta, history, overview] = await Promise.all([
+            fetchHealth(), fetchMeta(), fetchHistory(), fetchKbCategories(),
+          ]);
           if (!active) return;
           setCountries(meta.countries);
           setSchoolsCount(health.schools_count);
           setHasGeminiKey(health.has_gemini_key);
           setApiMode(health.default_mode);
           setHistoryScripts(history);
+          setKbOverview(overview);
           setApiConnected(true);
           connected = true;
         }
@@ -54,6 +60,7 @@ export default function WorkbenchPage() {
         if (!active) return;
         connected = false;
         setApiConnected(false);
+        setKbOverview(null);
       } finally {
         if (active) timer = window.setTimeout(syncConnection, 15000);
       }
@@ -104,9 +111,10 @@ export default function WorkbenchPage() {
         return;
       }
       case "category": {
-        const category = KNOWLEDGE_BASE_CATEGORIES.find(item => item.id === destination.id);
+        const category = (kbOverview?.categories ?? KNOWLEDGE_BASE_CATEGORIES).find(item => item.id === destination.id);
         if (category) {
           setActiveKnowledgeCategoryId(category.id);
+          setActiveKnowledgeFile(destination.file);
           setKnowledgeVisit(value => value + 1);
           notify(destination.file || category.name);
         }
@@ -125,6 +133,7 @@ export default function WorkbenchPage() {
   }
 
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
+    kbCategories={kbOverview?.categories}
     apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode}
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
@@ -135,7 +144,8 @@ export default function WorkbenchPage() {
         onSaveToHistory={saveScript} onNotify={notify} />
     </div>
     {activePage === "knowledge" && <KnowledgeBaseView key={knowledgeVisit}
-      initialCategoryId={activeKnowledgeCategoryId} onNotify={notify} />}
+      initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
+      apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
     {activePage === "history" && <HistoryView scripts={historyScripts}
       onEdit={openScript} onNew={newScript} onNotify={notify} />}
     {activePage === "checker" && <RedlineCheckerView onNotify={notify} apiConnected={apiConnected} />}

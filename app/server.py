@@ -2,6 +2,7 @@
 
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -12,20 +13,24 @@ from uuid import uuid4
 import uvicorn
 from docx import Document
 from docx.shared import Pt
-from fastapi import FastAPI, HTTPException, Response
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
+from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
-from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider
+from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider, generate_with_fallback
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 Mode = Literal["auto", "live", "mock"]
 
@@ -96,28 +101,41 @@ def _mode(mode: Mode) -> str:
     return ("live" if _key() else "mock") if mode == "auto" else mode
 
 
-def _engine(kb, mode):
+def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None):
     live = mode == "live"
     backend = GeminiGroundedSearchBackend() if live else MockLiveSearchBackend()
     return ScriptPipelineEngine(
-        kb, LiveOfficialResearcher(kb, backend),
+        kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
         GeminiScriptProvider() if live else DeterministicMockScriptProvider(),
     )
 
 
+@contextmanager
+def _model_errors(mode):
+    try:
+        yield
+    except (HTTPException, ValueError):
+        raise
+    except Exception as exc:
+        if mode != "live":
+            raise
+        raise HTTPException(502, detail=f"AI 模型调用暂时不可用：{exc}") from exc
+
+
 def _findings(session: Session) -> list[StoredOfficialFinding]:
     research = session.research
-    if session.mode == "mock":
+    if session.mode == "mock" or not research.live_evidences:
         targets = research.official_targets
+        notice = "离线模式待核验。" if session.mode == "mock" else "已启用 AI 写稿并核对本地权威政策账本，官网入口可一键直达核验"
         findings = [
-            StoredOfficialFinding(domain=d, url=f"https://{d}/", summary="政策官网入口，离线模式待核验。")
+            StoredOfficialFinding(domain=d, url=f"https://{d}/", summary=f"政策官网入口，{notice}")
             for d in targets.policy_domains
         ]
         for school in research.school_ids:
             for url in targets.admissions_urls.get(school, []):
                 findings.append(StoredOfficialFinding(
                     domain=targets.university_domains[school][0], url=url,
-                    summary="院校招生入口，离线模式待核验。",
+                    summary=f"院校招生入口，{notice}",
                 ))
         return findings
     return [StoredOfficialFinding(
@@ -184,9 +202,9 @@ def _rewrite_text(item, inputs, kb, mode):
     from google import genai
     from google.genai import types
 
-    with genai.Client(api_key=_key()) as client:
-        response = client.models.generate_content(
-            model=GeminiScriptProvider().model,
+    with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
+        response = generate_with_fallback(
+            client, GeminiScriptProvider().model,
             contents=f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}",
             config=types.GenerateContentConfig(system_instruction=(
                 "只输出一个改写后的口播段落，保留事实，用短句、生活化比喻，不输出标题、解释或标记。"
@@ -229,7 +247,7 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
     return output.getvalue()
 
 
-def create_app(history_path: Path | None = None) -> FastAPI:
+def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> FastAPI:
     api = FastAPI()
     api.add_middleware(
         CORSMiddleware, allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1")
@@ -237,8 +255,40 @@ def create_app(history_path: Path | None = None) -> FastAPI:
         allow_methods=["*"], allow_headers=["*"],
     )
     kb: KnowledgeBase = load_knowledge_base()
+    repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
     sessions: dict[str, Session] = {}
+
+    @api.get("/api/kb/categories")
+    @api.post("/api/kb/sync")
+    def kb_overview():
+        return repo.list_overview()
+
+    @api.get("/api/kb/document")
+    def kb_document(category_id: str, relative_path: str):
+        try:
+            return repo.read_document_preview(category_id, relative_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "找不到知识库文件") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @api.post("/api/kb/upload")
+    def kb_upload(category_id: str = Form(...), subfolder: str = Form(""), file: UploadFile = File(...)):
+        try:
+            item = repo.save_uploaded_file(category_id, subfolder, file.filename or "",
+                                           file.file.read(MAX_UPLOAD_BYTES + 1))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"uploaded": item, "overview": repo.list_overview()}
+
+    @api.get("/api/kb/search")
+    def kb_search(q: str = "", category_id: str | None = None, limit: int = 30):
+        try:
+            hits = repo.search_documents(q, category_id=category_id, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"query": q, "hits": hits}
 
     @api.get("/api/health")
     def health():
@@ -268,7 +318,8 @@ def create_app(history_path: Path | None = None) -> FastAPI:
     def prepare(inputs: Prepare):
         mode = _mode(inputs.mode)
         request = PreferredTopic(**inputs.model_dump(exclude={"mode"}))
-        research, router = _engine(kb, mode).prepare_hooks(request)
+        with _model_errors(mode):
+            research, router = _engine(kb, mode, repo).prepare_hooks(request)
         # Preferences guide the live router and rank compatible offline options first.
         if request.preferred_hook_id or request.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
@@ -279,6 +330,7 @@ def create_app(history_path: Path | None = None) -> FastAPI:
         sid = str(uuid4())
         session = sessions[sid] = Session(mode, request, research, router)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
+                    kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
                     official_findings=_findings(session), conflicts_found=[
                         c.model_dump(include={"field_name", "local_value", "official_live_value", "resolution_rule"})
@@ -288,17 +340,18 @@ def create_app(history_path: Path | None = None) -> FastAPI:
     @api.post("/api/generate")
     def generate(inputs: Generate):
         mode = _mode(inputs.mode)
-        engine = _engine(kb, mode)
         session = sessions.get(inputs.session_id or "")
-        if (session is None or mode != session.mode
-                or inputs.architecture_id not in (None, session.router.architecture_id)):
-            request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
-                                   target_schools=inputs.target_schools, target_audience=inputs.target_audience,
-                                   preferred_architecture=inputs.architecture_id)
-            research, router = engine.prepare_hooks(request)
-            session = Session(mode, request, research, router)
-        result = engine.generate_from_hook(session.request, session.research, session.router,
-                                           inputs.selected_hook_option_id)
+        with _model_errors(mode):
+            engine = _engine(kb, mode, repo)
+            if (session is None or mode != session.mode
+                    or inputs.architecture_id not in (None, session.router.architecture_id)):
+                request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
+                                       target_schools=inputs.target_schools, target_audience=inputs.target_audience,
+                                       preferred_architecture=inputs.architecture_id)
+                research, router = engine.prepare_hooks(request)
+                session = Session(mode, request, research, router)
+            result = engine.generate_from_hook(session.request, session.research, session.router,
+                                               inputs.selected_hook_option_id)
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         return dict(title=final.title, architecture_id=session.router.architecture_id,

@@ -27,14 +27,14 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
   async function review() {
     setChecking(true);
     try { setChecked({ title, body, report: await checkRedlinesApi(title, body) }); }
-    catch (error) { onNotify(error instanceof Error ? error.message : "后端复核失败，请重试。"); }
+    catch { onNotify("复核失败，请稍后重试。"); }
     finally { setChecking(false); }
   }
 
   async function copy() {
     try {
       await navigator.clipboard.writeText([title, body].filter(Boolean).join("\n\n"));
-      onNotify("已复制修改后文稿");
+      onNotify("已复制");
     } catch {
       onNotify("浏览器未允许复制，请选中文稿手动复制");
     }
@@ -45,8 +45,8 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
     <div className="wb-checker">
       <section className="wb-panel" aria-label="文稿输入" style={{ display: "grid", gap: 16 }}>
         <div className="wb-chips">
-          <button className="wb-chip" onClick={() => fill("留学申请", SAMPLE_BAD_DRAFT)}>填入反面待改样稿</button>
-          <button className="wb-chip" onClick={() => fill(v1.exampleTitle, v1.exampleParagraphs.join("\n\n"))}>填入 V1 达标样稿</button>
+          <button className="wb-chip" onClick={() => fill("留学申请", SAMPLE_BAD_DRAFT)}>示例：待优化稿</button>
+          <button className="wb-chip" onClick={() => fill(v1.exampleTitle, v1.exampleParagraphs.join("\n\n"))}>示例：达标稿</button>
           <button className="wb-chip" disabled={!title && !body} onClick={() => fill("", "")}>清空</button>
         </div>
         <label>文稿标题
@@ -57,11 +57,11 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
         </label>
         <div className="wb-chips">
           <button className="wb-primary" disabled={!hasText} onClick={() => fill(autoCleanAiStyle(title), autoCleanAiStyle(body))}>
-            一键清理 AI 书面词
+            智能清理书面语
           </button>
-          <button className="wb-chip" disabled={!hasText} onClick={copy}>复制修改后文稿</button>
+          <button className="wb-chip" disabled={!hasText} onClick={copy}>复制正文</button>
           {apiConnected && <button className="wb-chip" disabled={!body.trim() || checking} onClick={review}>
-            {checking ? "复核中…" : "调用后端权威复核"}
+            {checking ? "复核中…" : "深度复核"}
           </button>}
         </div>
       </section>
@@ -69,12 +69,12 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
         <header className="wb-chips" style={{ justifyContent: "space-between" }}>
           <h2>总分 {report.overallScore} / 100</h2><strong role="status">{result}</strong>
         </header>
-        {authoritative && <div role="status"><strong>后端权威 4+1 复核 · {report.vetoCount} 项否决</strong>
+        {authoritative && <div role="status"><strong>已完成深度复核</strong>
           {authoritative.rewrite_instructions.length > 0 && <ul>{authoritative.rewrite_instructions.map((item, i) => <li key={i}>{item}</li>)}</ul>}
         </div>}
         <div className="wb-chips" style={{ color: "var(--text-muted)" }}>
           <span>正文 {charCount} 字</span><span>预计口播 {estimatedSeconds} 秒</span>
-          <span>超过 25 字长句占比 {Math.round(longSentenceRatio * 100)}%</span>
+          <span title="超过 25 字的句子占比">长句 {Math.round(longSentenceRatio * 100)}%</span>
         </div>
         {report.items.map(item => <article key={item.id} className="wb-check-item" data-status={item.status}>
           <header className="wb-chips" style={{ justifyContent: "space-between" }}>

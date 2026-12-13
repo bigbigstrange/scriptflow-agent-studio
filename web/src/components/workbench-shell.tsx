@@ -10,7 +10,7 @@ import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
 } from "@/data/preview-data";
 import "@/styles/workbench.css";
-import type { ApiMode } from "@/lib/api-client";
+import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
 export type NavPageId = "create" | "knowledge" | "history" | "checker";
 
@@ -20,6 +20,7 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  kbCategories?: KBCategorySummary[];
   apiConnected?: boolean;
   hasGeminiKey?: boolean;
   apiMode?: ApiMode;
@@ -46,33 +47,67 @@ interface SearchEntry {
   destination: WorkbenchDestination;
 }
 
-function SearchModal({ history, onNavigate, onClose }: {
+function SearchModal({ history, kbCategories, onNavigate, onClose }: {
   history: HistoryScript[];
+  kbCategories?: KBCategorySummary[];
   onNavigate: WorkbenchShellProps["onNavigate"];
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
+  const term = query.trim();
+  const [remote, setRemote] = useState<{ query: string; hits: KBSearchHit[] } | null>(null);
+  useEffect(() => {
+    if (!kbCategories || !term) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await searchKb(term);
+        if (active) setRemote(response);
+      } catch {
+        if (active) setRemote(null);
+      }
+    }, 300);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [kbCategories, term]);
   useEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
   }, []);
+  const categories = kbCategories ?? KNOWLEDGE_BASE_CATEGORIES;
+  const documents: SearchEntry[] = [];
+  for (const category of categories) {
+    for (const file of category.files) {
+      if (kbCategories && documents.length >= 120) break;
+      const path = typeof file === "string" ? file : file.relative_path;
+      documents.push({ label: path, group: category.name, page: "knowledge",
+        destination: { kind: "category", id: category.id, file: path } });
+    }
+  }
   const entries: SearchEntry[] = [
     ...history.map((script): SearchEntry => ({
       label: script.title, group: "历史文稿", page: "history", destination: { kind: "script", id: script.id },
     })),
-    ...KNOWLEDGE_BASE_CATEGORIES.flatMap((category): SearchEntry[] => [
-      { label: category.name, group: "知识库", page: "knowledge", destination: { kind: "category", id: category.id } },
-      ...category.files.map((file): SearchEntry => ({
-        label: file, group: category.name, page: "knowledge", destination: { kind: "category", id: category.id, file },
-      })),
-    ]),
+    ...categories.map((category): SearchEntry => ({
+      label: category.name, group: "知识库", page: "knowledge", destination: { kind: "category", id: category.id },
+    })),
+    ...documents,
     ...ARCHITECTURES.map((arch): SearchEntry => ({
       label: arch.name, group: "架构", page: "create", destination: { kind: "architecture", id: arch.id },
     })),
   ];
-  const results = entries.filter(entry => (entry.label + " " + entry.group).toLowerCase().includes(query.trim().toLowerCase()));
+  const results = entries.filter(entry => (entry.label + " " + entry.group).toLowerCase().includes(term.toLowerCase()));
+  if (kbCategories && remote?.query === term) {
+    const displayed = new Set(results.flatMap(({ destination }) => destination.kind === "category" && destination.file
+      ? [destination.id + "/" + destination.file] : []));
+    for (const hit of remote.hits) {
+      if (!displayed.has(hit.category_id + "/" + hit.relative_path)) {
+        results.push({ label: hit.relative_path, group: hit.category_name, page: "knowledge",
+          destination: { kind: "category", id: hit.category_id, file: hit.relative_path } });
+      }
+    }
+  }
   function select(entry: SearchEntry) {
     onClose();
     onNavigate(entry.page, entry.destination);
@@ -98,7 +133,7 @@ function SearchModal({ history, onNavigate, onClose }: {
         {results.map(entry => (
           <button key={entry.group + "/" + entry.label + "/" + entry.destination.kind + "/" + ("id" in entry.destination ? entry.destination.id : "")}
             className="wb-result" onClick={() => select(entry)}>
-            <span>{entry.label}</span><small>{entry.group}</small>
+            <span>{entry.destination.kind === "category" && entry.destination.file ? entry.label.split(/[\\/]/).pop() : entry.label}</span><small>{entry.group}</small>
           </button>
         ))}
         {!results.length && <div className="wb-empty" role="status">未找到匹配结果</div>}
@@ -108,9 +143,9 @@ function SearchModal({ history, onNavigate, onClose }: {
 }
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
-  apiConnected, hasGeminiKey, apiMode = "auto", schoolsCount, onChangeApiMode }: WorkbenchShellProps) {
+  apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories }: WorkbenchShellProps) {
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
-  const engineLabel = apiConnected ? "引擎已连接 · " + (live ? "Gemini 联网" : "演示模式") : "离线预览模式";
+  const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [expanded, setExpanded] = useState(true);
@@ -229,9 +264,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           }}><Settings size={17} /><span className="wb-label">账号设置</span></button>
           <button className="wb-preview" disabled={!apiConnected}
             style={{ ...(!apiConnected && { "--status-success": "var(--text-muted)" }), border: 0, background: "transparent" }}
-            title={apiConnected ? schoolsCount + " 所院校 · 点击切换引擎模式" : engineLabel}
+            title={apiConnected ? "切换写作模式" : engineLabel}
             onClick={() => {
-              if (!hasGeminiKey) window.alert("请在后端配置 Gemini API 密钥并重启引擎，再切换联网模式。");
+              if (!hasGeminiKey) window.alert("AI 写作尚未启用，请联系管理员。");
               else onChangeApiMode?.(live ? "mock" : "live");
             }}>{engineLabel}</button>
         </footer>
@@ -250,18 +285,18 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
           </div>
           <div ref={accountWrap} className="wb-account-wrap">
-            <button ref={accountButton} aria-label="示例运营账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
-              <span className="wb-avatar">运</span><span className="wb-label">示例运营</span><small>企业</small><ChevronDown size={14} />
+            <button ref={accountButton} aria-label="留学顾问账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
+              <span className="wb-avatar">顾</span><span className="wb-label">留学顾问</span><ChevronDown size={14} />
             </button>
             {account && <div className="wb-account-menu" aria-label="账号设置">
-              <strong>示例运营</strong><div>企业账号 · 前端预览版</div>
+              <strong>留学顾问</strong><div>企业账号</div>
               <button className="wb-nav-btn" onClick={() => { setAccount(false); accountButton.current?.focus(); }}>收起菜单<ArrowRight size={14} /></button>
             </div>}
           </div>
         </div>
       </header>
       <main className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
-      {search && <SearchModal history={history} onNavigate={navigate} onClose={() => setSearch(false)} />}
+      {search && <SearchModal history={history} kbCategories={kbCategories} onNavigate={navigate} onClose={() => setSearch(false)} />}
     </div>
   );
 }
