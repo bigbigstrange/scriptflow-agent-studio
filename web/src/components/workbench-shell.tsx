@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
   FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
-  Search, Settings, ShieldCheck, X,
+  Search, Settings, ShieldCheck, Sparkles, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
@@ -23,6 +23,7 @@ export interface WorkbenchShellProps {
   children: ReactNode;
   onNavigate: (page: NavPageId, destination?: WorkbenchDestination) => void;
   history?: HistoryScript[];
+  isHomeAtmosphere?: boolean;
 }
 
 const pages = [
@@ -100,7 +101,7 @@ function SearchModal({ history, onNavigate, onClose }: {
   );
 }
 
-export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children }: WorkbenchShellProps) {
+export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere }: WorkbenchShellProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [expanded, setExpanded] = useState(true);
@@ -176,7 +177,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
         }}>
         <div className="wb-brand">
-          <span className="wb-mark" aria-hidden="true">L</span><strong>LINK 工作台</strong>
+          <span className="wb-brand-mark" aria-hidden="true"><Sparkles size={19} /></span><strong>Link AI</strong>
           <button className="wb-icon-btn wb-desktop-only" onClick={() => setCollapsed(!collapsed)}
             aria-label={collapsed ? "展开侧栏" : "折叠侧栏"} title={collapsed ? "展开侧栏" : "折叠侧栏"}>
             {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -187,8 +188,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           <Plus size={18} /><span className="wb-label">新建留学文稿</span>
         </button>
         <nav className="wb-navigation" aria-label="主导航">
-          <button className="wb-nav-btn" aria-label="首页" title="首页" onClick={() => navigate("create", { kind: "home" })}>
-            <Home size={17} /><span className="wb-label">首页</span>
+          <div className="wb-nav-heading">工作台</div>
+          <button className="wb-nav-btn" aria-label="创作中心（首页）" title="创作中心（首页）" onClick={() => navigate("create", { kind: "home" })}>
+            <Home size={17} /><span className="wb-label">创作中心（首页）</span>
           </button>
           <button className="wb-nav-btn wb-group" aria-label="留学文稿" title="留学文稿" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             <FolderOpen size={17} /><span className="wb-label">留学文稿</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
@@ -226,8 +228,12 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
         </div>
         <div className="wb-top-actions">
           <button className="wb-search-trigger" aria-label="打开工作台搜索" onClick={() => { setAccount(false); setSearch(true); }}>
-            <Search size={15} /><span>搜索</span><kbd>Ctrl K</kbd>
+            <Search size={15} /><span>搜索文稿或知识库</span><kbd>Ctrl K</kbd>
           </button>
+          <div className="wb-top-tool-group" role="group" aria-label="快捷导航">
+            <button className="wb-icon-btn" aria-label="打开知识库" title="知识库" onClick={() => navigate("knowledge")}><BookOpen size={17} /></button>
+            <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
+          </div>
           <div ref={accountWrap} className="wb-account-wrap">
             <button ref={accountButton} aria-label="示例运营账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
               <span className="wb-avatar">运</span><span className="wb-label">示例运营</span><small>企业</small><ChevronDown size={14} />
@@ -239,7 +245,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           </div>
         </div>
       </header>
-      <main className="wb-main" inert={drawer}>{children}</main>
+      <main className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
       {search && <SearchModal history={history} onNavigate={navigate} onClose={() => setSearch(false)} />}
     </div>
   );

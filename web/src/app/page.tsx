@@ -12,9 +12,11 @@ import {
 
 export default function WorkbenchPage() {
   const [activePage, setActivePage] = useState<NavPageId>("create");
+  const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
-  const [historyScripts, setHistoryScripts] = useState(INITIAL_HISTORY_SCRIPTS);
+  const [historyScripts, setHistoryScripts] = useState(() =>
+    [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
@@ -31,24 +33,24 @@ export default function WorkbenchPage() {
   }
 
   function openScript(script: HistoryScript) {
+    setCurrentCreateStep(3);
     setLoadedScript({ ...script });
     setActivePage("create");
     notify("已打开《" + script.title + "》");
   }
 
   function newScript() {
+    setCurrentCreateStep(0);
     setLoadedScript(null);
     setCreateResetSignal(value => value + 1);
     setActivePage("create");
   }
 
   function saveScript(script: HistoryScript) {
-    setHistoryScripts(previous => previous.some(item => item.id === script.id)
-      ? previous.map(item => item.id === script.id ? script : item)
-      : [script, ...previous]);
+    setHistoryScripts(previous => [script, ...previous.filter(item => item.id !== script.id)]);
   }
 
-  function navigate(page: NavPageId, destination?: WorkbenchDestination) {
+  function handleOpenPage(page: NavPageId, destination?: WorkbenchDestination) {
     switch (destination?.kind) {
       case "home":
       case "new":
@@ -80,9 +82,12 @@ export default function WorkbenchPage() {
     setActivePage(page);
   }
 
-  return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={navigate}>
+  return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
+    isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
       <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal}
+        recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
+        onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onNotify={notify} />
     </div>
     {activePage === "knowledge" && <KnowledgeBaseView key={knowledgeVisit}

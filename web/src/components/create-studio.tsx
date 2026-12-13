@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AudioLines, ChevronDown, FileText, ShieldCheck, Sparkles } from "lucide-react";
 import {
   ARCHITECTURES, BRIDGE_TYPES, COUNTRIES_AND_SCHOOLS, HOOK_TYPES, PRESET_TOPICS,
   TARGET_AUDIENCES, type Architecture, type HistoryScript, type OfficialFinding,
@@ -12,6 +13,10 @@ import "@/styles/workbench.css";
 interface CreateStudioProps {
   loadedScript?: HistoryScript | null;
   resetSignal?: number;
+  recentScripts?: HistoryScript[];
+  onOpenHistoryScript?: (script: HistoryScript) => void;
+  onOpenPage?: (page: "knowledge" | "history" | "checker") => void;
+  onStepChange?: (step: number) => void;
   onSaveToHistory?: (script: HistoryScript) => void;
   onNotify?: (message: string) => void;
 }
@@ -147,15 +152,19 @@ export function CreateStudio(props: CreateStudioProps) {
   return <StudioSession key={session.serial} {...props} loadedScript={session.seed} />;
 }
 
-function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudioProps) {
+function StudioSession({
+  loadedScript, onSaveToHistory, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+}: CreateStudioProps) {
   const initial = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
-  const [step, setStep] = useState(loadedScript ? 4 : 1);
+  const [step, setStep] = useState(loadedScript ? 3 : 0);
   const [unlocked, setUnlocked] = useState(step);
   const [topic, setTopic] = useState(loadedScript?.title || "");
   const [countries, setCountries] = useState<string[]>(loadedScript ? [loadedScript.country] : []);
   const [schoolIds, setSchools] = useState<string[]>(initial?.defaultSchools || []);
   const [audience, setAudience] = useState<string[]>(initial?.defaultAudienceIds || []);
   const [extra, setExtra] = useState("");
+  const [filter, setFilter] = useState<"country" | "school" | "audience" | null>(null);
+  const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
   const [architecture, setArchitecture] = useState(loadedScript?.architectureId || ARCHITECTURES[0].id);
   const [drawer, setDrawer] = useState<Architecture | null>(null);
   const [hook, setHook] = useState("");
@@ -169,6 +178,7 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
   const [tab, setTab] = useState(0);
   const [rewriteId, setRewriteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
+  const topicInput = useRef<HTMLTextAreaElement>(null);
   const scriptId = useRef(loadedScript?.id);
 
   useEffect(() => {
@@ -177,6 +187,11 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
     else window.scrollTo({ top: 0 });
   }, [step]);
 
+  useEffect(() => { onStepChange?.(step); }, [step, onStepChange]);
+
+  const selectedCountries = COUNTRIES_AND_SCHOOLS.filter(country => countries.includes(country.id));
+  const countryLabel = selectedCountries.map(country => country.name).join("、");
+  const availableSchools = selectedCountries.flatMap(country => country.schools);
   const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initial : undefined);
   const selectedSchools = schools.filter(s => schoolIds.includes(s.id));
   const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "准备申请的同学";
@@ -191,6 +206,7 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
 
   function advance(next: number) { setStep(next); setUnlocked(Math.max(unlocked, next)); }
   function selectPreset(p: PresetTopic) {
+    setFilter(null); setCustomAudienceOpen(false);
     setTopic(p.title); setCountries(p.defaultCountries); setSchools(p.defaultSchools);
     setAudience(p.defaultAudienceIds); setExtra(""); setHook(""); setBridge(""); setChoice(0); setCustomOpening(null);
   }
@@ -212,7 +228,7 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
     if (architecture !== preset?.recommendedArchId) {
       paragraphs.slice(1).forEach((p, i) => { p.label = arch.stages[Math.round(i * (arch.stages.length - 1) / Math.max(1, paragraphs.length - 2))]; });
     }
-    snapshot({ title: topic.trim(), paragraphs }); advance(4);
+    snapshot({ title: topic.trim(), paragraphs }); advance(3);
   }
   async function copy() {
     try {
@@ -226,34 +242,70 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
     onNotify?.("已保存到历史文稿");
   }
 
-  return <section className={step === 1 ? "wb-home" : "wb-content"}>
-    <ol className="wb-stepper">{steps.map((name, i) => <li key={name}>
-      <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }} disabled={i + 1 > unlocked} aria-current={step === i + 1 ? "step" : undefined} onClick={() => setStep(i + 1)}>0{i + 1} {name}</button>
-    </li>)}</ol>
-    {step === 1 && <><h1>今天想写哪篇留学口播稿？</h1>
-      <div className="wb-chips" style={{ marginBottom: 20 }}>{PRESET_TOPICS.map(p =>
-        <button className="wb-chip" key={p.id} aria-pressed={preset?.id === p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}</div>
-      <div className="wb-home-panel" style={sectionStyle}>
-        <label><strong>口播选题</strong><textarea className="wb-field" style={{ fontSize: 17, marginTop: 8 }} rows={3} value={topic}
-          placeholder="输入想讲的政策、院校或申请问题" onChange={e => { setTopic(e.target.value); setCustomOpening(null); }} /></label>
-        <Chips label="国家 / 地区" items={COUNTRIES_AND_SCHOOLS} selected={countries} onToggle={id => {
-          setCountries(toggle(countries, id));
-          if (countries.includes(id)) setSchools(schoolIds.filter(s => !COUNTRIES_AND_SCHOOLS.find(c => c.id === id)?.schools.some(item => item.id === s)));
-        }} />
-        {countries.length > 0 && <Chips label="目标院校" items={COUNTRIES_AND_SCHOOLS.filter(c => countries.includes(c.id)).flatMap(c => c.schools)} selected={schoolIds} onToggle={id => setSchools(toggle(schoolIds, id))} />}
-        <Chips label="目标受众" items={TARGET_AUDIENCES} selected={audience} onToggle={id => setAudience(toggle(audience, id))} />
-        <label>自定义受众补充<input className="wb-field" value={extra} onChange={e => setExtra(e.target.value)} /></label>
-        <button className="wb-primary" disabled={!topic.trim()} onClick={() => { setArchitecture(rec); advance(2); }}>核验官网并推荐架构 →</button>
-      </div></>}
-    {step === 2 && <><h1>官网核验与主干架构</h1><details className="wb-panel" open>
+  return <section className={step === 0 ? "wb-creation-home" : "wb-content"}>
+    {step > 0 && <ol className="wb-stepper">{steps.map((name, i) => <li key={name}>
+      <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }} disabled={i > unlocked} aria-current={step === i ? "step" : undefined} onClick={() => setStep(i)}>0{i + 1} {name}</button>
+    </li>)}</ol>}
+    {step === 0 && <>
+      <header className="wb-home-hero">
+        <div className="wb-home-kicker"><Sparkles size={15} />灵感，从这里开始</div>
+        <h1>今天，想创作什么？</h1>
+        <p>一个留学选题，一次官网实时核验，写出高完播口播稿。</p>
+      </header>
+      <div className="wb-format-switch" role="group" aria-label="创作方式">
+        <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
+        <button aria-pressed="false" disabled={!onOpenPage} onClick={() => onOpenPage?.("checker")}><ShieldCheck size={18} />已有稿件体检</button>
+      </div>
+      <div className="wb-fusion-intake">
+        <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
+          placeholder="输入留学选题、热点政策或学生痛点，例如：英国925镑留学生税对苏格兰大学的影响…"
+          onChange={e => { setTopic(e.target.value); setCustomOpening(null); }} />
+        <div className="wb-intake-controls">
+          <button className="wb-chip" aria-label="选择国家或地区" aria-expanded={filter === "country"} onClick={() => setFilter(filter === "country" ? null : "country")}>
+            <span>{countryLabel || "国家 / 地区"}</span><ChevronDown size={14} /></button>
+          <button className="wb-chip" aria-label="选择目标院校" aria-expanded={filter === "school"} onClick={() => setFilter(filter === "school" ? null : "school")}>
+            <span>{selectedSchools.map(s => s.name).join("、") || "目标院校"}</span><ChevronDown size={14} /></button>
+          <button className="wb-chip" aria-label="选择目标受众" aria-expanded={filter === "audience"} onClick={() => setFilter(filter === "audience" ? null : "audience")}>
+            <span>{audience.length || extra.trim() ? readership : "目标受众"}</span><ChevronDown size={14} /></button>
+        </div>
+        {filter && <div className="wb-intake-options">
+          {(filter === "country" || (filter === "school" && !countries.length)) &&
+            <Chips label="国家 / 地区" items={COUNTRIES_AND_SCHOOLS} selected={countries} onToggle={id => {
+              setCountries(toggle(countries, id));
+              if (countries.includes(id)) setSchools(schoolIds.filter(s => !COUNTRIES_AND_SCHOOLS.find(c => c.id === id)?.schools.some(item => item.id === s)));
+            }} />}
+          {filter === "school" && countries.length > 0 && <Chips label="目标院校" items={availableSchools} selected={schoolIds} onToggle={id => setSchools(toggle(schoolIds, id))} />}
+          {filter === "audience" && <>
+            <Chips label="目标受众" items={TARGET_AUDIENCES} selected={audience} onToggle={id => setAudience(toggle(audience, id))} />
+            <button className="wb-rewrite" aria-expanded={customAudienceOpen} onClick={() => setCustomAudienceOpen(!customAudienceOpen)}>+ 自定义人群</button>
+            {customAudienceOpen && <input autoFocus className="wb-field" aria-label="自定义人群" placeholder="输入自定义人群" value={extra} onChange={e => setExtra(e.target.value)} />}
+          </>}
+        </div>}
+        <div className="wb-intake-actions">
+          <small>{[countryLabel && "已选" + countryLabel, schoolIds.length > 0 && schoolIds.length + " 所院校", (audience.length > 0 || extra.trim()) && readership].filter(Boolean).join(" · ")}</small>
+          <button className="wb-primary" disabled={!topic.trim()} onClick={() => { setArchitecture(rec); advance(1); }}>核验官网并推荐架构 →</button>
+        </div>
+      </div>
+      <div className="wb-home-links">
+        {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
+        <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>
+      </div>
+      <section className="wb-home-recent">
+        <header><h2>接着上次的灵感</h2><button disabled={!onOpenPage} onClick={() => onOpenPage?.("history")}>查看全部 →</button></header>
+        {recentScripts.length ? <ul>{recentScripts.slice(0, 3).map(script => <li key={script.id}>
+          <button disabled={!onOpenHistoryScript} onClick={() => onOpenHistoryScript?.(script)}><FileText size={16} />{script.title}</button>
+        </li>)}</ul> : <p className="wb-empty">暂无历史文稿</p>}
+      </section>
+    </>}
+    {step === 1 && <><h1>官网核验与主干架构</h1><details className="wb-panel" open>
       <summary className="wb-verification">官网实时核验条 · 本地预览依据（{findings.length}）</summary><Findings items={findings} />
       </details><div className="wb-architectures">{ARCHITECTURES.map(a => <article className="wb-architecture-card" key={a.id} style={{ borderColor: architecture === a.id ? "var(--accent)" : undefined }}>
         {a.id === rec && <small className="wb-verification">最匹配推荐</small>}<h3>{a.name}</h3><p>{a.bestFor}</p>
         <div className="wb-chips"><button className="wb-chip" aria-pressed={a.id === architecture} onClick={() => setArchitecture(a.id)}>{a.id === architecture ? "已选架构" : "选择架构"}</button>
         <button className="wb-rewrite" onClick={() => setDrawer(a)}>查看示例文章</button></div>
-      </article>)}</div><div className="wb-chips"><button className="wb-chip" onClick={() => setStep(1)}>返回选题</button>
-        <button className="wb-primary" onClick={() => advance(3)}>下一步 · 选择开头 →</button></div></>}
-    {step === 3 && <><h1>钩子与承接桥</h1><div className="wb-panel">
+      </article>)}</div><div className="wb-chips"><button className="wb-chip" onClick={() => setStep(0)}>返回选题</button>
+        <button className="wb-primary" onClick={() => advance(2)}>下一步 · 选择开头 →</button></div></>}
+    {step === 2 && <><h1>钩子与承接桥</h1><div className="wb-panel">
       <button className="wb-chip" aria-pressed={!hook && !bridge} onClick={() => { setHook(""); setBridge(""); setChoice(0); setCustomOpening(null); }}>AI 自动搭配</button>
       <Chips label="钩子" items={HOOK_TYPES} selected={[hook || options[choice].hookId]} onToggle={id => { setHook(id); setCustomOpening(null); }} />
       <p>小Lin说原片 · {HOOK_TYPES.find(h => h.id === options[choice].hookId)?.xiaolinExample}</p>
@@ -264,9 +316,9 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
         <p>{o.text}</p><small>{Array.from(o.text).length} 字 · 前3句{analyzeScriptRedlines(o.text).items.find(item => item.id === "conclusion")?.status === "pass" ? "已亮结论" : "待亮结论"}</small>
       </button>)}</div><div className="wb-panel" style={sectionStyle}><label>微调方案 {"ABC"[choice]} 的开头<textarea className="wb-field" rows={4} value={opening} onChange={e => setCustomOpening(e.target.value)} /></label>
         <label><input type="checkbox" role="switch" checked={locked} onChange={e => setLocked(e.target.checked)} /> 锁定开头，后续重写不改动</label>
-        <div className="wb-chips"><button className="wb-chip" onClick={() => setStep(2)}>返回架构</button><button className="wb-primary" disabled={!opening.trim() || !topic.trim()} onClick={generate}>生成完整口播稿 →</button></div>
+        <div className="wb-chips"><button className="wb-chip" onClick={() => setStep(1)}>返回架构</button><button className="wb-primary" disabled={!opening.trim() || !topic.trim()} onClick={generate}>生成完整口播稿 →</button></div>
       </div></>}
-    {step === 4 && draft && <><h1>提词器编辑与质检</h1>
+    {step === 3 && draft && <><h1>提词器编辑与质检</h1>
       <div className="wb-versions" style={{ marginBottom: 16 }}>{versions.map((_, i) => <button key={i} aria-pressed={version === i} onClick={() => { setVersion(i); setRewriteId(null); }}>V{i + 1}</button>)}
         <button aria-pressed={large} onClick={() => setLarge(!large)}>提词器大字号</button><button onClick={copy}>复制纯文本</button>
         <button onClick={() => downloadDraft(draft, true)}>导出 Word 提词器预览</button><button onClick={() => downloadDraft(draft, false)}>导出 Markdown</button>
