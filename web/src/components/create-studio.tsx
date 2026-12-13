@@ -170,6 +170,13 @@ function StudioSession({ loadedScript, onSaveToHistory, onNotify }: CreateStudio
   const [rewriteId, setRewriteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const scriptId = useRef(loadedScript?.id);
+
+  useEffect(() => {
+    const main = document.querySelector(".wb-main");
+    if (main) main.scrollTop = 0;
+    else window.scrollTo({ top: 0 });
+  }, [step]);
+
   const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initial : undefined);
   const selectedSchools = schools.filter(s => schoolIds.includes(s.id));
   const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "准备申请的同学";
