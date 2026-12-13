@@ -2,6 +2,7 @@
 
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -25,7 +26,7 @@ from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
-from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider
+from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider, generate_with_fallback
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
 
@@ -100,13 +101,25 @@ def _mode(mode: Mode) -> str:
     return ("live" if _key() else "mock") if mode == "auto" else mode
 
 
-def _engine(kb, mode):
+def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None):
     live = mode == "live"
     backend = GeminiGroundedSearchBackend() if live else MockLiveSearchBackend()
     return ScriptPipelineEngine(
-        kb, LiveOfficialResearcher(kb, backend),
+        kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
         GeminiScriptProvider() if live else DeterministicMockScriptProvider(),
     )
+
+
+@contextmanager
+def _model_errors(mode):
+    try:
+        yield
+    except (HTTPException, ValueError):
+        raise
+    except Exception as exc:
+        if mode != "live":
+            raise
+        raise HTTPException(502, detail=f"AI 模型调用暂时不可用：{exc}") from exc
 
 
 def _findings(session: Session) -> list[StoredOfficialFinding]:
@@ -190,8 +203,8 @@ def _rewrite_text(item, inputs, kb, mode):
     from google.genai import types
 
     with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
-        response = client.models.generate_content(
-            model=GeminiScriptProvider().model,
+        response = generate_with_fallback(
+            client, GeminiScriptProvider().model,
             contents=f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}",
             config=types.GenerateContentConfig(system_instruction=(
                 "只输出一个改写后的口播段落，保留事实，用短句、生活化比喻，不输出标题、解释或标记。"
@@ -305,7 +318,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     def prepare(inputs: Prepare):
         mode = _mode(inputs.mode)
         request = PreferredTopic(**inputs.model_dump(exclude={"mode"}))
-        research, router = _engine(kb, mode).prepare_hooks(request)
+        with _model_errors(mode):
+            research, router = _engine(kb, mode, repo).prepare_hooks(request)
         # Preferences guide the live router and rank compatible offline options first.
         if request.preferred_hook_id or request.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
@@ -326,17 +340,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     @api.post("/api/generate")
     def generate(inputs: Generate):
         mode = _mode(inputs.mode)
-        engine = _engine(kb, mode)
         session = sessions.get(inputs.session_id or "")
-        if (session is None or mode != session.mode
-                or inputs.architecture_id not in (None, session.router.architecture_id)):
-            request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
-                                   target_schools=inputs.target_schools, target_audience=inputs.target_audience,
-                                   preferred_architecture=inputs.architecture_id)
-            research, router = engine.prepare_hooks(request)
-            session = Session(mode, request, research, router)
-        result = engine.generate_from_hook(session.request, session.research, session.router,
-                                           inputs.selected_hook_option_id)
+        with _model_errors(mode):
+            engine = _engine(kb, mode, repo)
+            if (session is None or mode != session.mode
+                    or inputs.architecture_id not in (None, session.router.architecture_id)):
+                request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
+                                       target_schools=inputs.target_schools, target_audience=inputs.target_audience,
+                                       preferred_architecture=inputs.architecture_id)
+                research, router = engine.prepare_hooks(request)
+                session = Session(mode, request, research, router)
+            result = engine.generate_from_hook(session.request, session.research, session.router,
+                                               inputs.selected_hook_option_id)
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         return dict(title=final.title, architecture_id=session.router.architecture_id,
