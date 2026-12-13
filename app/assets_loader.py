@@ -307,8 +307,16 @@ class LeadMagnetItem(AssetModel):
     magnet_id: str
     title: str
     source_ref: str
-    status: Literal["ready_to_package"]
+    status: Literal["ready_to_package", "delivered"]
+    has_deliverable_file: bool = False
     target_audience: str
+
+
+class ServiceCTAItem(AssetModel):
+    cta_id: str
+    scenario: str
+    service_scope: str
+    sample_ending: str
 
 
 class StyleAndRedlinesAsset(AssetModel):
@@ -316,6 +324,8 @@ class StyleAndRedlinesAsset(AssetModel):
     four_plus_one_redlines: list[RedlineRule] = Field(min_length=5, max_length=5)
     xiaohongshu_compliance: XiaohongshuCompliance
     lead_magnet_catalog: list[LeadMagnetItem] = Field(min_length=6, max_length=6)
+    service_cta_catalog: list[ServiceCTAItem] = Field(default_factory=list)
+    ai_stage_direction_ban_phrases: list[str] = Field(default_factory=list)
 
 
 class FactConflictRecord(AssetModel):

@@ -64,9 +64,25 @@ def test_conclusion_missing_in_first_3_sentences_triggers_veto(kb, draft):
 def test_missing_metaphor_and_flat_emotion_triggers_veto(kb, draft):
     draft.body = "这3所学校怎么选？每所学校都有图书馆。"
     report = evaluate_script(draft, kb)
-    assert veto_codes(report) == {"NO_EVERYDAY_METAPHOR", "INSUFFICIENT_EMOTIONAL_TURNS"}
+    # V3: 情绪转折不足仍触发 VETO，不强制硬凑比喻。
+    assert veto_codes(report) == {"INSUFFICIENT_EMOTIONAL_TURNS"}
     card = next(c for c in report.scorecards if c.redline_id == "emotion_and_metaphor")
-    assert card.score == 30 and not card.passed
+    assert card.score == 65 and not card.passed
+
+
+def test_stage_direction_undelivered_magnet_and_long_script_checks(kb, draft):
+    stage_draft = draft.model_copy(update={"body": draft.body + "先把案发现场摆出来。案子破到这儿。"})
+    stage_report = evaluate_script(stage_draft, kb)
+    assert "AI_STAGE_DIRECTION_HIT" in veto_codes(stage_report)
+
+    magnet_draft = draft.model_copy(update={"body": draft.body + "我把英国QS100高校底线总表整理好了，评论区领。"})
+    magnet_report = evaluate_script(magnet_draft, kb)
+    assert "UNAVAILABLE_LEAD_MAGNET_PROMISE" in veto_codes(magnet_report)
+
+    long_draft = draft.model_copy(update={"body": draft.body + ("英国选校要看专业录取率。" * 95)})
+    long_report = evaluate_script(long_draft, kb)
+    assert long_report.passed
+    assert "SCRIPT_TOO_LONG_WARNING" in {v.code for v in long_report.violations if v.severity == "WARNING"}
 
 
 def test_ai_written_connectors_trigger_veto_with_oral_suggestions(kb, draft):
@@ -156,7 +172,7 @@ def test_semantic_judgment_override_integrates_cleanly(kb, draft):
         metaphor_count=0, emotional_turn_count=0,
     )
     assert veto_codes(evaluate_script(draft, kb, judgment)) == {
-        "SEMANTIC_HOOK_WEAK", "CONCLUSION_TOO_LATE", "NO_EVERYDAY_METAPHOR",
+        "SEMANTIC_HOOK_WEAK", "CONCLUSION_TOO_LATE",
         "INSUFFICIENT_EMOTIONAL_TURNS",
     }
     draft.body = "这3所学校怎么选？每所学校都有图书馆。"

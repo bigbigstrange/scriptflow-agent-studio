@@ -275,8 +275,8 @@ function StudioSession({
       { id: "p1", label: "开头与承接桥", text: opening, locked },
       ...[
         "拿“" + topic + "”来说。" + readership + "先打开" + (selectedSchools[0]?.name || "目标院校") + "的项目页，圈出适用的入学年份。",
-        "再看申请条件。把已有材料放左边，项目要求放右边，就像核对行李清单，一项项打钩。",
-        "还有哪项对不上？把疑问连同项目名称记下来，递交前和招生办公室核实。",
+        "再看申请条件和课程匹配。别只看总均分，把你的核心专业课和目标要求逐项对一遍。",
+        "如果你也拿不准自己的背景能冲哪些学校，把院校、均分和目标专业私信发我，我帮你看一眼。",
       ].map((text, i) => ({ id: "p" + (i + 2), label: "", text, locked: false })),
     ];
     paragraphs[0] = { ...paragraphs[0], text: opening, locked };
@@ -427,11 +427,10 @@ function StudioSession({
             })}>{busy || "深度复核"}</button>}
             {report.items.map(item => <div key={item.id} className="wb-check-item" data-status={item.status}><strong>{{ pass: "✓ 通过", warn: "△ 提醒", veto: "× 否决" }[item.status]} · {item.name}</strong><div>{item.detail}</div></div>)}
             <button className="wb-rewrite" onClick={() => {
-              const title = autoCleanAiStyle(draft.title);
               const paragraphs: ScriptParagraph[] = draft.paragraphs.map(p => p.locked ? p : { ...p, text: autoCleanAiStyle(p.text) });
-              if (title !== draft.title || paragraphs.some((p, i) => p.text !== draft.paragraphs[i].text)) snapshot({ ...draft, title, paragraphs, critic: undefined });
-              else onNotify?.("没有需要清理的书面语");
-            }}>智能清理书面语</button></div> : <div role="tabpanel"><Findings items={draft.officialFindings ?? findings} /></div>}
+              if (paragraphs.some((p, i) => p.text !== draft.paragraphs[i].text)) snapshot({ ...draft, paragraphs, critic: undefined });
+              else onNotify?.("没有需要清理的书面语或 AI 报幕词");
+            }}>智能清理书面语与 AI 味</button></div> : <div role="tabpanel"><Findings items={draft.officialFindings ?? findings} /></div>}
         </aside></div></>}
     {drawer && <ArchitectureDrawer architecture={drawer} onClose={() => setDrawer(null)} onSelect={() => { setArchitecture(drawer.id); setDrawer(null); }} />}
   </section>;

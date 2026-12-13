@@ -8,8 +8,9 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from app.assets_loader import KnowledgeBase, load_knowledge_base
+from app.kb_repository import LocalKBRepository
 from app.pipeline.models import (
-    LiveOfficialEvidence, LiveSearchCategory, MergedResearchBundle, TopicRequest,
+    LiveOfficialEvidence, LiveSearchCategory, LocalKBFactReference, MergedResearchBundle, TopicRequest,
 )
 
 _ADMISSIONS = "university_official_admissions"
@@ -160,9 +161,11 @@ def _magnet(topic: str, countries: list[str], schools: list[str]) -> str:
 class LiveOfficialResearcher:
     def __init__(
         self, kb: KnowledgeBase | None = None, search_backend: LiveSearchBackend | None = None,
+        local_kb_repo: LocalKBRepository | None = None,
     ):
         self.kb = kb if kb is not None else load_knowledge_base()
         self.search_backend = search_backend
+        self.local_kb_repo = local_kb_repo
 
     def detect_countries_and_schools(self, request: TopicRequest) -> tuple[list[str], list[str]]:
         countries: dict[str, None] = {}
@@ -232,6 +235,22 @@ class LiveOfficialResearcher:
             resolved.append(self.kb.resolve_fact_with_official_live(
                 key, local.get(key, value), value, url, timestamp,
             ))
+        local_kb_refs: list[LocalKBFactReference] = []
+        if self.local_kb_repo is not None:
+            country_terms = [*countries]
+            for code in countries:
+                country = self.kb.get_country(code)
+                country_terms.append(country.name_zh)
+            school_terms = [*schools]
+            for sid in schools:
+                _, school = self.kb.get_university(sid)
+                school_terms.extend([school.name_zh, *school.aliases[:2]])
+            local_kb_refs = [
+                LocalKBFactReference.model_validate(item)
+                for item in self.local_kb_repo.retrieve_fact_snippets(
+                    request.topic, country_terms, school_terms, limit=4,
+                )
+            ]
         return MergedResearchBundle(
             topic=request.topic, country_codes=countries, school_ids=schools,
             official_targets=targets, live_evidences=evidence, resolved_facts=resolved,
@@ -240,5 +259,5 @@ class LiveOfficialResearcher:
             matched_insight_ids=[i.insight_id for i in self.kb.get_contrarian_insights()
                                  if any(c in countries for c in i.country_codes)][:5],
             recommended_magnet_id=_magnet(request.topic, countries, schools) if request.include_lead_magnet else None,
-            live_search_succeeded=succeeded, research_notes=notes,
+            live_search_succeeded=succeeded, local_kb_references=local_kb_refs, research_notes=notes,
         )

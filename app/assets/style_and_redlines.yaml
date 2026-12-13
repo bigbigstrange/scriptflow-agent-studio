@@ -1,6 +1,6 @@
 meta:
-  version: "0.1.0"
-  updated_at: "2026-12-10"
+  version: "0.2.0"
+  updated_at: "2026-12-13"
 four_plus_one_redlines:
   - id: "hook_strength"
     name: "开头钩子强度"
@@ -24,18 +24,19 @@ four_plus_one_redlines:
     severity: "VETO"
     check_type: "全文结构检查"
     numeric_thresholds:
-      min_core_metaphors: 1
+      min_core_metaphors: 0
       min_emotional_turns: 2
-    pass_criteria: "至少1个核心生活化比喻解释机制，并安排至少2次可辨认的情绪转折。"
-    fail_examples: ["全篇逐点陈述利弊，缺少人物视角、转折与生活比喻。"]
+    pass_criteria: "安排至少2次可辨认的情绪转折或观点反差；生活化比喻按需自然使用，不为了比喻而硬凑。"
+    fail_examples: ["全篇平铺直叙没有观点反差，或者为了凑比喻生硬堆砌多个不连贯意象。"]
   - id: "anti_ai_and_conciseness"
     name: "去AI与口播简洁度"
     severity: "VETO"
-    check_type: "词表与朗读检查"
+    check_type: "词表、报幕词、篇幅与朗读检查"
     numeric_thresholds:
       recommended_max_sentence_characters: 28
-    pass_criteria: "口播单句建议不超过28字。禁用综上所述、值得注意的是、不仅如此、此外、总而言之、赋能、格局，以及Bonjour、笨猪、关注李博士获得更多留学干货等旧稿话术。"
-    fail_examples: ["值得注意的是，文书的逻辑连贯性至关重要。","关注李博士获得更多留学干货"]
+      recommended_max_total_chars: 1000
+    pass_criteria: "正文目标550–850字（建议不超过1000字），口播单句建议不超过28字。禁用书面连接词、AI报幕词（如案发现场、案子破到这儿、搭积木、第一层/第二层）、以及旧稿话术。"
+    fail_examples: ["值得注意的是，文书的逻辑连贯性至关重要。","先把案发现场摆出来。","关注李博士获得更多留学干货"]
   - id: "fact_grounding_and_compliance"
     name: "事实依据与公域合规"
     severity: "VETO"
@@ -76,29 +77,65 @@ lead_magnet_catalog:
     title: "英国 QS 前 100 高校（16 所）学术/雅思/申请费与 List 底线总表"
     source_ref: "小红书 #13"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "核对英国院校申请门槛的学生"
   - magnet_id: "MAGNET-02"
     title: "QS 50–100 英国大学五维度综合选校对比指南"
     source_ref: "小红书 #12"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "比较回国认可度、本土认可度、性价比、中国生占比与治安的申请人"
   - magnet_id: "MAGNET-03"
     title: "UCL 本科最难 vs 最易录取专业录取率对照表"
     source_ref: "小红书 #15"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "准备申请UCL本科的学生与家长"
   - magnet_id: "MAGNET-04"
     title: "香港硕士申请加权自测打分表"
     source_ref: "小红书 #16"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "需要初步定位的港硕申请人"
   - magnet_id: "MAGNET-05"
     title: "香港八大 26Fall 硕士分轮次截止时间总表"
     source_ref: "本地整理，源文档03"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "安排港硕分轮次与单一截止项目的申请人"
   - magnet_id: "MAGNET-06"
     title: "DIY 选校八大官方工具站 + 教育部留服认证材料核对清单"
     source_ref: "本地整理，源文档03"
     status: "ready_to_package"
+    has_deliverable_file: false
     target_audience: "自行选校或准备留服认证材料的学生"
+service_cta_catalog:
+  - cta_id: "CTA-01"
+    scenario: "背景评估与梯度选校定位（通用）"
+    service_scope: "1v1背景评估、冲刺/匹配/保底梯度选校、跨专业与多国联申规划"
+    sample_ending: "拿不准自己背景能申哪些学校的，把你的本科院校、均分和目标专业私信发我，我帮你看一眼，给你一套稳妥的定校思路。"
+  - cta_id: "CTA-02"
+    scenario: "具体卡点与申请避坑诊断"
+    service_scope: "成绩单与先修课匹配诊断、26/27Fall窗口卡位、敏感专业避坑、申博套磁与研究计划"
+    sample_ending: "如果你也拿不准自己的成绩单和课程够不够申梦校，把基本情况私信发我，我帮你把把关。"
+  - cta_id: "CTA-03"
+    scenario: "博士牵头文书与省心申请承接"
+    service_scope: "同专业海外博士牵头文书精修、模拟面试、全流程透明常规申请及名校本科转轨规划"
+    sample_ending: "不想自己一家家啃官网、磨文书试错的，直接私信找我聊聊，我根据你的背景给你定方案。"
+  - cta_id: "CTA-04"
+    scenario: "预算与国家/学制路径匹配"
+    service_scope: "按家庭预算和就业回报对比英、美、港、新、澳、加、欧陆等地区与学制"
+    sample_ending: "预算有限、还在纠结去哪个国家或读几年制的，私信告诉我你的背景和预算，我帮你算清这笔账。"
+ai_stage_direction_ban_phrases:
+  - "案发现场"
+  - "案子破到这儿"
+  - "咱当回侦探"
+  - "用1.0到5.0搭积木"
+  - "搭积木"
+  - "重头戏来了"
+  - "先看第一层"
+  - "这就到了第二层"
+  - "第三层才是"
+  - "讲到第四层"
+  - "交叉验真"
+  - "底层逻辑"

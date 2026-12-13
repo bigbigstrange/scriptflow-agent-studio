@@ -38,6 +38,10 @@ _EXTRA_CONNECTORS = "综上所述 值得注意的是 不仅如此 此外 总而�
 _FOUNDATION = re.compile(r"(推荐|建议|首选|适合去|可以直接读).{0,8}预科")
 _NEGATED = re.compile(r"别|不要|不建议|避免|警惕|智商税|坑|反对|除了")
 _PROMOTION = re.compile(r"免费申请.{0,8}ipad|送.{0,6}ipad|218份offer", re.I)
+_MAGNET_PROMISE = re.compile(
+    r"(?:(?:整理好了|汇总好了|准备好了|免费领|评论区领|评论区回复.{0,12}发).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板))"
+    r"|(?:(?:把|一份).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板).{0,8}(?:整理好了|汇总好了|准备好了|发给你|送给你))"
+)
 
 
 def _compact(text: str) -> str:
@@ -112,17 +116,18 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
         reversal_sentences = sum(any(word in s for word in _REVERSALS) for s in sentences)
         turns = max(buckets - 1, reversal_sentences)
     limits = check.rule.numeric_thresholds
-    min_metaphors = limits.get("min_core_metaphors", 1)
+    min_metaphors = limits.get("min_core_metaphors", 0)
     min_turns = limits.get("min_emotional_turns", 2)
-    if metaphors < min_metaphors:
-        check.add("NO_EVERYDAY_METAPHOR", "生活化比喻不足。", str(metaphors),
-                  f"用至少 {min_metaphors} 个生活化比喻解释核心机制。")
+    if min_metaphors > 0 and metaphors < min_metaphors:
+        check.add("NO_EVERYDAY_METAPHOR", "生活化比喻偏少（非阻塞提示）。", str(metaphors),
+                  "如概念较抽象，可自然补 1 个贴近生活的例子；若案例本身已够直观则无需硬凑。", "WARNING")
     if turns < min_turns:
         check.add("INSUFFICIENT_EMOTIONAL_TURNS", "情绪转折不足。", str(turns),
-                  f"安排至少 {min_turns} 次情绪转折，把痛点、反转与解法串起来。")
+                  f"安排至少 {min_turns} 次情绪转折或观点反差，把痛点、反转与建议串起来。")
 
 
-def _check_style(check: _Check, metrics: ScriptMetrics, replacements: dict[str, list[str]]) -> None:
+def _check_style(check: _Check, text: str, metrics: ScriptMetrics,
+                 replacements: dict[str, list[str]], stage_ban_phrases: list[str]) -> None:
     if metrics.ai_banned_hits:
         suggestions = [choice for key, choices in replacements.items()
                        if any(hit in key.split("/") for hit in metrics.ai_banned_hits)
@@ -134,9 +139,17 @@ def _check_style(check: _Check, metrics: ScriptMetrics, replacements: dict[str, 
             fix += "可按语境改用" + "、".join(dict.fromkeys(suggestions)) + "。"
         check.add("AI_WRITTEN_CONNECTOR_HIT", "命中书面 AI 禁词。",
                   "、".join(metrics.ai_banned_hits), fix)
+    stage_hits = _hits(text, stage_ban_phrases, compact=True)
+    if stage_hits:
+        check.add("AI_STAGE_DIRECTION_HIT", "命中 AI 报幕词或框架术语。",
+                  "、".join(stage_hits), "删去报幕词与书面框架术语，直接用日常口语讲事实和案例。")
     if metrics.old_script_hits:
         check.add("OLD_SCRIPT_PHRASE_HIT", "命中旧稿隔离话术。", "、".join(metrics.old_script_hits),
                   "删去旧稿称呼或关注引导，用本篇主题直接收束。")
+    max_chars = check.rule.numeric_thresholds.get("recommended_max_total_chars", 1000)
+    if metrics.total_chars > max_chars:
+        check.add("SCRIPT_TOO_LONG_WARNING", f"口播正文共 {metrics.total_chars} 字，超过建议上限 {max_chars} 字。",
+                  f"{metrics.total_chars}字", "删去重复铺垫和多余过渡，把正文压到 550–850 字左右。", "WARNING")
     evidence = f"{metrics.long_sentence_count}/{metrics.sentence_count}"
     limit = check.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
     fix = f"按意思停顿拆句，每句尽量控制在 {limit} 字以内。"
@@ -171,6 +184,9 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
                       f"发布前在官网核验{result.field_name}。", "WARNING")
     cases = {case.case_id for case in kb.persona_and_cases.real_cases}
     magnets = {item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog}
+    deliverable_magnets = {
+        item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog if item.has_deliverable_file
+    }
     for case_id in dict.fromkeys(draft.referenced_case_ids):
         if case_id not in cases:
             check.add("UNVERIFIED_CASE_ID", "案例编号不在真实案例库中。", case_id,
@@ -179,6 +195,14 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
         if magnet_id not in magnets:
             check.add("UNVERIFIED_MAGNET_ID", "资料编号不在工具表中。", magnet_id,
                       f"核对资料 {magnet_id}，改用目录中已有的资料或删去引用。")
+    if match := _MAGNET_PROMISE.search(draft.body):
+        if not (draft.referenced_magnet_ids and set(draft.referenced_magnet_ids) <= deliverable_magnets):
+            check.add(
+                "UNAVAILABLE_LEAD_MAGNET_PROMISE",
+                "正文承诺送出资料表或清单，但当前未配置已交付现货文件。",
+                match.group(),
+                "删去未落地的资料包承诺，改为结合公司真实服务（背景评估、定校诊断或文书把关）引导私信留资。",
+            )
     for sentence in _sentences(text):
         if _FOUNDATION.search(sentence) and not _NEGATED.search(sentence):
             check.add("STANCE_CONTRADICTION", "商业预科推荐与账号立场冲突。", sentence,
@@ -223,7 +247,8 @@ class ScriptCritic:
         _check_hook(hook, draft.body, metrics.opening_25_chars, semantic_judgment)
         _check_conclusion(conclusion, sentences[:first_limit], len(sentences), semantic_judgment)
         _check_emotion(checks["emotion_and_metaphor"], sentences, metrics, semantic_judgment)
-        _check_style(conciseness, metrics, dictionary.connector_replacements)
+        _check_style(conciseness, draft.body, metrics, dictionary.connector_replacements,
+                     style.ai_stage_direction_ban_phrases)
         _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb)
 
         cards = [check.scorecard() for check in checks.values()]

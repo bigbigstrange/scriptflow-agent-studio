@@ -73,8 +73,8 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
           {authoritative.rewrite_instructions.length > 0 && <ul>{authoritative.rewrite_instructions.map((item, i) => <li key={i}>{item}</li>)}</ul>}
         </div>}
         <div className="wb-chips" style={{ color: "var(--text-muted)" }}>
-          <span>正文 {charCount} 字</span><span>预计口播 {estimatedSeconds} 秒</span>
-          <span title="超过 25 字的句子占比">长句 {Math.round(longSentenceRatio * 100)}%</span>
+          <span>正文 {charCount} 字{charCount > 1000 ? "（建议 550–850 字）" : ""}</span><span>预计口播 {estimatedSeconds} 秒</span>
+          <span title="超过 28 字的句子占比">长句 {Math.round(longSentenceRatio * 100)}%</span>
         </div>
         {report.items.map(item => <article key={item.id} className="wb-check-item" data-status={item.status}>
           <header className="wb-chips" style={{ justifyContent: "space-between" }}>
