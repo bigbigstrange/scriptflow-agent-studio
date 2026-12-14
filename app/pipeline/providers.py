@@ -1,5 +1,6 @@
 """小Lin说口播的结构化生成接口、Gemini 实现和确定性离线实现。"""
 
+import http.client
 import json
 import os
 import re
@@ -34,6 +35,18 @@ def _local_kb_facts(research: MergedResearchBundle) -> str:
         }
         for ref in research.local_kb_references
     ], ensure_ascii=False)
+
+
+def _golden_benchmark_lines(kb: KnowledgeBase) -> list[str]:
+    benchmarks = kb.golden_benchmarks
+    return [
+        *benchmarks.anti_cliche_rules,
+        "正文写足 550-850 字左右，案例讲清背景与结果，不塞与选题无关的政策条目。",
+        "一题一收尾。以下标杆仅示范怎样从决策卡点写到私信动作：",
+        *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
+          for item in benchmarks.topic_specific_ending_examples),
+        benchmarks.ending_anti_copy_rule,
+    ]
 
 
 def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle) -> str:
@@ -74,6 +87,7 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
         "公司合规结尾服务与私信钩子参考：" + json.dumps(
             [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
         ),
+        *_golden_benchmark_lines(kb),
         "只引用下列真实案例；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
         *(m.model_dump_json() for m in deliverable_magnets),
@@ -96,6 +110,7 @@ def build_humanize_prompt(
         + "；同步干掉“不仅……而且……、综上所述、值得注意的是、维度、底层逻辑、赋能、闭环、格局”等文章腔和机械三段式排比。",
         "4. 口语呼吸感与节奏张弛：把长定语拆成 12-22 字的自然短句，打破“先看/接着看/第三件事/最后”的讲课清单感；在密集数据和案例间补 1 句观众共情或反问留白；让犀利偏硬的评判句和顾问聊天的笃定语气交叉来写，去掉刻意硬凑的多余比喻。",
         "5. 标题对齐、口径严谨与差异化结尾：保留原 title 的强反差爆款张力且确保标题数字/结构与正文严格对齐；严禁把行业录取样本说成校方官方年报，本硕案例不无过渡混写；结尾精简到 2-3 句，紧扣本篇卡点做差异化私信引导，不承诺无现货资料。",
+        *_golden_benchmark_lines(kb),
         f"选题：{request.topic}｜受众：{request.target_audience}",
         "待口播化润色的初稿：" + previous_draft.model_dump_json(),
         "官网最新事实（不可篡改）：" + _official_facts(research),
@@ -189,6 +204,7 @@ def ark_chat_completion(messages, *, api_key=None, model=None, base_url=None,
     url = base_url or os.getenv("ARK_BASE_URL") or "https://ark.cn-beijing.volces.com/api/v3"
     primary = model or os.getenv("ARK_MODEL") or "doubao-seed-character-260628"
     fallback = "doubao-seed-character-251128"
+    disconnect_errors = (http.client.RemoteDisconnected, ConnectionResetError)
     for current in dict.fromkeys((primary, fallback)):
         payload = {"model": current, "messages": messages}
         if current == "doubao-seed-character-260628":
@@ -207,19 +223,24 @@ def ark_chat_completion(messages, *, api_key=None, model=None, base_url=None,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return json.load(response)["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as exc:
-            if current == fallback or exc.code not in (429, 500, 502, 503, 504):
-                raise
-            exc.close()
-        except urllib.error.URLError as exc:
-            if current == fallback or not isinstance(exc.reason, TimeoutError):
-                raise
-        except TimeoutError:
-            if current == fallback:
-                raise
+        retry_disconnect = current == primary
+        while True:
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as response:
+                    return json.load(response)["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as exc:
+                if current == fallback or exc.code not in (429, 500, 502, 503, 504):
+                    raise
+                exc.close()
+                break
+            except (urllib.error.URLError, TimeoutError, *disconnect_errors) as exc:
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                if retry_disconnect and isinstance(reason, disconnect_errors):
+                    retry_disconnect = False
+                    continue
+                if current == fallback or not isinstance(reason, (TimeoutError, *disconnect_errors)):
+                    raise
+                break
 
 
 def ark_chat_text(system_instruction: str, user_content: str, *, api_key=None,
