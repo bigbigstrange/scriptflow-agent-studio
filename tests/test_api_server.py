@@ -163,7 +163,7 @@ def test_history_crud_and_version_increment_persistence(client, history_path):
 
 
 def test_live_mode_without_api_key_returns_400(client, monkeypatch):
-    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ARK_API_KEY", "LLM_PROVIDER"):
         monkeypatch.delenv(key, raising=False)
     response = client.post("/api/prepare-hooks", json={**TOPIC, "mode": "live"})
     assert response.status_code == 400 and "GEMINI_API_KEY" in response.json()["detail"]

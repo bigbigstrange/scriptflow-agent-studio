@@ -3,6 +3,9 @@
 import json
 import os
 import re
+import urllib.error
+import urllib.request
+from copy import deepcopy
 from typing import Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
@@ -145,6 +148,88 @@ def generate_with_fallback(client, primary_model: str, **kwargs):
                 raise
 
 
+def resolve_llm_provider_name() -> Literal["ark", "gemini", "none"]:
+    selected = os.getenv("LLM_PROVIDER", "").strip().lower()
+    if selected in ("", "ark") and os.getenv("ARK_API_KEY"):
+        return "ark"
+    if selected in ("", "gemini") and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        return "gemini"
+    return "none"
+
+
+def _to_strict_json_schema(schema: dict) -> dict:
+    result = deepcopy(schema)
+
+    def visit(node):
+        if isinstance(node, list):
+            for item in node:
+                visit(item)
+        elif isinstance(node, dict):
+            if node.get("type") == "object":
+                node["additionalProperties"] = False
+                node["required"] = list(node.get("properties", {}))
+            for value in node.values():
+                visit(value)
+
+    visit(result)
+    return result
+
+
+def _extract_json_text(raw: str) -> str:
+    text = raw.strip()
+    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.IGNORECASE | re.DOTALL)
+    return fence.group(1) if fence else text
+
+
+def ark_chat_completion(messages, *, api_key=None, model=None, base_url=None,
+                        response_format=None, timeout=60) -> str:
+    key = api_key or os.getenv("ARK_API_KEY")
+    if not key:
+        raise RuntimeError("方舟写稿需要 ARK_API_KEY")
+    url = base_url or os.getenv("ARK_BASE_URL") or "https://ark.cn-beijing.volces.com/api/v3"
+    primary = model or os.getenv("ARK_MODEL") or "doubao-seed-character-260628"
+    fallback = "doubao-seed-character-251128"
+    for current in dict.fromkeys((primary, fallback)):
+        payload = {"model": current, "messages": messages}
+        if current == "doubao-seed-character-260628":
+            payload["thinking"] = {"type": "disabled"}
+        if response_format:
+            if current == fallback:
+                schema = response_format["json_schema"]["schema"]
+                payload["messages"] = [*messages, {
+                    "role": "user",
+                    "content": "只输出符合以下 schema 的纯 JSON：" + json.dumps(schema, ensure_ascii=False),
+                }]
+            else:
+                payload["response_format"] = response_format
+        req = urllib.request.Request(
+            url.rstrip("/") + "/chat/completions", method="POST",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                return json.load(response)["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as exc:
+            if current == fallback or exc.code not in (429, 500, 502, 503, 504):
+                raise
+            exc.close()
+        except urllib.error.URLError as exc:
+            if current == fallback or not isinstance(exc.reason, TimeoutError):
+                raise
+        except TimeoutError:
+            if current == fallback:
+                raise
+
+
+def ark_chat_text(system_instruction: str, user_content: str, *, api_key=None,
+                  model=None, base_url=None) -> str:
+    return ark_chat_completion([
+        {"role": "system", "content": system_instruction},
+        {"role": "user", "content": user_content},
+    ], api_key=api_key, model=model, base_url=base_url)
+
+
 class GeminiScriptProvider:
     def __init__(self, api_key: str | None = None, model: str | None = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -215,6 +300,33 @@ class GeminiScriptProvider:
                      kb: KnowledgeBase) -> ScriptDraftInput:
         return self._generate(ScriptDraftInput, build_polish_prompt(previous_draft, critic_report, research),
                               request, research, kb, outline)
+
+
+class ArkScriptProvider(GeminiScriptProvider):
+    """共用五个写稿阶段的指令与校验，仅替换模型调用。"""
+
+    def __init__(self, api_key=None, model=None, base_url=None):
+        self.api_key = api_key or os.getenv("ARK_API_KEY")
+        self.model = model or os.getenv("ARK_MODEL") or "doubao-seed-character-260628"
+        self.base_url = base_url
+
+    def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
+                  research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel) -> _Output:
+        response_schema = schema.model_json_schema()
+        if schema is ScriptDraftInput:
+            response_schema["properties"].pop("resolved_facts")
+        raw = ark_chat_completion([
+            {"role": "system", "content": build_writer_system_prompt(kb, research)},
+            {"role": "user", "content": "\n".join([
+                instruction, request.model_dump_json(), research.model_dump_json(),
+                *(item.model_dump_json() for item in inputs),
+            ])},
+        ], api_key=self.api_key, model=self.model, base_url=self.base_url, response_format={
+            "type": "json_schema",
+            "json_schema": {"name": schema.__name__, "strict": True,
+                            "schema": _to_strict_json_schema(response_schema)},
+        })
+        return schema.model_validate_json(_extract_json_text(raw))
 
 
 _Flaw = Literal["ai_connector", "old_script_phrase", "stale_local_fact", "xhs_ban_word", "persistent_flaw"]

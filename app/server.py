@@ -26,7 +26,10 @@ from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
-from app.pipeline.providers import DeterministicMockScriptProvider, GeminiScriptProvider, generate_with_fallback
+from app.pipeline.providers import (
+    ArkScriptProvider, DeterministicMockScriptProvider, GeminiScriptProvider, ark_chat_text,
+    generate_with_fallback, resolve_llm_provider_name,
+)
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
 
@@ -92,21 +95,30 @@ class Session:
 
 
 def _key():
-    return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    provider = resolve_llm_provider_name()
+    if provider == "ark":
+        return os.getenv("ARK_API_KEY")
+    if provider == "gemini":
+        return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    return None
 
 
 def _mode(mode: Mode) -> str:
     if mode == "live" and not _key():
-        raise HTTPException(400, "live 模式需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
+        raise HTTPException(400, "live 模式需要 ARK_API_KEY 或 GEMINI_API_KEY")
     return ("live" if _key() else "mock") if mode == "auto" else mode
 
 
 def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None):
-    live = mode == "live"
-    backend = GeminiGroundedSearchBackend() if live else MockLiveSearchBackend()
+    if mode == "live" and resolve_llm_provider_name() == "ark":
+        backend, provider = MockLiveSearchBackend(), ArkScriptProvider()
+    elif mode == "live":
+        backend, provider = GeminiGroundedSearchBackend(), GeminiScriptProvider()
+    else:
+        backend, provider = MockLiveSearchBackend(), DeterministicMockScriptProvider()
     return ScriptPipelineEngine(
         kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
-        GeminiScriptProvider() if live else DeterministicMockScriptProvider(),
+        provider,
     )
 
 
@@ -199,23 +211,30 @@ def _rewrite_text(item, inputs, kb, mode):
     if mode == "mock":
         text = _mock_rewrite(item.text, inputs.instruction, kb)
         return text if text != item.text else f"看这点。{text}"
-    from google import genai
-    from google.genai import types
+    contents = f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}"
+    system_instruction = (
+        "只输出一个改写后的口播段落，保留事实，用 12-22 字自然短句、像真人顾问面对镜头聊天，"
+        "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
+        "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
+        + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
+    )
+    if resolve_llm_provider_name() == "ark":
+        raw = ark_chat_text(system_instruction, contents)
+        provider_name = "Ark"
+    else:
+        from google import genai
+        from google.genai import types
 
-    with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
-        response = generate_with_fallback(
-            client, GeminiScriptProvider().model,
-            contents=f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}",
-            config=types.GenerateContentConfig(system_instruction=(
-                "只输出一个改写后的口播段落，保留事实，用 12-22 字自然短句、像真人顾问面对镜头聊天，"
-                "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
-                "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
-                + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
-            )),
-        )
-    text = " ".join((response.text or "").splitlines()).strip()
+        with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
+            response = generate_with_fallback(
+                client, GeminiScriptProvider().model, contents=contents,
+                config=types.GenerateContentConfig(system_instruction=system_instruction),
+            )
+        raw = response.text
+        provider_name = "Gemini"
+    text = " ".join((raw or "").splitlines()).strip()
     if not text:
-        raise HTTPException(502, "Gemini 未返回改写正文")
+        raise HTTPException(502, f"{provider_name} 未返回改写正文")
     return text
 
 
@@ -294,7 +313,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
 
     @api.get("/api/health")
     def health():
+        provider = resolve_llm_provider_name()
+        model = ArkScriptProvider().model if provider == "ark" else GeminiScriptProvider().model
         return dict(status="ok", has_gemini_key=bool(_key()), default_mode=_mode("auto"),
+                    llm_provider=provider, active_model=model,
                     countries_count=len(countries), schools_count=sum(len(c.universities) for c in countries),
                     cases_count=len(kb.get_cases()))
 
