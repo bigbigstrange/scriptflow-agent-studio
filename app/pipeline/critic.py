@@ -87,8 +87,8 @@ def _check_hook(check: _Check, body: str, opening: str, judgment: SemanticJudgme
         check.add("WEAK_OPENING_GREETING", "口播以寒暄开场。", greeting.group(),
                   "删去开场寒暄，首句直接点出听众面临的问题。")
     if not _HOOK.search(opening):
-        check.add("OPENING_NO_CONTRAST_OR_NUMBER", "开头缺少钩子。", opening,
-                  "把具体数字、疑问或反差放到开头。")
+        check.add("OPENING_NO_CONTRAST_OR_NUMBER", "开头钩子信号偏弱（参考提示）。", opening,
+                  "可考虑把具体数字、疑问或反差放到前 25 字。", "WARNING")
     if judgment and judgment.hook_score < 60:
         check.add("SEMANTIC_HOOK_WEAK", "语义评判的开头得分低于 60。", str(judgment.hook_score),
                   "重写首句，让听众立刻听出问题与自己的关系。")
@@ -100,8 +100,8 @@ def _check_conclusion(check: _Check, first: list[str], count: int, judgment: Sem
         check.add("CONCLUSION_TOO_LATE", "语义评判发现结论出现过晚。", evidence,
                   "将核心判断移至前三句。")
     if count < 2 or not _CONCLUSION.search(evidence):
-        check.add("CONCLUSION_MISSING_IN_FIRST_3_SENTENCES", "开篇未形成可辨识的核心判断。", evidence,
-                  "开篇用两句交代问题与结论，并点明背后的关键原因。")
+        check.add("CONCLUSION_MISSING_IN_FIRST_3_SENTENCES", "前三句核心判断信号偏弱（参考提示）。", evidence,
+                  "可考虑在开篇前三句交代核心判断。", "WARNING")
 
 
 def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
@@ -122,8 +122,9 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
         check.add("NO_EVERYDAY_METAPHOR", "生活化比喻偏少（非阻塞提示）。", str(metaphors),
                   "如概念较抽象，可自然补 1 个贴近生活的例子；若案例本身已够直观则无需硬凑。", "WARNING")
     if turns < min_turns:
-        check.add("INSUFFICIENT_EMOTIONAL_TURNS", "情绪转折不足。", str(turns),
-                  f"安排至少 {min_turns} 次情绪转折或观点反差，把痛点、反转与建议串起来。")
+        check.add("INSUFFICIENT_EMOTIONAL_TURNS", "情绪转折词偏少（参考提示）。", str(turns),
+                  f"可按语境安排至少 {min_turns} 次观点反差或情绪转折。",
+                  None if judgment else "WARNING")
 
 
 def _check_style(check: _Check, text: str, metrics: ScriptMetrics,
@@ -152,11 +153,11 @@ def _check_style(check: _Check, text: str, metrics: ScriptMetrics,
                   f"{metrics.total_chars}字", "删去重复铺垫和多余过渡，把正文压到 550–850 字左右。", "WARNING")
     evidence = f"{metrics.long_sentence_count}/{metrics.sentence_count}"
     limit = check.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
-    fix = f"按意思停顿拆句，每句尽量控制在 {limit} 字以内。"
+    fix = f"自然口语可按逗号停顿；如朗读拗口，可酌情把超长句拆到 {limit} 字左右。"
     if metrics.long_sentence_ratio > 0.35:
-        check.add("LONG_SENTENCE_RATIO_HIGH", "超长句占比超过 35%。", evidence, fix)
+        check.add("LONG_SENTENCE_WARNING", "较长句占比超过 35%（仅参考，按逗号停顿朗读顺口即可）。", evidence, fix, "WARNING")
     elif metrics.long_sentence_ratio > 0.15:
-        check.add("LONG_SENTENCE_WARNING", "超长句占比超过 15%。", evidence, fix, "WARNING")
+        check.add("LONG_SENTENCE_WARNING", "较长句占比超过 15%（仅参考）。", evidence, fix, "WARNING")
 
 
 def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: ScriptMetrics,

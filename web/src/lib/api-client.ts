@@ -10,6 +10,8 @@ export interface HealthResponse {
   status: string;
   has_gemini_key: boolean;
   default_mode: EngineMode;
+  llm_provider?: string;
+  active_model?: string;
   countries_count: number;
   schools_count: number;
   cases_count: number;
@@ -98,6 +100,54 @@ export interface PrepareHooksResponse {
   conflicts_found: { field_name: string; local_value: unknown; official_live_value: unknown; resolution_rule: string }[];
   hook_options: { option_id: HookId; hook_type_id: string; bridge_type_id: string; opening_3s_text: string;
     bridge_sentence: string; core_conclusion_sentence: string; rationale: string; full_opening_text: string }[];
+}
+export interface GenerateBatchPayload extends TopicFields {
+  architecture_ids: string[];
+}
+export interface BatchGeneratedScript {
+  title: string;
+  body: string;
+  architecture_id: string;
+  architecture_name: string;
+  conversation_id?: string | null;
+  mode_used: EngineMode;
+  active_model?: string;
+  paragraphs: ScriptParagraph[];
+  official_findings: OfficialFinding[];
+  critic_report: BackendCriticReport;
+}
+export interface BatchItemState {
+  architecture_id: string;
+  architecture_name: string;
+  status: "queued" | "running" | "done" | "error";
+  stage: string;
+  elapsed_seconds: number;
+  error?: string | null;
+  script?: BatchGeneratedScript | null;
+}
+export interface BatchJobResponse {
+  job_id: string;
+  topic: string;
+  mode_used: EngineMode;
+  active_model: string;
+  status: "running" | "done" | "error";
+  items: BatchItemState[];
+}
+export interface ReviseScriptPayload {
+  title: string;
+  body: string;
+  instruction: string;
+  architecture_id?: string;
+  conversation_id?: string | null;
+  mode?: ApiMode;
+}
+export interface ReviseScriptResponse {
+  title: string;
+  body: string;
+  conversation_id?: string | null;
+  mode_used: EngineMode;
+  paragraphs: ScriptParagraph[];
+  critic_report: BackendCriticReport;
 }
 export interface GenerateScriptPayload extends TopicFields {
   session_id?: string;
@@ -217,6 +267,9 @@ export function searchKb(query: string, categoryId?: string) {
   return json<{ query: string; hits: KBSearchHit[] }>("/api/kb/search?" + params);
 }
 export const prepareHooks = (payload: PrepareHooksPayload) => json<PrepareHooksResponse>("/api/prepare-hooks", "POST", payload);
+export const startGenerateBatch = (payload: GenerateBatchPayload) => json<BatchJobResponse>("/api/generate-batch", "POST", payload);
+export const pollGenerateBatch = (jobId: string) => json<BatchJobResponse>("/api/generate-batch/" + encodeURIComponent(jobId));
+export const reviseScript = (payload: ReviseScriptPayload) => json<ReviseScriptResponse>("/api/revise-script", "POST", payload);
 export const generateScript = (payload: GenerateScriptPayload) => json<GenerateScriptResponse>("/api/generate", "POST", payload);
 export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<RewriteParagraphResponse>("/api/rewrite-paragraph", "POST", payload);
 export const checkRedlinesApi = (title: string, body: string) => json<BackendCriticReport>("/api/check-redlines", "POST", { title, body });

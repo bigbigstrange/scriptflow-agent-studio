@@ -47,27 +47,36 @@ def test_weak_greeting_opening_triggers_hook_veto(kb, draft):
     assert not report.passed and report.overall_score == 93
 
 
-def test_flat_opening_without_contrast_or_number_triggers_hook_veto(kb, draft):
+def test_flat_opening_without_contrast_or_number_triggers_advisory_warning(kb, draft):
     draft.body = "今天一起看看英国学校的情况。" * 3 + draft.body
-    assert "OPENING_NO_CONTRAST_OR_NUMBER" in veto_codes(evaluate_script(draft, kb))
+    report = evaluate_script(draft, kb)
+    assert report.passed
+    assert "OPENING_NO_CONTRAST_OR_NUMBER" in {v.code for v in report.violations if v.severity == "WARNING"}
 
 
-def test_conclusion_missing_in_first_3_sentences_triggers_veto(kb, draft):
+def test_conclusion_missing_in_first_3_sentences_triggers_advisory_warning(kb, draft):
     draft.body = "英国有4所学校。学校规模不同。校园也很漂亮。" + draft.body
-    assert veto_codes(evaluate_script(draft, kb)) == {"CONCLUSION_MISSING_IN_FIRST_3_SENTENCES"}
+    assert "CONCLUSION_MISSING_IN_FIRST_3_SENTENCES" in {
+        v.code for v in evaluate_script(draft, kb).violations if v.severity == "WARNING"
+    }
     draft.body = "为什么看这4所学校？"
-    assert "CONCLUSION_MISSING_IN_FIRST_3_SENTENCES" in veto_codes(evaluate_script(draft, kb))
+    assert "CONCLUSION_MISSING_IN_FIRST_3_SENTENCES" in {
+        v.code for v in evaluate_script(draft, kb).violations if v.severity == "WARNING"
+    }
     draft.body = "英国有4所学校?校园也很漂亮。\n" + draft.body
-    assert "CONCLUSION_MISSING_IN_FIRST_3_SENTENCES" not in veto_codes(evaluate_script(draft, kb))
+    assert "CONCLUSION_MISSING_IN_FIRST_3_SENTENCES" not in {
+        v.code for v in evaluate_script(draft, kb).violations
+    }
 
 
-def test_missing_metaphor_and_flat_emotion_triggers_veto(kb, draft):
+def test_missing_metaphor_and_flat_emotion_triggers_advisory_warning(kb, draft):
     draft.body = "这3所学校怎么选？每所学校都有图书馆。"
     report = evaluate_script(draft, kb)
-    # V3: 情绪转折不足仍触发 VETO，不强制硬凑比喻。
-    assert veto_codes(report) == {"INSUFFICIENT_EMOTIONAL_TURNS"}
+    # 新版：正则关键词情绪转折不足降级为 WARNING 参考，不阻塞通过。
+    assert report.passed
+    assert "INSUFFICIENT_EMOTIONAL_TURNS" in {v.code for v in report.violations if v.severity == "WARNING"}
     card = next(c for c in report.scorecards if c.redline_id == "emotion_and_metaphor")
-    assert card.score == 65 and not card.passed
+    assert card.score == 90 and card.passed
 
 
 def test_stage_direction_undelivered_magnet_and_long_script_checks(kb, draft):
@@ -105,7 +114,7 @@ def test_old_script_ban_phrases_trigger_veto(kb, draft, phrase):
     assert phrase in report.metrics.old_script_hits
 
 
-def test_long_sentence_ratio_high_triggers_veto(kb, draft):
+def test_long_sentence_ratio_high_is_advisory_warning_not_veto(kb, draft):
     rules = {r.id: r for r in kb.style_and_redlines.four_plus_one_redlines}
     limit = rules["anti_ai_and_conciseness"].numeric_thresholds["recommended_max_sentence_characters"]
     long_sentence = "学" * (limit + 1) + "。"
@@ -113,7 +122,8 @@ def test_long_sentence_ratio_high_triggers_veto(kb, draft):
     draft.body = original + long_sentence * 4
     high = evaluate_script(draft, kb)
     assert high.metrics.long_sentence_count == 4 and high.metrics.long_sentence_ratio == 4 / 11
-    assert veto_codes(high) == {"LONG_SENTENCE_RATIO_HIGH"}
+    assert high.passed and veto_codes(high) == set()
+    assert high.violations[0].code == "LONG_SENTENCE_WARNING"
     draft.body = original + long_sentence * 2
     warning = evaluate_script(draft, kb)
     assert warning.passed and warning.warning_count == 1

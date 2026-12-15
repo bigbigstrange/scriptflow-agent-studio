@@ -163,10 +163,12 @@ def test_history_crud_and_version_increment_persistence(client, history_path):
 
 
 def test_live_mode_without_api_key_returns_400(client, monkeypatch):
-    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "LLM_PROVIDER", "AGY_BIN"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr("app.server.resolve_agy_binary", lambda: None)
+    monkeypatch.setattr("app.pipeline.providers.resolve_agy_binary", lambda: None)
     response = client.post("/api/prepare-hooks", json={**TOPIC, "mode": "live"})
-    assert response.status_code == 400 and "GEMINI_API_KEY" in response.json()["detail"]
+    assert response.status_code == 400 and ("agy" in response.json()["detail"] or "GEMINI_API_KEY" in response.json()["detail"])
     assert post(client, "/api/prepare-hooks", {**TOPIC, "mode": "auto"})["mode_used"] == "mock"
 
 

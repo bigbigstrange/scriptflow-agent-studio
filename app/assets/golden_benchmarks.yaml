@@ -1,0 +1,19 @@
+meta:
+  version: '1.0.0'
+  updated_at: '2026-12-14'
+  scope: 'only_proven_module3_gains'
+anti_cliche_rules:
+  - 严禁硬套“小林奶茶店”“开奶茶店”等固定旧比喻。
+  - 严禁使用“你品，你细品”“你说神奇不神奇？”“是不是有那味儿了？”等尬口癖。
+  - 比喻按需现造，全篇最多 1 个。概念直观就直接讲，不硬凑比喻。
+topic_specific_ending_examples:
+  - topic_type: 成绩单审核与跨申先修课
+    decision_point: 成绩走势是否影响申请，跨申目标专业还缺哪些先修课
+    ending_example: 拿不准成绩单走势吃不吃亏、跨申缺不缺先修课的同学。把本科背景、均分和目标专业私信发我。我帮你查一眼，给你把把关。
+  - topic_type: 港新扩招与混申搭配
+    decision_point: 能否达到 NTU 新专业门槛，是否需要搭配港校保底
+    ending_example: 拿不准够不够摸 NTU 新专业门槛、要不要搭港校保底的同学。把学校、均分和专业方向私信发我。我帮你评估一下，看看港新怎么搭最稳。
+  - topic_type: 澳洲学制与选校纠结
+    decision_point: 结合本科背景和预算，去澳洲读几年、选哪所学校
+    ending_example: 拿不准去澳洲读几年、或者纠结选哪所学校的同学。把本科背景、预算和目标专业私信发我。我帮你把这笔账一条条捋清楚。
+ending_anti_copy_rule: 严禁原字照抄 service_cta_catalog 里的通用 sample_ending 句式，必须仿照上面 3 个标杆，紧扣本篇刚讲完的具体决策卡点现写 2-3 句专属收尾。

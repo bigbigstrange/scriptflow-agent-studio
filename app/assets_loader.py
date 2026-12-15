@@ -32,6 +32,23 @@ class DatedMeta(AssetModel):
     updated_at: str
 
 
+class GoldenBenchmarkMeta(DatedMeta):
+    scope: str
+
+
+class TopicEndingExample(AssetModel):
+    topic_type: str
+    decision_point: str
+    ending_example: str
+
+
+class GoldenBenchmarksAsset(AssetModel):
+    meta: GoldenBenchmarkMeta
+    anti_cliche_rules: NonEmptyTexts
+    topic_specific_ending_examples: list[TopicEndingExample] = Field(min_length=3)
+    ending_anti_copy_rule: str
+
+
 class OfficialVerificationPolicy(AssetModel):
     require_live_official_fetch: Literal[True]
     conflict_resolution_rule: OfficialRule
@@ -377,6 +394,7 @@ class KnowledgeBase(AssetModel):
     facts: StudyAbroadFactsAsset
     persona_and_cases: PersonaAndCasesAsset
     style_and_redlines: StyleAndRedlinesAsset
+    golden_benchmarks: GoldenBenchmarksAsset
 
     def get_country(self, country_code: str) -> CountryKnowledge | None:
         code = _lookup_key(country_code)
@@ -474,13 +492,16 @@ class KnowledgeBase(AssetModel):
 def load_knowledge_base(assets_dir: Path | None = None) -> KnowledgeBase:
     directory = DEFAULT_ASSETS_DIR if assets_dir is None else assets_dir
 
-    def read_asset(filename: str) -> Any:
-        with (directory / filename).open(encoding="utf-8") as stream:
+    def read_asset(filename: str, source_dir: Path = directory) -> Any:
+        with (source_dir / filename).open(encoding="utf-8") as stream:
             return yaml.safe_load(stream)
 
+    benchmark_name = "golden_benchmarks.yaml"
+    benchmark_dir = directory if (directory / benchmark_name).exists() else DEFAULT_ASSETS_DIR
     return KnowledgeBase.model_validate({
         "xiaolin": read_asset("xiaolin_patterns.yaml"),
         "facts": read_asset("study_abroad_facts.yaml"),
         "persona_and_cases": read_asset("persona_and_cases.yaml"),
         "style_and_redlines": read_asset("style_and_redlines.yaml"),
+        "golden_benchmarks": read_asset(benchmark_name, benchmark_dir),
     })

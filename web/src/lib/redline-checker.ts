@@ -38,9 +38,12 @@ const complianceWords = [
   "保录", "100%", "百分百", "内部名额", "稳进", "全包", "全程带",
   "加我微信", "私聊微信", "扫码进群", "私信报价", "留联系方式",
   "不卡分数", "不限背景", "无需语言", "低分录取", "免中介费送iPad", "先录后付",
+  "厚台丝我", "厚台滴滴我", "丝您了",
 ];
 const unavailableMagnetPromise =
   /(?:(?:整理好了|汇总好了|准备好了|免费领|评论区领|评论区回复.{0,12}发).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板))|(?:(?:把|一份).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板).{0,8}(?:整理好了|汇总好了|准备好了|发给你|送给你))/u;
+const positiveFoundationPromo = /(?:推荐|建议|首选|适合去|可以直接读).{0,8}预科/u;
+const negatedFoundation = /别|不要|不建议|避免|警惕|智商税|坑|反对|除了/u;
 
 function charLength(value: string) {
   return Array.from(value.replace(/\s/gu, "")).length;
@@ -51,11 +54,13 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
   const charCount = Array.from(compact).length;
   const opening = Array.from(compact).slice(0, 25).join("");
   const sentences = text.split(/[。！？!?；;\n]+|(?<!\d)\.|\.(?!\d)/u).map(part => part.trim()).filter(Boolean);
+  // 按逗号/顿号/句号自然呼吸停顿测算口播气口，避免把连贯自然句误判成超长句。
+  const clauses = text.split(/[，、,。！？!?；;\n]+/u).map(part => part.trim()).filter(Boolean);
   const plainOpening = /^[“「"‘]*(?:大家好|欢迎来到|今天我们来聊|今天给大家分享|哈喽|同学们好)/u.test(opening);
   const hasHook = !plainOpening && /\d|[？?？！!]|难道|凭什么|你以为|怎么|为什么|谁能想到|反而|却|竟然|别|踩坑|坑|亏|涨价|被拒|预算|负担|焦虑|来不及|到底|其实|难/u.test(opening);
   const conclusions = sentences.slice(0, 3).join(" ").match(/说白了|核心|只砍|赢麻|关键|本质|真相|直接|其实|我的判断|结论|原因|不是|而是|规则|门槛|窗口|翻倍|缩水|涨|跌|[？?]/gu) ?? [];
-  const longSentenceCount = sentences.filter(sentence => charLength(sentence) > 28).length;
-  const longSentenceRatio = sentences.length ? longSentenceCount / sentences.length : 0;
+  const longSentenceCount = clauses.filter(clause => charLength(clause) > 28).length;
+  const longSentenceRatio = clauses.length ? longSentenceCount / clauses.length : 0;
   const analogies = compact.match(/好比|好像|就像|就跟|打个比方|相当于|筛子|跳板|跟.{1,10}一样/gu) ?? [];
   const turns = compact.match(/没想到|这还没完|不过|可是|反而|偏偏|结果|你猜|但|哎|却|错啦|其实|别慌|别急|反转/gu) ?? [];
   const scannedAll = (title + "\n" + text).normalize("NFKC").toLowerCase();
@@ -67,36 +72,38 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     ...aiStageBanPhrases.filter(word => bodyCompact.includes(word.toLowerCase())),
   ];
   const magnetPromiseHit = text.match(unavailableMagnetPromise)?.[0];
+  const foundationStanceHit = sentences.find(s => positiveFoundationPromo.test(s) && !negatedFoundation.test(s));
   const complianceHits = [
     ...complianceWords.filter(word => scannedCompactAll.includes(word.toLowerCase())),
     ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
+    ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
-  const tooLong = charCount > 1000;
-  const rhythmPass = Boolean(sentences.length) && longSentenceRatio <= 0.35 && turns.length > 0 && !tooLong;
+  const tooLong = charCount > 1050;
   const rhythmDetailParts = [
-    "超过 28 字的句子占 " + Math.round(longSentenceRatio * 100) + "%",
-    turns.length ? "有情绪转折" : "缺少情绪转折",
-    analogies.length ? "含自然比喻" : "比喻按需使用",
+    "自然停顿气口超 28 字占 " + Math.round(longSentenceRatio * 100) + "%",
+    "正文 " + charCount + " 字",
+    analogies.length ? "含自然比喻" : "直给口语",
   ];
-  if (tooLong) rhythmDetailParts.push("正文 " + charCount + " 字偏长（建议 550–850 字，上限 1000 字）");
+  if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 650–850 字）");
 
   const items: RedlineCheckItem[] = [
-    { id: "hook", name: "前 25 字钩子", status: hasHook ? "pass" : "warn",
-      detail: hasHook ? "开头已亮出钩子。" : "把受众、数字、反问、痛点或反差放进前 25 字，交代清留学语境。", matches: [] },
-    { id: "conclusion", name: "前三句核心结论", status: conclusions.length ? "pass" : "warn",
-      detail: conclusions.length ? "前三句已出现判断。" : "在前三句说清你对这件事的判断。", matches: conclusions },
-    { id: "rhythm", name: "短句、篇幅与情绪节奏", status: rhythmPass ? "pass" : "warn",
+    { id: "compliance", name: "小红书合规、立场与现货承诺", status: complianceHits.length ? "veto" : "pass",
+      detail: complianceHits.length ? "建议立即修改：" + complianceHits.join("、") : "未发现违禁导流词、立场冲突或未落地资料表承诺。", matches: complianceHits },
+    { id: "style", name: "书面语、AI 报幕词与旧口癖", status: styleHits.length ? "veto" : "pass",
+      detail: styleHits.length ? "建议清理或改写：" + styleHits.join("、") : "未发现书面套话、AI 报幕词或旧口癖。", matches: styleHits },
+    { id: "hook", name: "开头开场（参考）", status: plainOpening ? "veto" : hasHook ? "pass" : "warn",
+      detail: plainOpening ? "开头包含寒暄，建议删去直接切入问题。" : hasHook ? "开头直接切入重点。" : "可考虑在前 25 字增强人群或反差提示（仅参考）。", matches: [] },
+    { id: "conclusion", name: "前三句判断（参考）", status: conclusions.length ? "pass" : "warn",
+      detail: conclusions.length ? "开篇已亮明判断。" : "可考虑在前三句更早点出结论（仅参考）。", matches: conclusions },
+    { id: "rhythm", name: "篇幅与口播气口（参考）", status: tooLong ? "warn" : "pass",
       detail: rhythmDetailParts.join("，") + "。",
       matches: [...new Set([...analogies, ...turns])] },
-    { id: "style", name: "书面语、AI 报幕词与旧口癖", status: styleHits.length ? "veto" : "pass",
-      detail: styleHits.length ? "需要改写或删去：" + styleHits.join("、") : "未发现书面套话、AI 报幕词或旧口癖。", matches: styleHits },
-    { id: "compliance", name: "小红书合规与现货承诺", status: complianceHits.length ? "veto" : "pass",
-      detail: complianceHits.length ? "需要移除：" + complianceHits.join("、") : "未发现违规导流词或未落地资料表承诺。", matches: complianceHits },
   ];
+  const hardAlertCount = items.filter(item => item.status === "veto").length;
   return {
-    overallScore: charCount ? items.reduce((score, item) => score + ({ pass: 20, warn: 10, veto: 0 }[item.status]), 0) : 0,
-    passed: items.every(item => item.status === "pass"),
-    vetoCount: items.filter(item => item.status === "veto").length,
+    overallScore: charCount ? items.reduce((score, item) => score + ({ pass: 20, warn: 15, veto: 0 }[item.status]), 0) : 0,
+    passed: hardAlertCount === 0,
+    vetoCount: hardAlertCount,
     items,
     stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4), longSentenceCount, longSentenceRatio },
   };

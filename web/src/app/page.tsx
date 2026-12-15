@@ -15,6 +15,7 @@ import {
 export default function WorkbenchPage() {
   const [apiConnected, setApiConnected] = useState(false);
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
+  const [activeModel, setActiveModel] = useState<string>("gemini-4-neon-high");
   const [apiMode, setApiMode] = useState<ApiMode>("auto");
   const [countries, setCountries] = useState<Country[]>();
   const [schoolsCount, setSchoolsCount] = useState(0);
@@ -41,6 +42,7 @@ export default function WorkbenchPage() {
           const health = await fetchHealth();
           if (!active) return;
           setHasGeminiKey(health.has_gemini_key);
+          if (health.active_model) setActiveModel(health.active_model);
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
           const [health, meta, history, overview] = await Promise.all([
@@ -50,6 +52,7 @@ export default function WorkbenchPage() {
           setCountries(meta.countries);
           setSchoolsCount(health.schools_count);
           setHasGeminiKey(health.has_gemini_key);
+          if (health.active_model) setActiveModel(health.active_model);
           setApiMode(health.default_mode);
           setHistoryScripts(history);
           setKbOverview(overview);
@@ -80,7 +83,7 @@ export default function WorkbenchPage() {
   }
 
   function openScript(script: HistoryScript) {
-    setCurrentCreateStep(3);
+    setCurrentCreateStep(2);
     setLoadedScript({ ...script });
     setActivePage("create");
     notify("已打开《" + script.title + "》");
@@ -138,7 +141,7 @@ export default function WorkbenchPage() {
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries} apiConnected={apiConnected} apiMode={apiMode}
+      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries} apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
         recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onNotify={notify} />
