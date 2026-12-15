@@ -13,7 +13,7 @@ from app.pipeline.critic_models import ScriptDraftInput
 from app.pipeline.models import RouterOutput, ScriptOutline, TopicRequest
 from app.pipeline.providers import (
     AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider,
-    _clean_json_schema, _unwrap_nested_draft_payload, load_v31_style_anchors,
+    _clean_json_schema, _looks_like_router_bleed, _unwrap_nested_draft_payload, load_v31_style_anchors,
 )
 from app.pipeline.researcher import LiveOfficialResearcher, MockLiveSearchBackend
 
@@ -165,3 +165,79 @@ def test_server_batch_multi_architecture_and_revise_script(example, monkeypatch)
         assert revised.status_code == 200, revised.text
         assert revised.json()["title"] == "修改后的标题"
         assert revised.json()["body"] == "修改后的口播正文。"
+
+
+def test_agy_provider_retries_fresh_conversation_on_router_bleed(example, monkeypatch):
+    kb, request, research, router, outline, draft = example
+    assert _looks_like_router_bleed("选定架构：detective_flashback。方案A 开篇3秒")
+    assert not _looks_like_router_bleed(draft.body)
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            bad = draft.model_dump(exclude={"resolved_facts"})
+            bad["body"] = "选定架构：detective_flashback。\n方案A：开篇3秒...\n方案B：开篇3秒..."
+            payload = bad
+        else:
+            payload = draft.model_dump(exclude={"resolved_facts"})
+        envelope = {
+            "conversation_id": f"conv-retry-{len(calls)}",
+            "status": "SUCCESS",
+            "response": json.dumps(payload, ensure_ascii=False),
+            "structured_output": payload,
+        }
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(envelope, ensure_ascii=False), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    provider = AgyScriptProvider(model=DEFAULT_AGY_MODEL, agy_bin="fake-agy.exe", conversation_id="conv-prev")
+    result = provider.write_draft(request, research, outline, kb)
+    assert result.body == draft.body
+    assert len(calls) == 2
+    assert "--conversation" in calls[0]
+    assert "--conversation" not in calls[1]
+    assert "step3_final_draft_brief.md" in calls[0][calls[0].index("-p") + 1]
+    assert "step3_final_draft_retry_brief.md" in calls[1][calls[1].index("-p") + 1]
+
+
+def test_python_writing_rules_enforce_title_echo_jargon_and_case_limit(example):
+    from app.pipeline.critic import evaluate_script
+    from app.pipeline.providers import build_writer_system_prompt
+    from app.pipeline.writing_rules import (
+        INTERACTIVE_QUESTION_RULE, build_v14_python_writing_rules, check_python_writing_rules,
+    )
+
+    kb, _, research, _, _, _ = example
+    rules = build_v14_python_writing_rules()
+    assert any("按本篇场景现造互动提问，严禁原字照抄示例句" in rule for rule in rules)
+    system_prompt = build_writer_system_prompt(kb, research)
+    assert INTERACTIVE_QUESTION_RULE in system_prompt
+    assert "心里咯噔一下" not in system_prompt
+
+    issues = check_python_writing_rules(
+        title="这是一个故意超过二十个字的特别长口播标题测试示例",
+        body="双非申请今年怎么全聚德了？你现在翻开成绩单看一眼，是不是心里咯噔一下？",
+        referenced_case_ids=["CASE-01", "CASE-02", "CASE-03"],
+    )
+    codes = {code for code, *_ in issues}
+    assert codes == {
+        "TITLE_TOO_LONG_WARNING",
+        "UNEXPLAINED_JARGON_WARNING",
+        "PROMPT_EXAMPLE_ECHO_WARNING",
+        "TOO_MANY_CASES_WARNING",
+    }
+
+    report = evaluate_script(
+        ScriptDraftInput(
+            title="这是一个故意超过二十个字的特别长口播标题测试示例",
+            body="双非申请今年怎么全聚德了？\n别急，这事得查清单。\n你现在翻开成绩单看一眼，是不是心里咯噔一下？",
+            referenced_case_ids=["CASE-01", "CASE-02", "CASE-03"],
+        ),
+        kb=kb,
+    )
+    warning_codes = {v.code for v in report.violations}
+    assert "TITLE_TOO_LONG_WARNING" in warning_codes
+    assert "PROMPT_EXAMPLE_ECHO_WARNING" in warning_codes
+    assert "UNEXPLAINED_JARGON_WARNING" in warning_codes
+    assert "TOO_MANY_CASES_WARNING" in warning_codes

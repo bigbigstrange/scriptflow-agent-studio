@@ -33,6 +33,7 @@ from app.pipeline.providers import (
     AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider, GeminiScriptProvider,
     generate_with_fallback, resolve_agy_binary, resolve_llm_provider_name,
 )
+from app.pipeline.writing_rules import build_v14_python_writing_rules
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
 
@@ -347,12 +348,16 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
     from google import genai
     from google.genai import types
 
-    prompt = f"原标题：{inputs.title}\n原正文：\n{inputs.body}\n\n修改意见：{inputs.instruction}\n直接输出修改后的完整正文。"
-    with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=60000)) as client:
+    prompt = f"原标题：{inputs.title}\n原正文：\n{inputs.body}\n\n修改意见：{inputs.instruction}\n直接输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）。"
+    with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=90000)) as client:
         response = generate_with_fallback(
             client, GeminiScriptProvider().model, contents=prompt,
             config=types.GenerateContentConfig(
-                system_instruction="你是李颖博士口播主编，严格按修改意见精修全文，保持自然活人口播语气，禁用 AI 报幕词与小红书违禁词。",
+                system_instruction=(
+                    "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修全文，保持 V3.1 逐句断行节奏、"
+                    "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
+                    + "\n".join(f"- {rule}" for rule in build_v14_python_writing_rules())
+                ),
             ),
         )
     text = (response.text or "").strip()
@@ -394,8 +399,9 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> FastAPI:
     api = FastAPI()
     api.add_middleware(
-        CORSMiddleware, allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1")
-                                      for port in (3088, 3000)],
+        CORSMiddleware,
+        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",
         allow_methods=["*"], allow_headers=["*"],
     )
     kb: KnowledgeBase = load_knowledge_base()

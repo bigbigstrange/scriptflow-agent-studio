@@ -1,0 +1,86 @@
+"""V1.4 口播写作硬规则（Python 单一事实源）：供写稿 Prompt 注入与 Critic/前端同步校验。"""
+
+from __future__ import annotations
+
+import re
+
+MAX_TITLE_CHARS_EXCLUSIVE: int = 20
+MAX_REAL_CASES_PER_SCRIPT: int = 2
+
+UNEXPLAINED_JARGON_BAN_PHRASES: tuple[str, ...] = ("全聚德",)
+PROMPT_EXAMPLE_ECHO_BAN_PHRASES: tuple[str, ...] = (
+    "心里咯噔一下",
+    "你现在翻开成绩单看一眼",
+    "你现在翻开自己成绩单看一眼",
+)
+
+INTERACTIVE_QUESTION_RULE: str = (
+    "按本篇场景现造互动提问，严禁原字照抄示例句；"
+    "后半段给解法时严禁平淡连念操作清单，必须结合第二人称代入场景与正反对比（多数人踩坑 vs 反着来赢）维持互动活人感。"
+)
+
+
+def build_v14_python_writing_rules() -> list[str]:
+    """返回固化在 Python 中的 V1.4 全套口播写作规则。"""
+    return [
+        f"标题硬红线：所有稿件标题（含标点）必须严格少于 {MAX_TITLE_CHARS_EXCLUSIVE} 字（最多 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字），一眼扫完直击痛点或反差。",
+        "严禁未解释圈内黑话/谐音梗（如“全聚德”），一律说家长和学生一听就懂的大白话（如“全被拒了”）。",
+        f"案例硬上限：整篇口播最多引用 1～{MAX_REAL_CASES_PER_SCRIPT} 个最贴题的真实学生案例，严禁塞第 3 个；严禁报菜名式连念一大串学校全称。",
+        "高密度防复读：同一观点讲透就推进，严禁原地复读两段；比喻全篇最多 1 个且必须 1～2 句直接替代表达，严禁先解释 5 句再另起一段用比喻重演。",
+        "单段单线不横跳：每段只守一个核心画面和一条顺畅因果线，绝不在同一段内连续切换 3～4 个跳跃意象；数据直观就不硬插比喻打断思路。",
+        "段间首尾咬合、钩链衔接：严禁空降新话题或只靠“说到这儿/反过来”硬切段落；每段首句必须明确接住上一段末尾的关键词、痛点或悬念再推进。",
+        "严禁硬塞跑题知识库数据与念出内部口径规则：仅选用与当前段落有直接因果关系的事实；纯申硕稿不无端念“美本看SAT”，纯美本稿不无端念“申硕看GRE”。",
+        f"互动提问防照抄铁律：{INTERACTIVE_QUESTION_RULE}",
+        "开头破题与人设多样化：严禁每篇套用“别再以为……”+前 4 句硬塞“我做高端留学规划9年”模板；按题材切换咨询室场景/结果倒叙/反问/数字暴击，经验自然融进对话或案例。",
+    ]
+
+
+def _compact_len(text: str) -> int:
+    return len(re.sub(r"\s+", "", text))
+
+
+def check_python_writing_rules(
+    title: str,
+    body: str,
+    referenced_case_ids: list[str] | None = None,
+) -> list[tuple[str, str, str, str]]:
+    """对标题与正文执行 Python 级确定性规则检查，返回 (code, message, evidence, fix) 列表。"""
+    issues: list[tuple[str, str, str, str]] = []
+    title_len = _compact_len(title)
+    if title_len >= MAX_TITLE_CHARS_EXCLUSIVE:
+        issues.append((
+            "TITLE_TOO_LONG_WARNING",
+            f"标题共 {title_len} 字，须严格少于 {MAX_TITLE_CHARS_EXCLUSIVE} 字（不超过 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字）。",
+            title.strip(),
+            f"把标题精简到 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字以内，保留最核心的反差或痛点。",
+        ))
+
+    combined = f"{title}\n{body}"
+    jargon_hits = [term for term in UNEXPLAINED_JARGON_BAN_PHRASES if term in combined]
+    if jargon_hits:
+        issues.append((
+            "UNEXPLAINED_JARGON_WARNING",
+            "命中家长不易听懂的圈内谐音黑话。",
+            "、".join(jargon_hits),
+            "删去生僻圈内黑话，改为大白话（如“全被拒了”）。",
+        ))
+
+    echo_hits = [term for term in PROMPT_EXAMPLE_ECHO_BAN_PHRASES if term in body]
+    if echo_hits:
+        issues.append((
+            "PROMPT_EXAMPLE_ECHO_WARNING",
+            "疑似直接照抄了规则示例中的互动提问句式。",
+            "、".join(echo_hits),
+            "按本篇选题场景现造互动提问，严禁原字照抄示例句。",
+        ))
+
+    unique_cases = list(dict.fromkeys(referenced_case_ids or []))
+    if len(unique_cases) > MAX_REAL_CASES_PER_SCRIPT:
+        issues.append((
+            "TOO_MANY_CASES_WARNING",
+            f"单篇引用了 {len(unique_cases)} 个真实案例，超过上限 {MAX_REAL_CASES_PER_SCRIPT} 个。",
+            "、".join(unique_cases),
+            f"精选最贴题的 1～{MAX_REAL_CASES_PER_SCRIPT} 个案例讲透，删去多余案例避免啰嗦。",
+        ))
+
+    return issues

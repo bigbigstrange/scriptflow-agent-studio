@@ -494,7 +494,7 @@ function StudioSession({
     {step === 0 && <>
       <header className="wb-home-hero">
         <h1>今天，想创作什么？</h1>
-        <p>输入留学主题 → 多选文稿架构 → 由 Gemini 4 Neon 直接生成可编辑终稿。</p>
+        <p>输入留学主题 → 多选文稿架构 → 由 {activeModel || "gemini-4-hydrogen-medium"} 直接生成可编辑终稿。</p>
       </header>
       <div className="wb-format-switch" role="group" aria-label="创作方式">
         <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
@@ -526,7 +526,7 @@ function StudioSession({
           </>}
         </div>}
         <div className="wb-intake-actions">
-          <small>主力引擎：{activeModel || "gemini-4-neon-high"}（支持多架构并行出稿）</small>
+          <small>主力引擎：{activeModel || "gemini-4-hydrogen-medium"}（支持多架构并行出稿）</small>
           <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
         </div>
       </div>
@@ -610,7 +610,7 @@ function StudioSession({
 
       {anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
         <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-          正在由 {activeModel || "gemini-4-neon-high"} 并行创作中（全高配深度思考单篇约 3～4 分钟，先写完的架构可立即点击上方标签阅读和编辑）
+          正在由 {activeModel || "gemini-4-hydrogen-medium"} 并行创作中（单篇约 2～3 分钟，先写完的架构可立即点击上方标签阅读和编辑）
         </div>
         {batchItems.map(item => <div key={item.architecture_id} className="wb-batch-progress-row">
           <span><strong>{item.architecture_name}</strong></span>
@@ -626,7 +626,7 @@ function StudioSession({
       {!activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
         <div className="wb-script-card">
           <div className="wb-script-card-head">
-            <span className="wb-script-style-label">本稿架构：{activeBatchItem.architecture_name} · {activeModel || "gemini-4-neon-high"}</span>
+            <span className="wb-script-style-label">本稿架构：{activeBatchItem.architecture_name} · {activeModel || "gemini-4-hydrogen-medium"}</span>
           </div>
           <div className="wb-empty" style={{ padding: "72px 24px" }}>
             <p style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
@@ -653,7 +653,7 @@ function StudioSession({
         <article className="wb-script-card">
           <header className="wb-script-card-head">
             <span className="wb-script-style-label">
-              本稿架构：{activeDoc.architectureName} · {activeDoc.activeModel || activeModel || "Gemini 4 Neon"}
+              本稿架构：{activeDoc.architectureName} · {activeDoc.activeModel || activeModel || "gemini-4-hydrogen-medium"}
             </span>
             <div className="wb-script-head-actions">
               <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>

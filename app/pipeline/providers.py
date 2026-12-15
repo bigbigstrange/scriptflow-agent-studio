@@ -16,8 +16,9 @@ from app.pipeline.critic_models import CriticReport, FactCitation, ScriptDraftIn
 from app.pipeline.models import (
     HookOption, MergedResearchBundle, OutlineSection, RouterOutput, ScriptOutline, TopicRequest,
 )
+from app.pipeline.writing_rules import INTERACTIVE_QUESTION_RULE, build_v14_python_writing_rules
 
-DEFAULT_AGY_MODEL = "gemini-4-neon-high"
+DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium"
 V31_STYLE_ANCHORS_PATH = Path(__file__).resolve().parents[1] / "assets" / "v31_style_anchors.json"
 
 
@@ -102,14 +103,14 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     lines = [
         "小Lin说是唯一底层叙事方法论。吸收其7钩子、6承接桥、5架构、呼吸阀与去AI词表的逻辑，但严禁把框架术语念进正文。",
         kb.xiaolin.model_dump_json(),
-        "【标题生成逻辑（保持原爆款反差感 + 严格对齐正文）】title 字段保持强冲突、强数据反差或强悬念疑问，抓眼球、有信息钩子，不要把“XX同学注意”这类口播喊话套进标题里。若标题包含数字或分层概念（如“4个细节/3大坑”），正文必须严丝合缝对应，严禁标题写5层正文讲4点。",
+        "【标题生成逻辑（严格少于 20 字 + 严格对齐正文）】title 字段（含标点）必须严格少于 20 字（最多 19 字）！保持强冲突、强数据反差或强悬念疑问，抓眼球、一眼扫完，不要把“XX同学注意”塞进标题，更不要写成 20 字以上的长标题。若标题包含数字或分层概念（如“3笔账/4个细节”），正文必须严丝合缝对应。",
         "【正文开头规则（约70%圈人群 + 100%说清语境）】攻略、选校、门槛、避坑类选题（约70%稿件）正文前 1-2 句直接点明受众群体（如学历背景、目标地区或阶段）；热点反差类可灵活切入，但必须交代清楚具体留学语境（绝不抛无上下文术语）。首句 25 字内给痛点、数字或反差，第 2-3 句亮明判断，严禁寒暄铺垫。",
-        "【去废话、架构隐形、去换皮清单腔】结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；避免用“先看/接着看/第三件事/最后”平铺讲课，改用案例穿插在对应论点中（不要把案例全堆在最后一段）与追问递进。每组密集数据或核心论点后，自然穿插 1 句观众视角共情或反问留白。",
+        "【去废话、防原地复读、段间咬合不跳戏】结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；严禁使用家长听不懂的圈内谐音黑话（如“全聚德”，直接说“全被拒了”）；同一观点讲透就推进，严禁先正经解释五六句再另起一段用比喻把同一件事复读一遍；全篇最多引用 1～2 个最贴题真实案例，严禁堆到 3 个案例，严禁报菜名式连念一大串学校全称；**段与段之间必须首尾咬合、钩链衔接**——每段第 1 句必须接住上一段末尾的关键词或痛点自然推进，严禁各讲各的、空降新话题或只用“说到这儿/反过来”硬切；中后段必须保持高互动感与代入感，严禁退化成干巴巴的操作清单。",
         "【比喻按需使用 & 语气张弛交叉】案例和数据本身够直观时直接讲人话，不硬凑比喻。语气上让犀利偏硬的评判句（如“真不是这样！”“招生官一眼就能看穿！”）与资深顾问聊天的笃定温和语气交叉出现，有张有弛；严禁使用“我跟你说哈”“没关系哈”“听起来有点抽象”等油腻尬演口癖。",
-        "【本硕口径与数据出处严谨】同一条稿件不把美本标化（如SAT）与申硕背景无过渡硬混，涉及跨学段须一句话点明并补一句院校权重差异兜底提醒；严格区分校方/政府公开数据与行业往季录取样本，严禁把未核验样本包装成校方官方年报。",
+        "【本硕口径与数据出处严谨（内部护栏，不无端念出）】同一条稿件不把美本标化（如SAT）与申硕背景无过渡硬混；仅在确实涉及跨学段对比时才点明，纯申硕稿严禁突兀念出“美本看SAT”，纯美本稿严禁突兀念出“申硕看GRE”；严格区分校方/政府公开数据与行业往季录取样本，且检索到的本地知识库素材只选用与本段有直接因果关系的事实，严禁为了凑素材硬塞跑题的回报率或无关数据。",
         "【自然呼吸口播与去 AI 感】正文控制在 650-850 字左右（上限不超过 950 字），长短句自然顺口，拒绝机械碎片电报体，像真人顾问面对镜头聊天，避免书面分析腔和三段式排比。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。",
         "【极简差异化服务结尾与私信留资】结尾控制在 2-3 句以内，做到一题一收尾（紧扣本篇具体决策卡点定制私信动作，不套同一句万能模板），直接衔接公司真实留学服务并自然引导私信留资。仅当下方列出了已交付现货资料时才可提对应资料表，否则严禁承诺送任何未落地的表格或清单。",
-        f"李颖博士固定称谓与履历锚点：统一以“我做高端留学规划{persona.years_experience}年 / 老师 / 李颖博士”出镜（{persona.years_experience}年经验），严禁自称“学姐/学长”；履历锚点为{'、'.join(persona.academic_credentials)}（浙大保送、NTU全奖硕、Vandy全奖博），不必每篇都背诵完整履历。",
+        f"李颖博士固定称谓与履历锚点：统一以“老师 / 李颖博士”（{persona.years_experience}年经验，高端留学规划）出镜，严禁自称“学姐/学长”；履历锚点为{'、'.join(persona.academic_credentials)}（浙大保送、NTU全奖硕、Vandy全奖博），不必背诵完整履历，也不要每篇都在前 4 句机械硬塞“我做高端留学规划9年”，可按语境自然带出经验或融进案例里，避免连看几条套路化。",
         "写法隔离：严禁出现 Bonjour、笨猪、关注李博士获得更多留学干货、免费送iPad、推荐商业预科。",
         "执行 official_live_overrides_local。已核验最新官网事实：" + _official_facts(research),
         "以下为官网覆盖的过期本地旧值，严禁引用：" + json.dumps(old_values, ensure_ascii=False),
@@ -123,6 +124,9 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
             _local_kb_facts(research),
         ])
     lines.extend([
+        "【V1.4 Python 固化写稿硬规则（全部严格执行）】\n" + "\n".join(
+            f"- {rule}" for rule in build_v14_python_writing_rules()
+        ),
         "4+1 出厂红线：" + "\n".join(r.pass_criteria for r in style.four_plus_one_redlines),
         "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
         "公司合规结尾服务与私信钩子参考：" + json.dumps(
@@ -177,14 +181,16 @@ _Output = TypeVar("_Output", bound=BaseModel)
 
 
 def generate_with_fallback(client, primary_model: str, **kwargs):
-    models = list(dict.fromkeys([primary_model, "gemini-3.5-flash-lite", "gemini-3.8-flash"]))
+    models = list(dict.fromkeys([primary_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]))
     for model in models:
         try:
             return client.models.generate_content(model=model, **kwargs)
         except Exception as exc:
             status = " ".join(str(getattr(exc, attr, "")) for attr in ("code", "status", "status_code"))
             if model == models[-1] or not re.search(
-                r"\b(?:503|UNAVAILABLE|429|RESOURCE_EXHAUSTED)\b", f"{status} {exc}", re.IGNORECASE
+                r"\b(?:503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|504|DEADLINE_EXCEEDED|404|NOT_FOUND)\b",
+                f"{status} {exc}",
+                re.IGNORECASE,
             ):
                 raise
 
@@ -240,6 +246,14 @@ def _unwrap_nested_draft_payload(payload: dict) -> dict:
     return payload
 
 
+def _looks_like_router_bleed(body: str) -> bool:
+    """检测多轮会话中是否误把第 1 步路由/ABC钩子方案写进了终稿正文。"""
+    text = body.strip()
+    if text.startswith("选定架构：") or text.startswith("推荐架构："):
+        return True
+    return ("方案A" in text and "方案B" in text and "开篇3秒" in text)
+
+
 def _call_agy_json(
     prompt: str,
     schema_cls: type[_Output],
@@ -248,6 +262,7 @@ def _call_agy_json(
     model: str | None = None,
     conversation_id: str | None = None,
     timeout_s: int = 360,
+    stage_tag: str = "task",
 ) -> tuple[_Output, str]:
     binary = agy_bin or resolve_agy_binary()
     if not binary:
@@ -255,17 +270,18 @@ def _call_agy_json(
     chosen_model = model or os.getenv("AGY_MODEL") or DEFAULT_AGY_MODEL
     schema_dict = _clean_json_schema(schema_cls)
 
-    with tempfile.TemporaryDirectory(prefix="agy_scriptgen_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix=f"agy_{stage_tag}_") as tmp_dir:
         tmp_path = Path(tmp_dir)
-        brief_name = "task_brief.md"
-        (tmp_path / brief_name).write_text(prompt, encoding="utf-8")
+        brief_name = f"{stage_tag}_brief.md"
+        brief_path = tmp_path / brief_name
+        brief_path.write_text(prompt, encoding="utf-8")
         schema_path = tmp_path / "output_schema.json"
         schema_path.write_text(json.dumps(schema_dict, ensure_ascii=False), encoding="utf-8")
 
         short_prompt = (
-            f"请使用 read_file 完整读取当前目录下的 `{brief_name}`，严格按其中要求完成任务。"
-            "不要运行任何终端命令，不要写入或修改任何文件，直接按 JSON Schema 输出最终对象。"
-            "特别注意：所有文本字段必须是纯文本，绝不能在 body 字符串里再嵌套 JSON。"
+            f"【当前新阶段：{stage_tag}】请务必调用 read_file 完整读取新任务文件 `{brief_path}`（与之前轮次文件不同，切勿沿用上一轮旧输出），"
+            "严格按该文件里的最新要求完成本阶段任务。不要运行任何终端命令，不要写入或修改任何文件，直接按 JSON Schema 输出最终对象。"
+            "特别注意：所有文本字段必须是纯文本，绝不能在 body 字符串里再嵌套 JSON，也绝不能把路由或钩子方案说明写进终稿 body。"
         )
         cmd = [
             binary,
@@ -304,7 +320,7 @@ def _call_agy_json(
 
 
 class AgyScriptProvider:
-    """基于 Antigravity 官方 CLI（默认 gemini-4-neon-high）的完整 Agent 写稿实现。
+    """基于 Antigravity 官方 CLI（默认 gemini-4-hydrogen-medium）的完整 Agent 写稿实现。
 
     核心设计：
     - 保留单线因果大纲 build_outline -> 同会话 --conversation 续写 write_draft
@@ -324,12 +340,15 @@ class AgyScriptProvider:
         self.conversation_id: str | None = conversation_id
         self.timeout_s = timeout_s
 
-    def _run(self, prompt: str, schema_cls: type[_Output], *, continue_conversation: bool) -> _Output:
+    def _run(
+        self, prompt: str, schema_cls: type[_Output], *, continue_conversation: bool, stage_tag: str = "task"
+    ) -> _Output:
         conv = self.conversation_id if continue_conversation else None
         result, next_conv = _call_agy_json(
             prompt, schema_cls,
             agy_bin=self.agy_bin, model=self.model,
             conversation_id=conv, timeout_s=self.timeout_s,
+            stage_tag=stage_tag,
         )
         if next_conv:
             self.conversation_id = next_conv
@@ -349,9 +368,9 @@ class AgyScriptProvider:
             "你是李颖博士（浙大保送、NTU全奖硕、Vandy全奖博，9年高端留学规划经验）的口播总编。",
             "【任务】根据选题和素材选择最合适的小Lin说隐性架构（若已指定 preferred_architecture 则严格尊重），并生成 A/B/C 三个短视频口播开头钩子（HookOption）。",
             "【极其严格的口播短句铁律（绝不允许写成 50～70 字的论文摘要！）】\n"
-            "- opening_3s_text：必须 ≤ 22 字！一句直接点明受众/强反差/痛点或数字（如『申澳洲硕士，多读一年多花四五十万！』『双非想申南洋理工的同学先别冲动！』），严禁寒暄。\n"
-            "- bridge_sentence：必须 ≤ 24 字！短促直接抛出事实反差或戳破常见误区（如『别再被忽悠说一年制回国不能留服认证了。』）。\n"
-            "- core_conclusion_sentence：必须 ≤ 24 字！干脆亮明本篇核心判断（如『一年制照样认证，两年制贵的是工签门槛！』），严禁念出任何框架术语。\n"
+            "- opening_3s_text：必须 ≤ 22 字！一句直接点明受众/强反差/痛点或数字，严禁寒暄；并且主动变化破题方式（如咨询室场景、倒叙结果、痛点反问、时间/数字暴击），不要总用同一种模板。\n"
+            "- bridge_sentence：必须 ≤ 24 字！短促自然推进或反转，**不要每次都套用“别再以为…… / 别再被忽悠……”这同一句式**！\n"
+            "- core_conclusion_sentence：必须 ≤ 24 字！干脆亮明本篇核心判断，严禁念出任何框架术语。\n"
             "- 严禁把 40～70 字塞进单句，严禁出现书面抽象词（如“排雷逻辑”“信息差壁垒”“生源大洗牌”“跨申错配”）。\n"
             "- 仅从下方合法 ID 中选择 architecture_id、hook_type_id、bridge_type_id。",
             f"可选架构：\n{arch_summary}\n\n可选钩子类型：\n{hook_summary}\n\n可选承接桥类型：\n{bridge_summary}",
@@ -361,7 +380,7 @@ class AgyScriptProvider:
             f"反常识洞察参考：{json.dumps([i.model_dump() for i in insights], ensure_ascii=False)}\n"
             f"本地知识库客观事实摘要（fact_only_isolation，只取客观事实不照搬旧稿写法）：{_local_kb_facts(research)}",
         ])
-        router = self._run(prompt, RouterOutput, continue_conversation=False)
+        router = self._run(prompt, RouterOutput, continue_conversation=False, stage_tag="step1_hooks")
         if {h.option_id for h in router.hook_options} != {"A", "B", "C"}:
             raise ValueError("Antigravity 返回的钩子编号必须覆盖 A、B、C")
         return router
@@ -375,8 +394,9 @@ class AgyScriptProvider:
             "基于已选定的架构和开头钩子，搭建严密的单线因果大纲（ScriptOutline）。",
             "【选材克制原则（防跑题堆干货）】\n"
             "- 全篇只围绕本选题唯一核心问题单线推进，严禁把与选题弱相关的政策、案例或预算硬塞进筐里凑字数。\n"
-            "- 精选 3～4 个硬核事实/数据 + 1～3 个高度贴题的真实案例（严禁编造不在素材里的案例），并在大纲中安排案例穿插在对应论点里，不要全堆到最后一段。\n"
-            "- 全篇最多设计 1 个贴切直观的生活化比喻（够直观就不硬凑），严禁“开奶茶店/网红奶茶店”等陈旧比喻。\n"
+            "- 精选 3～4 个硬核事实/数据 + 最多 1～2 个高度贴题的真实案例（硬上限 ≤ 2 个，绝不塞第 3 个，严禁编造不在素材里的案例），并在大纲中安排案例穿插在对应论点里，不要全堆到最后一段。\n"
+            "- 严禁报菜名式连念一大串学校全称；同一观点讲透就推进，严禁大纲里安排“先解释一遍、下一段再用比喻复述同一件事”的注水段落。\n"
+            "- 全篇最多设计 1 个贴切直观的生活化比喻（用 1～2 句直接替代表达，不硬凑、不另起一段复读），严禁“开奶茶店/网红奶茶店”等陈旧比喻。\n"
             "- 必须原样保留 architecture_id 和 selected_hook。",
             f"选题：{request.topic}\n目标受众：{request.target_audience}\n"
             f"架构：{arch.id}（{arch.name}，隐性阶段：{' → '.join(arch.stages)}）\n"
@@ -386,7 +406,9 @@ class AgyScriptProvider:
             f"本地知识库客观事实摘要：{_local_kb_facts(research)}\n"
             f"可用真实案例：{json.dumps([c.model_dump() for c in cases], ensure_ascii=False)}",
         ])
-        outline = self._run(prompt, ScriptOutline, continue_conversation=bool(self.conversation_id))
+        outline = self._run(
+            prompt, ScriptOutline, continue_conversation=bool(self.conversation_id), stage_tag="step2_outline"
+        )
         if outline.architecture_id != router.architecture_id or outline.selected_hook != selected_hook:
             outline = outline.model_copy(update={
                 "architecture_id": router.architecture_id,
@@ -408,19 +430,29 @@ class AgyScriptProvider:
             "现在基于你刚定好的单线大纲，严格按照下方【V3.1 标杆终版】的逐句口播语感、断句节奏、大白话密度和排版格式，一次性写出可直接对着镜头拍的终版口播稿。",
             "【V3.1 终版稳定化心法（务必学到骨子里，彻底干掉书面评论文腔！）】\n"
             "1. 逐句断行、一口气念完：严格仿照下方 V3.1 标杆——**每一句独立成行**（自然分段之间空一行），**绝大多数句子控制在 12–22 字之间**！绝对不要把 50～80 字塞进一句话里，拿起来就能直接当提词器拍。\n"
-            "2. 用“大白话具体画面”彻底干掉“文章抽象词”：\n"
-            "   - ❌ 错误（文章抽象腔）：『用层层加码的排雷逻辑筛掉高分注水』『评估院校含金量挤干水分』『借AI做生源大洗牌把红利吃干抹净』『换取可兑现的工签和求职胜率』\n"
-            "   - ✅ 正确（V3.1 大白话）：『真正刷掉人的，其实是藏在里面的四个细节。』『给分严的重点校拿88分，和给分松的学校拿88分。分量能一样吗？』『说白了，多掏四五十万，买的压根不是回国多厉害。』\n"
-            "   - 严禁出现书面分析抽象词（排雷逻辑、高分注水、跨申错配、生源大洗牌、专业战斗力、红利吃干抹净、剪刀差、核心诉求、缓冲区）。\n"
-            "3. 真实顾问面对镜头聊天 + 犀利短评与笃定语气交叉：统一以“我做高端留学规划9年 / 老师 / 李颖博士”出镜，严禁自称“学姐/学长”，不必背诵完整履历。戳破误区时干脆利落有锋芒（如『真不是这样！』『这种操作直接亮红灯！』『招生官一眼就能看穿！』），指明破局路时温和笃定；严禁油腻尬演口癖（我跟你说哈/没关系哈/听起来有点抽象/咱捋一捋）。\n"
-            "4. 案例穿插在论点中 + 咨询室真实对话感：不要把所有案例堆在最后一段集中念，要把案例自然嵌在对应论点里；在密集数据或观点后穿插 1～2 句学生/家长在咨询室真会问的原话反问（如『老师，……是不是……？』），打破“先看/接着看/第三件事/最后”的讲课清单腔。\n"
-            "5. 架构隐形：严禁念出任何框架报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "、1.0到5.0、第一条暗线）以及书面 AI 连接词（首先、其次、此外、综上所述、值得注意的是、不仅如此、总而言之、赋能、格局）。",
+            "2. 单段单线不绕弯 + 段间首尾咬合不跳戏 + 全程高互动代入感：\n"
+            "   - **一段只守一个核心画面、一条顺畅因果线**：严禁在同一段里连续切换 3～4 个意象（例如刚讲完初审时间、突然硬插攒电脑主板显卡比喻、再跳到某校12门数学课、又跳回脱产刷托福），导致读起来绕来绕去不通顺！数据本身说清了就顺着往下说，绝不为了凑比喻打断思路。\n"
+            "   - **段与段之间必须“首尾咬合”，严禁各讲各的！** 严禁凭空起新段落，也严禁只靠“说到这儿”“反过来”这类万金油假过渡词硬切话题！每一段第 1 句必须明确挂住上一段末尾的词、情绪或未解问题再推下一步，按本篇主线现写自然过桥句（严禁原字照抄任何提示词模板句），让整篇听起来像一口气聊透同一件事。\n"
+            "   - **严禁硬塞不衔接的知识库素材**：检索到的政策、薪资回报或学校案例，只有跟这一段论点有**直接因果关系**才准用；不贴题宁可不用，绝不拿“就像……”强行拼接突兀数据。\n"
+            "   - **后半段严禁平淡说教/念操作清单**：不要在后半段连讲 8～10 句干巴巴的步骤（如“先查3到5个项目、再死守均分、再留到期末突破”），听众毫无继续听下去的欲望！"
+            f"{INTERACTIVE_QUESTION_RULE}\n"
+            "   - ❌ 错误（枯燥总结/平淡讲课腔）：『金融和商业岗位集中』『更看重原本的学历和专业深度』『先把3到5个目标项目的先修课和语言线查清楚，大三下死守专业课均分』\n"
+            "   - 严禁使用家长听不懂的小圈子谐音黑话（如“全聚德”，直接说“全被拒了”或“一封Offer都没拿到”）。\n"
+            "3. 高密度防注水 + 案例硬上限 ≤ 2 个：\n"
+            "   - **严禁同一观点原地复读两段！** 比喻必须用 1～2 句话直接点透并替代啰嗦解释，严禁先正经讲 5 句再另起一段用比喻把刚才的意思重演一遍（两段讲同一件事必须浓缩成 2～3 行）。\n"
+            "   - **整篇口播最多用 1～2 个最贴题的真实学生案例**（绝不塞第 3 个！），**严禁报菜名式连念一大串学校全称**（如连续念七八所英国大学全称，显得极其啰嗦）。\n"
+            "4. 开头人设与破题多样化 + 犀利与笃定语气交叉：\n"
+            "   - **严禁每篇套同一种开场公式**！不要每篇都固定写『别再以为……』+『我做高端留学规划9年』！按本篇选题和架构自然选一种开场（如咨询室刚遇到的一位学生/家长提问、反常识倒叙结果、时间紧迫感反问、具体数字暴击）；\n"
+            "   - 经验背书自然融进语境或中间案例里（如『带美研申请这9年，见过太多……』『去年有个大三下才找我的学生……』），统一以“老师 / 李颖博士”出镜，严禁自称“学姐/学长”，不必每篇都在开头硬报工龄或背完整履历。\n"
+            "   - 戳破误区时干脆利落有锋芒（如『真不是这样！』『招生官一眼就能看穿！』），指明破局路时温和笃定；严禁油腻尬演口癖（我跟你说哈/没关系哈/听起来有点抽象/咱捋一捋）。\n"
+            "5. 案例穿插在论点中 + 咨询室真实对话感：不要把案例全堆在最后一段集中念，要把 1～2 个案例自然嵌在对应论点里；在密集数据或观点后穿插 1～2 句学生/家长在咨询室真会问的原话反问（如『老师，……是不是……？』），打破“先看/接着看/第三件事/最后”的讲课清单腔。\n"
+            "6. 架构隐形：严禁念出任何框架报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "、1.0到5.0、第一条暗线）以及书面 AI 连接词（首先、其次、此外、综上所述、值得注意的是、不仅如此、总而言之、赋能、格局）。",
             "【标题、口径、立场与收尾底线】\n"
-            "- 标题（title）：保持强反差/数据/痛点爆款张力（不要把“XX同学注意”塞进标题），若标题含数字或要点（如“4个细节/3步”），正文必须严丝合缝对应。\n"
+            "- 标题（title）：**必须严格少于 20 字（含标点 ≤ 19 字）！** 一眼扫完、直击痛点或反差（不要把“XX同学注意”塞进标题，绝不写 20 字及以上的长标题），若标题含数字或要点（如“3笔账/4个细节”），正文必须严丝合缝对应。\n"
             f"- 开头前三句严格沿用选定方案 A 短句钩子与判断：\n"
             f"  1) {hook.opening_3s_text}\n  2) {hook.bridge_sentence}\n  3) {hook.core_conclusion_sentence}\n"
             "- 正文字数严格控制在 700–850 字左右（绝不超 950 字）。\n"
-            "- 口径严谨：美本看 SAT、申硕看 GRE/GMAT，跨学段一句话交代并补院校权重差异兜底；严格区分校方/政府公开数据与往季录取样本，绝不把行业样本说成校方官方年报。\n"
+            "- 口径严谨（仅作防写混内部护栏，不要机械念进正文）：纯申硕稿绝不突兀念出“美本看SAT”，纯美本稿绝不突兀念出“申硕看GRE”；仅在真涉及跨学段对比时再交代，且严格区分校方/政府公开数据与往季录取样本。\n"
             f"- 立场与合规底线：{persona.stance_consistency.commercial_foundation_programs}；{persona.stance_consistency.free_ipad_promo_policy}；"
             "严禁小红书硬广导流禁词（" + "、".join(style.xiaohongshu_compliance.hard_ban_words[:14]) + "等）及旧稿隔离词（Bonjour、笨猪、关注李博士获得更多留学干货）。\n"
             "- 结尾 2–3 句（一题一收尾）：紧扣本篇具体决策卡点写专属私信引导（背景评估/定校诊断/先修课或文书把关），绝不套万能模板。\n"
@@ -432,9 +464,17 @@ class AgyScriptProvider:
                 "【已验证的 V3.1 终版黄金语感样本（只学逐句断行节奏、12–22字大白话短句、具体画面感与犀利/笃定交替，严禁照抄其中具体案例或内容！）】\n"
                 + "\n\n---\n\n".join(v31_anchors)
             )
+        prompt_parts.append(f"【本篇完整单线大纲参考（防止上下文遗忘，严格据此写终稿）】\n{outline.model_dump_json()}")
         prompt_parts.extend(_golden_benchmark_lines(kb))
         prompt = "\n\n".join(prompt_parts)
-        return self._run(prompt, ScriptDraftInput, continue_conversation=bool(self.conversation_id))
+        draft = self._run(
+            prompt, ScriptDraftInput, continue_conversation=bool(self.conversation_id), stage_tag="step3_final_draft"
+        )
+        if _looks_like_router_bleed(draft.body):
+            draft = self._run(
+                prompt, ScriptDraftInput, continue_conversation=False, stage_tag="step3_final_draft_retry"
+            )
+        return draft
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
                      previous_draft: ScriptDraftInput, critic_report: CriticReport,
@@ -443,7 +483,9 @@ class AgyScriptProvider:
             "只做最小局部修补：完整保留现有的活人语气、对话感与逻辑节奏，绝不要整体重写或改成电报体，仅修复下方明确指出的问题并输出完整 ScriptDraftInput JSON（body 必须是纯文本）：",
             build_polish_prompt(previous_draft, critic_report, research),
         ])
-        return self._run(prompt, ScriptDraftInput, continue_conversation=bool(self.conversation_id))
+        return self._run(
+            prompt, ScriptDraftInput, continue_conversation=bool(self.conversation_id), stage_tag="polish_draft"
+        )
 
     def revise_full_script(self, title: str, body: str, instruction: str, kb: KnowledgeBase) -> RevisedScriptOutput:
         style = kb.style_and_redlines
@@ -451,12 +493,16 @@ class AgyScriptProvider:
             "你是李颖博士（9年高端留学规划经验）的口播主编。请严格按运营给出的修改意见，对下面这篇口播稿做针对性精修。",
             "【修改原则】\n"
             "1. 精准落实修改意见，未要求改动的好句子、真实案例、核验数据尽量保留，不要无故大改结构或变回书面评论文腔。\n"
-            "2. 严格保持 V3.1 逐句断行节奏（每句独立成行、12–22 字大白话为主、自然分段空行）、犀利评判句与顾问笃定语气交叉；固定以“我做高端留学规划9年/老师/李颖博士”称谓出镜，不自称“学姐/学长”。\n"
-            "3. 严禁引入书面抽象词、AI 报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "）、书面 AI 连接词、小红书违禁硬广词、油腻口癖（我跟你说哈/没关系哈）或未落地资料表承诺。\n"
-            "4. 直接返回修改后的 title 和 body（逐句断行的纯口播文本）。",
+            "2. 严格保持 V3.1 逐句断行节奏（每句独立成行、12–22 字大白话为主、自然分段空行）、犀利评判句与顾问笃定语气交叉；固定以“老师/李颖博士”称谓出镜，不自称“学姐/学长”。\n"
+            "3. 严格遵守以下 Python 固化写作规则：\n"
+            + "\n".join(f"   - {rule}" for rule in build_v14_python_writing_rules())
+            + "\n4. 严禁引入书面抽象词、AI 报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "）、书面 AI 连接词、小红书违禁硬广词、油腻口癖（我跟你说哈/没关系哈）或未落地资料表承诺。\n"
+            "5. 直接返回修改后的 title 和 body（逐句断行的纯口播文本）。",
             f"【原标题】\n{title}\n\n【原正文】\n{body}\n\n【本次修改意见】\n{instruction}",
         ])
-        return self._run(prompt, RevisedScriptOutput, continue_conversation=bool(self.conversation_id))
+        return self._run(
+            prompt, RevisedScriptOutput, continue_conversation=bool(self.conversation_id), stage_tag="revise_script"
+        )
 
     def rewrite_paragraph(self, title: str, paragraph_text: str, instruction: str, kb: KnowledgeBase) -> str:
         style = kb.style_and_redlines
@@ -467,13 +513,15 @@ class AgyScriptProvider:
             + "）、书面连接词、油腻口癖或承诺未落地资料表。",
             f"标题：{title}\n原段：{paragraph_text}\n修改意见：{instruction}",
         ])
-        return self._run(prompt, RewrittenParagraphOutput, continue_conversation=False).text.strip()
+        return self._run(
+            prompt, RewrittenParagraphOutput, continue_conversation=False, stage_tag="rewrite_paragraph"
+        ).text.strip()
 
 
 class GeminiScriptProvider:
     def __init__(self, api_key: str | None = None, model: str | None = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash"
+        self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
         self._client = None
 
     def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
@@ -484,7 +532,7 @@ class GeminiScriptProvider:
         from google.genai import types
 
         if self._client is None:
-            self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=60000))
+            self._client = genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=90000))
         response_schema = schema.model_json_schema()
         if schema is ScriptDraftInput:
             response_schema["properties"].pop("resolved_facts")
@@ -501,27 +549,48 @@ class GeminiScriptProvider:
 
     def route_and_generate_hooks(self, request: TopicRequest, research: MergedResearchBundle,
                                  kb: KnowledgeBase) -> RouterOutput:
-        router = self._generate(RouterOutput, "尊重指定架构，否则按调研路由。分别生成 A/B/C 三个独立钩子。",
-                                request, research, kb)
+        router = self._generate(
+            RouterOutput,
+            "尊重指定架构，否则按调研路由。生成 A/B/C 三个短视频口播开头钩子。"
+            "严格遵守口播短句铁律：opening_3s_text <= 22 字、bridge_sentence <= 24 字、core_conclusion_sentence <= 24 字，"
+            "严禁写成 50～70 字论文摘要长句，严禁出现书面抽象词。",
+            request, research, kb,
+        )
         if {h.option_id for h in router.hook_options} != {"A", "B", "C"}:
             raise ValueError("Gemini 返回的钩子编号必须覆盖 A、B、C")
         return router
 
     def build_outline(self, request: TopicRequest, research: MergedResearchBundle, router: RouterOutput,
                       selected_hook: HookOption, kb: KnowledgeBase) -> ScriptOutline:
-        outline = self._generate(ScriptOutline, "沿用路由架构及人工选择的钩子，按阶段规划事实、比喻与情绪。",
-                                 request, research, kb, router, selected_hook)
+        outline = self._generate(
+            ScriptOutline,
+            "沿用路由架构及选定钩子，搭建严密单线因果大纲：精选 3～4 个强相关硬核事实与最多 1～2 个贴题真实案例（严禁塞 3 个、严禁报菜名式罗列学校全称），同一观点不复读，严禁跑题堆砌。",
+            request, research, kb, router, selected_hook,
+        )
         if outline.architecture_id != router.architecture_id or outline.selected_hook != selected_hook:
-            raise ValueError("Gemini 返回的大纲偏离选定的架构或钩子")
+            outline = outline.model_copy(update={
+                "architecture_id": router.architecture_id,
+                "selected_hook": selected_hook,
+            })
         return outline
 
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
+        v31_anchors = load_v31_style_anchors(request.topic)
+        anchor_block = (
+            "\n\n【V3.1 终版黄金语感样本（只学逐句断行节奏、12–22字大白话短句、具体画面感与犀利/笃定交替，严禁照抄其中具体案例或内容）】\n"
+            + "\n\n---\n\n".join(v31_anchors)
+        ) if v31_anchors else ""
         return self._generate(
             ScriptDraftInput,
-            "按目标平台、时长和大纲一次性完成终版口播稿。前三句使用选定的钩子、桥与结论，交代清楚留学语境（多数选题前 1-2 句点明受众），"
-            "首句 25 字内切中痛点、反差或数字，第 2-3 句亮明判断。严禁念出任何框架报幕词，比喻按需自然使用不硬凑。"
-            "犀利评判句与顾问笃定语气交叉出现，案例穿插在对应论点中，全文控制在 650-850 字左右，结尾 2-3 句结合公司真实服务做专属私信引导，不承诺未落地资料表。",
+            "严格仿照下方 V3.1 标杆一次性写出可直接对着镜头拍的终版口播稿："
+            "1) 标题（title）必须严格少于 20 字（含标点 ≤ 19 字），一眼抓人；每句独立成行（自然分段空行），绝大多数句子 12–22 字，严禁 50 字塞一句；"
+            "2) 单段单线不绕弯（每段只讲一个主画面、一条因果线，不硬插比喻打断思路），**段与段之间必须首尾咬合、钩链衔接**（每段首句接住上段尾巴再推进，严禁各讲各的或仅靠“说到这儿/反过来”硬切）；严禁硬塞无关知识库数据，纯申硕稿绝不突兀念“美本看SAT”；"
+            f"{INTERACTIVE_QUESTION_RULE}禁用“全聚德”等黑话；"
+            "3) 同一观点讲透就往下推、严禁两段原地复读或先解释再另起一段用比喻重演一遍；全篇最多 1～2 个真实案例（绝不塞第 3 个），严禁报菜名式连念一大串学校全称；"
+            "4) 开头人设与破题必须多样化（严禁每篇固定用“别再以为……”+“我做高端留学规划9年”模板，经验自然融进语境或案例里），犀利短评与顾问笃定语气交叉，穿插 1～2 句咨询室真实提问，严禁自称学姐/学长及油腻口癖；"
+            "5) 前三句沿用选定短句钩子与判断，全文 650–850 字，一题一收尾不承诺未落地资料表，严禁念出任何框架报幕词。"
+            + anchor_block,
             request, research, kb, outline,
         )
 
