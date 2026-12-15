@@ -1,12 +1,15 @@
-"""阶段一口播引擎的本地 HTTP 接口。"""
+"""口播文稿引擎的本地 HTTP 接口（Antigravity 官方 CLI + Gemini 4 Neon 主力架构）。"""
 
+import concurrent.futures
 import os
 import re
+import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from threading import Lock
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -27,8 +30,8 @@ from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
 from app.pipeline.providers import (
-    ArkScriptProvider, DeterministicMockScriptProvider, GeminiScriptProvider, ark_chat_text,
-    generate_with_fallback, resolve_llm_provider_name,
+    AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider, GeminiScriptProvider,
+    generate_with_fallback, resolve_agy_binary, resolve_llm_provider_name,
 )
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
@@ -65,6 +68,19 @@ class Generate(TopicFields):
     lock_opening: bool = True
 
 
+class GenerateBatch(TopicFields):
+    architecture_ids: list[ArchitectureId] = Field(min_length=1)
+
+
+class ReviseScript(BaseModel):
+    title: str = ""
+    body: str = Field(min_length=1)
+    instruction: str = Field(min_length=1)
+    architecture_id: ArchitectureId | None = None
+    conversation_id: str | None = None
+    mode: Mode = "auto"
+
+
 class Rewrite(BaseModel):
     title: str
     paragraphs: list[StoredParagraph]
@@ -92,33 +108,99 @@ class Session:
     request: TopicRequest
     research: MergedResearchBundle
     router: RouterOutput
+    conversation_id: str | None = None
 
 
-def _key():
+@dataclass
+class BatchItemState:
+    architecture_id: str
+    architecture_name: str
+    status: Literal["queued", "running", "done", "error"] = "queued"
+    stage: str = "等待开始"
+    started_at: float | None = None
+    finished_at: float | None = None
+    error: str | None = None
+    script: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        now = time.perf_counter()
+        elapsed = 0.0
+        if self.started_at is not None:
+            elapsed = round((self.finished_at or now) - self.started_at, 1)
+        return {
+            "architecture_id": self.architecture_id,
+            "architecture_name": self.architecture_name,
+            "status": self.status,
+            "stage": self.stage,
+            "elapsed_seconds": elapsed,
+            "error": self.error,
+            "script": self.script,
+        }
+
+
+@dataclass
+class BatchJobState:
+    job_id: str
+    topic: str
+    mode_used: str
+    active_model: str
+    items: list[BatchItemState] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        statuses = {item.status for item in self.items}
+        if statuses <= {"done"}:
+            overall = "done"
+        elif statuses <= {"done", "error"}:
+            overall = "done" if "done" in statuses else "error"
+        else:
+            overall = "running"
+        return {
+            "job_id": self.job_id,
+            "topic": self.topic,
+            "mode_used": self.mode_used,
+            "active_model": self.active_model,
+            "status": overall,
+            "items": [item.to_dict() for item in self.items],
+        }
+
+
+def _live_credential():
     provider = resolve_llm_provider_name()
-    if provider == "ark":
-        return os.getenv("ARK_API_KEY")
+    if provider == "agy":
+        return resolve_agy_binary()
     if provider == "gemini":
         return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     return None
 
 
+def _active_model(provider_name: str) -> str:
+    if provider_name == "agy":
+        return os.getenv("AGY_MODEL") or DEFAULT_AGY_MODEL
+    if provider_name == "gemini":
+        return GeminiScriptProvider().model
+    return "mock"
+
+
 def _mode(mode: Mode) -> str:
-    if mode == "live" and not _key():
-        raise HTTPException(400, "live 模式需要 ARK_API_KEY 或 GEMINI_API_KEY")
-    return ("live" if _key() else "mock") if mode == "auto" else mode
+    if mode == "live" and not _live_credential():
+        raise HTTPException(400, "live 模式需要安装并登录官方 agy CLI，或配置 GEMINI_API_KEY")
+    return ("live" if _live_credential() else "mock") if mode == "auto" else mode
 
 
-def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None):
-    if mode == "live" and resolve_llm_provider_name() == "ark":
-        backend, provider = MockLiveSearchBackend(), ArkScriptProvider()
-    elif mode == "live":
-        backend, provider = GeminiGroundedSearchBackend(), GeminiScriptProvider()
+def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None):
+    provider_name = resolve_llm_provider_name()
+    if mode == "live" and provider_name == "agy":
+        backend = MockLiveSearchBackend()
+        provider = AgyScriptProvider(conversation_id=conversation_id)
+    elif mode == "live" and provider_name == "gemini":
+        backend = GeminiGroundedSearchBackend()
+        provider = GeminiScriptProvider()
     else:
-        backend, provider = MockLiveSearchBackend(), DeterministicMockScriptProvider()
+        backend = MockLiveSearchBackend()
+        provider = DeterministicMockScriptProvider()
     return ScriptPipelineEngine(
         kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
-        provider,
+        provider, max_polish_rounds=0,
     )
 
 
@@ -134,11 +216,10 @@ def _model_errors(mode):
         raise HTTPException(502, detail=f"AI 模型调用暂时不可用：{exc}") from exc
 
 
-def _findings(session: Session) -> list[StoredOfficialFinding]:
-    research = session.research
-    if session.mode == "mock" or not research.live_evidences:
+def _findings_from_research(research: MergedResearchBundle, mode: str) -> list[StoredOfficialFinding]:
+    if mode == "mock" or not research.live_evidences:
         targets = research.official_targets
-        notice = "离线模式待核验。" if session.mode == "mock" else "已启用 AI 写稿并核对本地权威政策账本，官网入口可一键直达核验"
+        notice = "离线模式待核验。" if mode == "mock" else "已启用 AI 写稿并核对本地权威政策账本，官网入口可一键直达核验"
         findings = [
             StoredOfficialFinding(domain=d, url=f"https://{d}/", summary=f"政策官网入口，{notice}")
             for d in targets.policy_domains
@@ -159,14 +240,27 @@ def _findings(session: Session) -> list[StoredOfficialFinding]:
     ) for e in research.live_evidences]
 
 
+def _findings(session: Session) -> list[StoredOfficialFinding]:
+    return _findings_from_research(session.research, session.mode)
+
+
 def _opening(hook: HookOption) -> str:
     return hook.opening_3s_text + hook.bridge_sentence + hook.core_conclusion_sentence
+
+
+def _body_to_paragraphs(body: str) -> list[StoredParagraph]:
+    chunks = [chunk.strip() for chunk in re.split(r"\n{2,}", body.strip()) if chunk.strip()]
+    if not chunks:
+        return [StoredParagraph(id="p1", label="正文", text="", locked=False)]
+    return [
+        StoredParagraph(id=f"p{i}", label="开头" if i == 1 else f"第{i}段", text=chunk, locked=False)
+        for i, chunk in enumerate(chunks, 1)
+    ]
 
 
 def _paragraphs(result, inputs: Generate) -> list[StoredParagraph]:
     body = result.final_draft.body.strip()
     opening = _opening(result.outline.selected_hook)
-    # The offline writer inserts breath breaks even inside individual hook sentences.
     match = re.match(r"\s*".join(re.escape(c) for c in opening if not c.isspace()), body)
     if match:
         first, rest = body[:match.end()], body[match.end():]
@@ -211,31 +305,60 @@ def _rewrite_text(item, inputs, kb, mode):
     if mode == "mock":
         text = _mock_rewrite(item.text, inputs.instruction, kb)
         return text if text != item.text else f"看这点。{text}"
-    contents = f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}"
-    system_instruction = (
-        "只输出一个改写后的口播段落，保留事实，用 12-22 字自然短句、像真人顾问面对镜头聊天，"
-        "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
-        "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
-        + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
-    )
-    if resolve_llm_provider_name() == "ark":
-        raw = ark_chat_text(system_instruction, contents)
-        provider_name = "Ark"
+    provider_name = resolve_llm_provider_name()
+    if provider_name == "agy":
+        raw = AgyScriptProvider().rewrite_paragraph(inputs.title, item.text, inputs.instruction, kb)
+        provider_label = "Antigravity"
     else:
         from google import genai
         from google.genai import types
 
-        with genai.Client(api_key=_key(), http_options=types.HttpOptions(timeout=60000)) as client:
+        contents = f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}"
+        system_instruction = (
+            "只输出一个改写后的口播段落，保留事实，像真人顾问面对镜头聊天，"
+            "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
+            "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
+            + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
+        )
+        with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=60000)) as client:
             response = generate_with_fallback(
                 client, GeminiScriptProvider().model, contents=contents,
                 config=types.GenerateContentConfig(system_instruction=system_instruction),
             )
         raw = response.text
-        provider_name = "Gemini"
+        provider_label = "Gemini"
     text = " ".join((raw or "").splitlines()).strip()
     if not text:
-        raise HTTPException(502, f"{provider_name} 未返回改写正文")
+        raise HTTPException(502, f"{provider_label} 未返回改写正文")
     return text
+
+
+def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None]:
+    if mode == "mock":
+        revised_body = _mock_rewrite(inputs.body, inputs.instruction, kb)
+        if revised_body == inputs.body:
+            revised_body = inputs.body.strip() + f"\n\n（按要求微调：{inputs.instruction.strip()}）"
+        return inputs.title.strip() or "口播稿", revised_body, inputs.conversation_id
+    provider_name = resolve_llm_provider_name()
+    if provider_name == "agy":
+        provider = AgyScriptProvider(conversation_id=inputs.conversation_id)
+        out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
+        return out.title.strip() or inputs.title, out.body.strip(), provider.conversation_id
+    from google import genai
+    from google.genai import types
+
+    prompt = f"原标题：{inputs.title}\n原正文：\n{inputs.body}\n\n修改意见：{inputs.instruction}\n直接输出修改后的完整正文。"
+    with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=60000)) as client:
+        response = generate_with_fallback(
+            client, GeminiScriptProvider().model, contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction="你是李颖博士口播主编，严格按修改意见精修全文，保持自然活人口播语气，禁用 AI 报幕词与小红书违禁词。",
+            ),
+        )
+    text = (response.text or "").strip()
+    if not text:
+        raise HTTPException(502, "Gemini 未返回修改后的文稿")
+    return inputs.title, text, inputs.conversation_id
 
 
 def _document(inputs: Export, report: CriticReport) -> bytes:
@@ -243,7 +366,7 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
     doc.add_heading(inputs.title, level=0)
     _add_table(doc, ("项目", "内容"), [
         ("选题", inputs.topic), ("架构", inputs.architecture_id),
-        ("4+1 质检", f"{'通过' if report.passed else '未通过'}，总分 {report.overall_score}/100"),
+        ("安全体检", f"{'通过' if report.passed else '需关注'}，总分 {report.overall_score}/100"),
     ])
     doc.add_heading("官网核验与冲突裁决", level=1)
     _add_table(doc, ("官网", "来源 URL", "核验摘要", "冲突说明"), [
@@ -257,7 +380,7 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
                 paragraph = doc.add_paragraph()
                 paragraph.paragraph_format.line_spacing = 1.5
                 paragraph.add_run(sentence.strip()).font.size = Pt(14)
-    doc.add_heading("4+1 出厂红线质检报告", level=1)
+    doc.add_heading("安全体检报告", level=1)
     _add_table(doc, _SCORE_COLUMNS, [
         (c.name, "通过" if c.passed else "未通过", str(c.score),
          "；".join(dict.fromkeys(v.fix_suggestion for v in c.violations)) or "无")
@@ -278,7 +401,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     kb: KnowledgeBase = load_knowledge_base()
     repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
+    arch_names = {a.id: a.name for a in kb.xiaolin.architectures}
     sessions: dict[str, Session] = {}
+    batch_jobs: dict[str, BatchJobState] = {}
+    batch_lock = Lock()
+    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="scriptgen-batch")
 
     @api.get("/api/kb/categories")
     @api.post("/api/kb/sync")
@@ -314,11 +441,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     @api.get("/api/health")
     def health():
         provider = resolve_llm_provider_name()
-        model = ArkScriptProvider().model if provider == "ark" else GeminiScriptProvider().model
-        return dict(status="ok", has_gemini_key=bool(_key()), default_mode=_mode("auto"),
-                    llm_provider=provider, active_model=model,
-                    countries_count=len(countries), schools_count=sum(len(c.universities) for c in countries),
-                    cases_count=len(kb.get_cases()))
+        return dict(
+            status="ok", has_gemini_key=bool(_live_credential()), default_mode=_mode("auto"),
+            llm_provider=provider, active_model=_active_model(provider),
+            countries_count=len(countries), schools_count=sum(len(c.universities) for c in countries),
+            cases_count=len(kb.get_cases()),
+        )
 
     @api.get("/api/meta")
     def meta():
@@ -339,13 +467,103 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
             ])),
         )
 
+    @api.post("/api/generate-batch")
+    def start_generate_batch(inputs: GenerateBatch):
+        mode = _mode(inputs.mode)
+        provider_name = resolve_llm_provider_name()
+        active_model = _active_model(provider_name) if mode == "live" else "mock"
+        unique_archs = list(dict.fromkeys(inputs.architecture_ids))
+        job_id = str(uuid4())
+        items = [BatchItemState(architecture_id=aid, architecture_name=arch_names[aid]) for aid in unique_archs]
+        job = BatchJobState(job_id=job_id, topic=inputs.topic, mode_used=mode, active_model=active_model, items=items)
+        with batch_lock:
+            batch_jobs[job_id] = job
+
+        def run_arch(item: BatchItemState):
+            with batch_lock:
+                item.status = "running"
+                item.started_at = time.perf_counter()
+                item.stage = "正在检索知识库与定钩子"
+
+            def on_stage(stage_text: str):
+                with batch_lock:
+                    item.stage = stage_text
+
+            try:
+                engine = _engine(kb, mode, repo)
+                request = TopicRequest(
+                    topic=inputs.topic,
+                    target_countries=inputs.target_countries,
+                    target_schools=inputs.target_schools,
+                    target_audience=inputs.target_audience,
+                    preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
+                )
+                result = engine.run(request, progress_callback=on_stage)
+                body_text = result.final_draft.body.strip()
+                paragraphs = _body_to_paragraphs(body_text)
+                conv_id = getattr(engine.provider, "conversation_id", None)
+                findings = _findings_from_research(result.research, mode)
+                script_payload = {
+                    "title": result.final_draft.title.strip() or inputs.topic.strip(),
+                    "body": body_text,
+                    "architecture_id": result.router.architecture_id,
+                    "architecture_name": result.router.architecture_name,
+                    "conversation_id": conv_id,
+                    "mode_used": mode,
+                    "active_model": active_model,
+                    "paragraphs": [p.model_dump() for p in paragraphs],
+                    "official_findings": [f.model_dump() for f in findings],
+                    "critic_report": result.critic_report.model_dump(),
+                }
+                with batch_lock:
+                    item.script = script_payload
+                    item.status = "done"
+                    item.stage = "已完成"
+                    item.finished_at = time.perf_counter()
+            except Exception as exc:
+                with batch_lock:
+                    item.status = "error"
+                    item.stage = "生成失败"
+                    item.error = str(exc)
+                    item.finished_at = time.perf_counter()
+
+        for item in items:
+            batch_pool.submit(run_arch, item)
+
+        with batch_lock:
+            return job.to_dict()
+
+    @api.get("/api/generate-batch/{job_id}")
+    def get_generate_batch(job_id: str):
+        with batch_lock:
+            job = batch_jobs.get(job_id)
+            if job is None:
+                raise HTTPException(404, "找不到该生成任务")
+            return job.to_dict()
+
+    @api.post("/api/revise-script")
+    def revise_script(inputs: ReviseScript):
+        mode = _mode(inputs.mode)
+        with _model_errors(mode):
+            new_title, new_body, next_conv = _revise_full_script(inputs, kb, mode)
+        paragraphs = _body_to_paragraphs(new_body)
+        report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=new_title, body=new_body))
+        return {
+            "title": new_title,
+            "body": new_body,
+            "conversation_id": next_conv,
+            "mode_used": mode,
+            "paragraphs": paragraphs,
+            "critic_report": report,
+        }
+
     @api.post("/api/prepare-hooks")
     def prepare(inputs: Prepare):
         mode = _mode(inputs.mode)
         request = PreferredTopic(**inputs.model_dump(exclude={"mode"}))
         with _model_errors(mode):
-            research, router = _engine(kb, mode, repo).prepare_hooks(request)
-        # Preferences guide the live router and rank compatible offline options first.
+            engine = _engine(kb, mode, repo)
+            research, router = engine.prepare_hooks(request)
         if request.preferred_hook_id or request.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
                 int(h.hook_type_id == request.preferred_hook_id) + int(h.bridge_type_id == request.preferred_bridge_id)
@@ -353,7 +571,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
             router.hook_options = [h.model_copy(update={"option_id": letter})
                                    for letter, h in zip(("A", "B", "C"), ranked)]
         sid = str(uuid4())
-        session = sessions[sid] = Session(mode, request, research, router)
+        conv_id = getattr(engine.provider, "conversation_id", None)
+        session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
                     kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
@@ -367,14 +586,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         mode = _mode(inputs.mode)
         session = sessions.get(inputs.session_id or "")
         with _model_errors(mode):
-            engine = _engine(kb, mode, repo)
+            conv_id = session.conversation_id if session else None
+            engine = _engine(kb, mode, repo, conversation_id=conv_id)
             if (session is None or mode != session.mode
                     or inputs.architecture_id not in (None, session.router.architecture_id)):
                 request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
                                        target_schools=inputs.target_schools, target_audience=inputs.target_audience,
                                        preferred_architecture=inputs.architecture_id)
                 research, router = engine.prepare_hooks(request)
-                session = Session(mode, request, research, router)
+                session = Session(mode, request, research, router,
+                                  conversation_id=getattr(engine.provider, "conversation_id", None))
             result = engine.generate_from_hook(session.request, session.research, session.router,
                                                inputs.selected_hook_option_id)
         paragraphs = _paragraphs(result, inputs)

@@ -1,17 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, ChevronDown, FileText, ShieldCheck } from "lucide-react";
 import {
-  ARCHITECTURES, BRIDGE_TYPES, COUNTRIES_AND_SCHOOLS, HOOK_TYPES, PRESET_TOPICS,
-  TARGET_AUDIENCES, type Architecture, type HistoryScript, type OfficialFinding,
-  type Country, type OpeningOption, type PresetTopic, type ScriptParagraph,
+  AudioLines, Check, ChevronDown, Copy, FileText, Loader2, RotateCcw, ShieldCheck, Sparkles,
+} from "lucide-react";
+import {
+  ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
+  type Architecture, type Country, type HistoryScript, type OfficialFinding, type PresetTopic, type ScriptParagraph,
 } from "@/data/preview-data";
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
 import {
-  checkRedlinesApi, exportDocxBlob, generateScript, mapBackendCriticToRedlineReport, prepareHooks,
-  rewriteParagraph, triggerBlobDownload, type ApiMode, type BackendCriticReport,
-  type PrepareHooksResponse, type StoredScriptRecordPayload,
+  exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
+  type ApiMode, type BatchItemState, type StoredScriptRecordPayload,
 } from "@/lib/api-client";
 import "@/styles/workbench.css";
 
@@ -20,6 +20,7 @@ interface CreateStudioProps {
   countries?: Country[];
   apiConnected?: boolean;
   apiMode?: ApiMode;
+  activeModel?: string;
   resetSignal?: number;
   recentScripts?: HistoryScript[];
   onOpenHistoryScript?: (script: HistoryScript) => void;
@@ -29,9 +30,44 @@ interface CreateStudioProps {
   onNotify?: (message: string) => void;
 }
 
-type Draft = Pick<StoredScriptRecordPayload, "title" | "paragraphs"> & Partial<StoredScriptRecordPayload> & { critic?: BackendCriticReport };
-const steps = ["选题与人群", "官网核验与主干架构", "钩子与承接桥", "提词器编辑与质检"];
-const sectionStyle = { display: "grid", gap: 16 };
+interface EditableDoc {
+  id: string;
+  architectureId: string;
+  architectureName: string;
+  title: string;
+  body: string;
+  originalTitle: string;
+  originalBody: string;
+  conversationId?: string | null;
+  officialFindings: OfficialFinding[];
+  modeUsed?: string;
+  activeModel?: string;
+  saved: boolean;
+}
+
+const steps = ["输入选题", "多选文稿架构", "成稿编辑与保存"];
+
+function bodyToParagraphs(body: string): ScriptParagraph[] {
+  const chunks = body.split(/\n{2,}/).map(s => s.trim()).filter(Boolean);
+  if (!chunks.length) return [{ id: "p1", label: "正文", text: "", locked: false }];
+  return chunks.map((text, idx) => ({
+    id: `p${idx + 1}`,
+    label: idx === 0 ? "开头" : `第${idx + 1}段`,
+    text,
+    locked: false,
+  }));
+}
+
+function paragraphsToBody(paragraphs: ScriptParagraph[]): string {
+  return paragraphs.map(p => p.text.trim()).filter(Boolean).join("\n\n");
+}
+
+function formatDurationClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
 
 export function ArchitectureDrawer({ architecture, onClose, onSelect }: {
   architecture: Architecture;
@@ -55,17 +91,8 @@ export function ArchitectureDrawer({ architecture, onClose, onSelect }: {
     <h2>{architecture.exampleTitle}</h2><p>{architecture.exampleMeta}</p>
     <h3>分段逻辑</h3><ol>{architecture.stages.map(stage => <li key={stage}>{stage}</li>)}</ol>
     <h3>示例文章</h3>{architecture.exampleParagraphs.map((p, i) => <p key={i}>{p}</p>)}
-    {onSelect && <button className="wb-primary" onClick={onSelect}>选用此架构</button>}
+    {onSelect && <button className="wb-primary" onClick={onSelect}>勾选此架构</button>}
   </dialog>;
-}
-
-function Findings({ items }: { items: OfficialFinding[] }) {
-  return <div>{items.length === 0 && <p>暂无相关参考</p>}
-    {items.map(item => <article key={item.url} className="wb-check-item">
-      <strong>{item.domain}</strong><p>{item.summary.replace(/^(政策官网入口|院校招生入口)，(?:离线模式|已启用 AI 写稿).*$/, "$1，申请要求待确认。")}</p>
-      {item.conflictNote && <p><strong>以官网为准</strong> · {item.conflictNote}</p>}
-      <a href={item.url} target="_blank" rel="noreferrer">查看官网</a>
-    </article>)}</div>;
 }
 
 function toggle(ids: string[], id: string) {
@@ -81,72 +108,28 @@ function Chips({ label, items, selected, onToggle }: {
 }
 
 function recommend(topic: string, audience: string[], preset?: PresetTopic) {
-  if (/对比|比较|怎么选|择校/.test(topic)) return "multi_entity_comparison";
-  if (/拒录|逆袭|个案|录取/.test(topic)) return "detective_flashback";
-  if (/科研|资助|申博/.test(topic) || audience.includes("research")) return "evolution_blocks";
+  if (/对比|比较|怎么选|择校|倒挂/.test(topic)) return "multi_entity_comparison";
+  if (/拒录|逆袭|个案|录取|扩招/.test(topic)) return "detective_flashback";
+  if (/科研|资助|申博|成绩单|初审/.test(topic) || audience.includes("research")) return "evolution_blocks";
   if (preset) return preset.recommendedArchId;
-  if (/费用|预算|回报|工签/.test(topic) || audience.some(id => ["budget", "jobs"].includes(id))) return "ideal_model_plus_friction";
+  if (/费用|预算|回报|回本|工签/.test(topic) || audience.some(id => ["budget", "jobs"].includes(id))) return "ideal_model_plus_friction";
   return "onion_four_layers";
 }
 
-function openings(topic: string, school: string, audience: string, preset: PresetTopic | undefined, hook: string, bridge: string): OpeningOption[] {
-  const angle = ["申请条件", "时间安排", "材料要求"];
-  return angle.map((point, i) => {
-    const sample = preset?.openingOptions[i];
-    const hookId = hook || sample?.hookId || ["interactive_quiz", "lived_pain", "conclusion_first"][i];
-    const bridgeId = bridge || sample?.bridgeId || ["challenge_first_guess", "enter_sandbox", "promise_framework"][i];
-    if (sample && hookId === sample.hookId && bridgeId === sample.bridgeId) return sample;
-    const leads: Record<string, string> = {
-      counterintuitive_data: "同一份申请，看1行要求和看全3项，答案可能完全不同。",
-      escalating_anomalies: "名字相似、要求不同，连递交时间都可能错开。你会先查哪一项？",
-      extreme_scene: "想象一下，鼠标已经移到提交键，屏幕上却还开着两版要求。",
-      lived_pain: "材料准备到一半，才发现自己读的是旧页面，怎么办？",
-      public_figure_reversal: "名校的招牌很亮，可落到你这份申请，究竟哪条规则算数？",
-      interactive_quiz: "考你一下，看" + topic + "，你会先翻哪一页？",
-      conclusion_first: "我的判断是，先弄清" + point + "，再决定要不要递交。",
-    };
-    const links: Record<string, string> = {
-      one_sentence_diagnosis: "说白了，先把适用对象对上，再谈下一步。",
-      challenge_first_guess: "你可能先想到排名。可排名回答不了谁有资格递交。",
-      hidden_connection: "把课程页面和手里的日历摆在一起，两个日期就连起来了。",
-      promise_framework: "拿张纸写三栏：适用对象、截止日期、还缺的材料。",
-      source_work: "把项目页的申请要求翻出来，咱们逐条读。",
-      enter_sandbox: "把申请想成过闸机，先看手里的票能走哪道门。",
-    };
-    return { id: String(i), hookId, bridgeId, text: leads[hookId] + "聊到“" + topic + "”，" +
-      audience + "可以先看" + school + "的" + point + "。" + links[bridgeId] };
-  });
-}
-
-function downloadDraft(draft: Draft, word: boolean) {
-  // RTF unicode escapes use signed UTF-16 code units, including surrogate pairs.
+function downloadRtf(title: string, body: string) {
   const rtfText = (value: string) => value.replace(/[\\{}]|[^\x20-\x7e]/g, char => {
     if (char === "\n") return "\\line ";
     if ("\\{}".includes(char)) return "\\" + char;
     const code = char.charCodeAt(0);
     return "\\u" + (code > 32767 ? code - 65536 : code) + "?";
   });
-  const body = word
-    ? "{\\rtf1\\ansi\\uc1\\fs44 " + [draft.title, ...draft.paragraphs.map(p => p.text)].map(rtfText).join("\\par\\par ") + "}"
-    : "# " + draft.title + "\n\n" + draft.paragraphs.map(p => "## " + p.label + "\n\n" + p.text).join("\n\n");
-  const url = URL.createObjectURL(new Blob([body], { type: word ? "application/rtf" : "text/markdown;charset=utf-8" }));
+  const rtf = "{\\rtf1\\ansi\\uc1\\fs36 " + [title, body].map(rtfText).join("\\par\\par ") + "}";
+  const url = URL.createObjectURL(new Blob([rtf], { type: "application/rtf" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = (draft.title.trim() || "留学口播稿").replace(/[<>:"/\\|?*]/g, "_") + (word ? ".rtf" : ".md");
+  link.download = (title.trim() || "留学口播稿").replace(/[<>:"/\\|?*]/g, "_") + ".rtf";
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function rewriteText(text: string, feedback: string) {
-  const direct = feedback.match(/^改为[：:]\s*([\s\S]+)/);
-  if (direct) return direct[1].trim();
-  const sentences = autoCleanAiStyle(text).match(/[^。！？!?\n]+[。！？!?]?/g) || [];
-  if (/精简|短|压缩/.test(feedback)) {
-    if (sentences.length > 1) return sentences.slice(0, Math.ceil(sentences.length / 2)).join("");
-    return autoCleanAiStyle(text).replace(/^[^，,]{2,12}[，,]/, "").replace(/，/g, "。");
-  }
-  if (/结论|前置/.test(feedback) && sentences.length > 1) return [sentences.at(-1), ...sentences.slice(0, -1)].join("");
-  return (sentences.join("").replace(/[；;]/g, "。") || text) + "\n" + feedback;
 }
 
 export function CreateStudio(props: CreateStudioProps) {
@@ -161,36 +144,55 @@ export function CreateStudio(props: CreateStudioProps) {
 
 function StudioSession({
   loadedScript, onSaveToHistory, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
-  countries: catalog = COUNTRIES_AND_SCHOOLS, apiConnected, apiMode = "auto",
+  countries: catalog = COUNTRIES_AND_SCHOOLS, apiConnected, apiMode = "auto", activeModel,
 }: CreateStudioProps) {
-  const initial = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
-  const [step, setStep] = useState(loadedScript ? 3 : 0);
-  const [unlocked, setUnlocked] = useState(step);
+  const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
+  const [step, setStep] = useState(loadedScript ? 2 : 0);
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
-  const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country] : []));
-  const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initial?.defaultSchools ?? []);
-  const [audience, setAudience] = useState<string[]>(initial?.defaultAudienceIds || []);
+  const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
+  const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
+  const [audience, setAudience] = useState<string[]>(initialPreset?.defaultAudienceIds || []);
   const [extra, setExtra] = useState(loadedScript?.audience || "");
   const [filter, setFilter] = useState<"country" | "school" | "audience" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
-  const [architecture, setArchitecture] = useState(loadedScript?.architectureId || ARCHITECTURES[0].id);
+
+  const [selectedArchs, setSelectedArchs] = useState<string[]>(() =>
+    loadedScript?.architectureId ? [loadedScript.architectureId] : [ARCHITECTURES[0].id]
+  );
   const [drawer, setDrawer] = useState<Architecture | null>(null);
-  const [hook, setHook] = useState("");
-  const [bridge, setBridge] = useState("");
-  const [choice, setChoice] = useState(0);
-  const [customOpening, setCustomOpening] = useState<string | null>(loadedScript?.paragraphs[0]?.text ?? null);
-  const [locked, setLocked] = useState(loadedScript?.paragraphs[0]?.locked ?? true);
-  const [versions, setVersions] = useState<Draft[]>(() => loadedScript?.versions?.length
-    ? loadedScript.versions.map(v => ({ ...loadedScript, paragraphs: v.paragraphs })) : loadedScript ? [loadedScript] : []);
-  const [version, setVersion] = useState(Math.max(0, versions.length - 1));
-  const [prepared, setPrepared] = useState<PrepareHooksResponse | null>(null);
-  const [busy, setBusy] = useState("");
-  const [large, setLarge] = useState(false);
-  const [tab, setTab] = useState(0);
-  const [rewriteId, setRewriteId] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState("");
+
+  // Batch generation & multi-script docs
+  const [batchItems, setBatchItems] = useState<BatchItemState[]>([]);
+  const [docsByArch, setDocsByArch] = useState<Record<string, EditableDoc>>(() => {
+    if (!loadedScript) return {};
+    const bodyText = paragraphsToBody(loadedScript.paragraphs);
+    const archId = loadedScript.architectureId || ARCHITECTURES[0].id;
+    const archName = ARCHITECTURES.find(a => a.id === archId)?.name || archId;
+    return {
+      [archId]: {
+        id: loadedScript.id,
+        architectureId: archId,
+        architectureName: archName,
+        title: loadedScript.title,
+        body: bodyText,
+        originalTitle: loadedScript.title,
+        originalBody: bodyText,
+        officialFindings: loadedScript.officialFindings || [],
+        modeUsed: loadedScript.modeUsed,
+        saved: true,
+      },
+    };
+  });
+  const [activeArchId, setActiveArchId] = useState<string>(() =>
+    loadedScript?.architectureId || ARCHITECTURES[0].id
+  );
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [reviseOpen, setReviseOpen] = useState(false);
+  const [reviseInput, setReviseInput] = useState("");
+  const [revising, setRevising] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const topicInput = useRef<HTMLTextAreaElement>(null);
-  const scriptId = useRef(loadedScript?.id);
 
   useEffect(() => {
     const main = document.querySelector(".wb-main");
@@ -200,139 +202,299 @@ function StudioSession({
 
   useEffect(() => { onStepChange?.(step); }, [step, onStepChange]);
 
+  // Poll batch generation progress until all architectures finish
+  useEffect(() => {
+    if (!jobId) return;
+    let active = true;
+    let timer: number;
+
+    async function poll() {
+      try {
+        const job = await pollGenerateBatch(jobId!);
+        if (!active) return;
+        setBatchItems(job.items);
+        setDocsByArch(prev => {
+          const next = { ...prev };
+          for (const item of job.items) {
+            if (item.status === "done" && item.script && !next[item.architecture_id]) {
+              next[item.architecture_id] = {
+                id: crypto.randomUUID(),
+                architectureId: item.script.architecture_id,
+                architectureName: item.script.architecture_name,
+                title: item.script.title,
+                body: item.script.body,
+                originalTitle: item.script.title,
+                originalBody: item.script.body,
+                conversationId: item.script.conversation_id,
+                officialFindings: item.script.official_findings || [],
+                modeUsed: item.script.mode_used,
+                activeModel: item.script.active_model || job.active_model,
+                saved: false,
+              };
+            }
+          }
+          return next;
+        });
+        // Auto-focus the first completed script if current active tab isn't ready yet
+        setActiveArchId(curr => {
+          const currItem = job.items.find(i => i.architecture_id === curr);
+          if (currItem?.status === "done") return curr;
+          const firstDone = job.items.find(i => i.status === "done");
+          return firstDone ? firstDone.architecture_id : curr;
+        });
+
+        if (job.status === "running") {
+          timer = window.setTimeout(poll, 2000);
+        } else {
+          setJobId(null);
+          const doneCount = job.items.filter(i => i.status === "done").length;
+          const errCount = job.items.filter(i => i.status === "error").length;
+          if (doneCount > 0 && errCount === 0) {
+            onNotify?.(`已完成 ${doneCount} 篇口播稿生成`);
+          } else if (doneCount > 0 && errCount > 0) {
+            onNotify?.(`已完成 ${doneCount} 篇，${errCount} 篇失败`);
+          } else {
+            onNotify?.("生成失败，请检查错误信息后重试");
+          }
+        }
+      } catch (err) {
+        if (!active) return;
+        setJobId(null);
+        onNotify?.(err instanceof Error ? err.message : "查询生成进度失败");
+      }
+    }
+
+    timer = window.setTimeout(poll, 1200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [jobId, onNotify]);
+
   const selectedCountries = catalog.filter(country => countries.includes(country.id));
   const countryLabel = selectedCountries.map(country => country.name).join("、");
   const availableSchools = selectedCountries.flatMap(country => country.schools);
-  const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initial : undefined);
+  const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initialPreset : undefined);
   const selectedSchools = availableSchools.filter(s => schoolIds.includes(s.id));
-  const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "准备申请的同学";
-  const rec = prepared?.recommended_arch_id ?? recommend(topic + " " + extra, audience, preset);
-  const kbReferences = prepared?.kb_references ?? [];
-  const findings = prepared?.official_findings ?? [...(preset?.officialFindings || []), ...selectedSchools.map(s => ({
-    domain: s.official_domains[0], url: "https://" + s.official_domains[0] + "/", summary: s.name + "官网入口，申请要求待核对。", conflictNote: "",
-  }))];
-  const options = prepared?.hook_options.map(o => ({ id: o.option_id, hookId: o.hook_type_id, bridgeId: o.bridge_type_id, text: o.full_opening_text }))
-    ?? openings(topic, selectedSchools[0]?.name || "目标院校", readership, preset, hook, bridge);
-  const opening = customOpening ?? options[choice].text;
-  const draft = versions[version];
-  const body = draft?.paragraphs.map(p => p.text).join("\n\n") || "";
-  const report = draft?.critic ? mapBackendCriticToRedlineReport(draft.critic, body) : analyzeScriptRedlines(body, draft?.title);
-  const topicFields = { topic: topic.trim(), target_countries: countries, target_schools: schoolIds, target_audience: readership, mode: apiMode };
-  const needsHooks = !prepared || architecture !== prepared.recommended_arch_id || (apiMode !== "auto" && prepared.mode_used !== apiMode);
+  const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "留学申请学生及家长";
+  const recommendedArchId = recommend(topic + " " + extra, audience, preset);
 
-  async function run(label: string, action: () => Promise<void>) {
-    if (busy) return;
-    setBusy(label);
-    try { await action(); }
-    catch (error) { onNotify?.(error instanceof Error ? error.message : "操作失败，请重试。"); }
-    finally { setBusy(""); }
+  function goToArchStep() {
+    if (!topic.trim()) return;
+    setSelectedArchs(prev => (prev.length ? prev : [recommendedArchId]));
+    setStep(1);
   }
 
-  function prepare(next: number, nextHook = "", nextBridge = "") {
+  function selectPreset(p: PresetTopic) {
+    setFilter(null);
+    setCustomAudienceOpen(false);
+    setTopic(p.title);
+    setCountries(p.defaultCountries);
+    setSchools(p.defaultSchools);
+    setAudience(p.defaultAudienceIds);
+    setExtra("");
+    setSelectedArchs([p.recommendedArchId]);
+  }
+
+  async function startBatchGeneration() {
+    if (!topic.trim() || !selectedArchs.length) return;
+    setReviseOpen(false);
+    setReviseInput("");
+    setDocsByArch({});
+    setActiveArchId(selectedArchs[0]);
+
     if (!apiConnected) {
-      setPrepared(null);
-      setArchitecture(recommend(topic + " " + extra, audience, preset));
-      advance(next);
+      const localDocs: Record<string, EditableDoc> = {};
+      const localItems: BatchItemState[] = selectedArchs.map(aid => {
+        const arch = ARCHITECTURES.find(a => a.id === aid)!;
+        const sampleBody = preset
+          ? paragraphsToBody(preset.paragraphs)
+          : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n我做高端留学规划9年，今天按「${arch.name}」的思路帮你把这笔账算清楚。\n\n把你的本科院校、均分和目标专业私信发我，我帮你做一次背景评估和定校诊断。`;
+        localDocs[aid] = {
+          id: crypto.randomUUID(),
+          architectureId: aid,
+          architectureName: arch.name,
+          title: topic.trim(),
+          body: sampleBody,
+          originalTitle: topic.trim(),
+          originalBody: sampleBody,
+          officialFindings: preset?.officialFindings || [],
+          modeUsed: "mock",
+          activeModel: "本地演示模式",
+          saved: false,
+        };
+        return {
+          architecture_id: aid,
+          architecture_name: arch.name,
+          status: "done",
+          stage: "已完成（本地演示）",
+          elapsed_seconds: 0.2,
+        };
+      });
+      setBatchItems(localItems);
+      setDocsByArch(localDocs);
+      setStep(2);
       return;
     }
-    return run("核验中…", async () => {
-      const data = await prepareHooks({ ...topicFields, preferred_architecture: next === 2 ? architecture : undefined,
-        preferred_hook_id: nextHook || undefined, preferred_bridge_id: nextBridge || undefined });
-      setPrepared(data); setArchitecture(data.recommended_arch_id);
-      setHook(nextHook); setBridge(nextBridge); setChoice(0); setCustomOpening(null);
-      setStep(next); setUnlocked(next);
-    });
-  }
-  function selectPreferences(nextHook: string, nextBridge: string) {
-    if (apiConnected) return prepare(2, nextHook, nextBridge);
-    setHook(nextHook); setBridge(nextBridge); setChoice(0); setCustomOpening(null);
-  }
 
-  function advance(next: number) { setStep(next); setUnlocked(Math.max(unlocked, next)); }
-  function selectPreset(p: PresetTopic) {
-    setFilter(null); setCustomAudienceOpen(false);
-    setTopic(p.title); setCountries(p.defaultCountries); setSchools(p.defaultSchools);
-    setAudience(p.defaultAudienceIds); setExtra(""); setHook(""); setBridge(""); setChoice(0); setCustomOpening(null);
-  }
-  function snapshot(next: Draft) {
-    setVersions([...versions, next]); setVersion(versions.length); setRewriteId(null);
-  }
-  function edit(next: Draft) { setVersions(versions.map((value, i) => i === version ? next : value)); }
-  function generate() {
-    if (apiConnected) {
-      if (needsHooks || !prepared) return prepare(2, hook, bridge);
-      return run("生成中…", async () => {
-        const data = await generateScript({ ...topicFields, session_id: prepared.session_id, architecture_id: architecture,
-          selected_hook_option_id: prepared.hook_options[choice].option_id, locked_opening_text: opening, lock_opening: locked });
-        setVersions([{ title: data.title, paragraphs: data.paragraphs, architectureId: data.architecture_id,
-          topic, countries, country: countryLabel, schools: schoolIds, audience: readership,
-          modeUsed: data.mode_used, officialFindings: data.official_findings, critic: data.critic_report }]);
-        setVersion(0); setRewriteId(null); advance(3);
-      });
-    }
-    const arch = ARCHITECTURES.find(a => a.id === architecture)!;
-    const paragraphs = preset ? preset.paragraphs.map(p => ({ ...p })) : [
-      { id: "p1", label: "开头与承接桥", text: opening, locked },
-      ...[
-        "拿“" + topic + "”来说。" + readership + "先打开" + (selectedSchools[0]?.name || "目标院校") + "的项目页，圈出适用的入学年份。",
-        "再看申请条件和课程匹配。别只看总均分，把你的核心专业课和目标要求逐项对一遍。",
-        "如果你也拿不准自己的背景能冲哪些学校，把院校、均分和目标专业私信发我，我帮你看一眼。",
-      ].map((text, i) => ({ id: "p" + (i + 2), label: "", text, locked: false })),
-    ];
-    paragraphs[0] = { ...paragraphs[0], text: opening, locked };
-    if (architecture !== preset?.recommendedArchId) {
-      paragraphs.slice(1).forEach((p, i) => { p.label = arch.stages[Math.round(i * (arch.stages.length - 1) / Math.max(1, paragraphs.length - 2))]; });
-    }
-    snapshot({ title: topic.trim(), paragraphs }); advance(3);
-  }
-  async function copy() {
     try {
-      await navigator.clipboard.writeText([draft.title, ...draft.paragraphs.map(p => p.text)].join("\n\n"));
-      onNotify?.("已复制纯文本");
-    } catch { onNotify?.("浏览器未允许复制，可下载 Markdown"); }
+      const job = await startGenerateBatch({
+        topic: topic.trim(),
+        target_countries: countries,
+        target_schools: schoolIds,
+        target_audience: readership,
+        architecture_ids: selectedArchs,
+        mode: apiMode,
+      });
+      setBatchItems(job.items);
+      setStep(2);
+      setJobId(job.job_id);
+    } catch (error) {
+      onNotify?.(error instanceof Error ? error.message : "启动生成任务失败");
+    }
   }
-  function rewrite(p: ScriptParagraph) {
-    if (p.locked) return;
-    if (apiConnected) return run("重写中…", async () => {
-      const data = await rewriteParagraph({ title: draft.title, paragraphs: draft.paragraphs,
-        target_paragraph_id: p.id, instruction: feedback.trim(), mode: apiMode });
-      const updated = data.paragraphs.find(item => item.id === p.id);
-      if (!updated || data.rewritten_paragraph_id !== p.id) throw new Error("段落更新失败，请重试。");
-      snapshot({ ...draft, paragraphs: draft.paragraphs.map(item => item.id === p.id ? { ...item, text: updated.text } : item),
-        modeUsed: data.mode_used, critic: data.critic_report });
-    });
-    const text = rewriteText(p.text, feedback.trim());
-    if (text === p.text) { onNotify?.("这段已是短句，可直接输入“改为：新句子”"); return; }
-    snapshot({ ...draft, critic: undefined, paragraphs: draft.paragraphs.map(item => item.id === p.id ? { ...item, text } : item) });
-  }
-  function exportWord() {
-    if (!apiConnected) return downloadDraft(draft, true);
-    return run("导出中…", async () => {
-      const blob = await exportDocxBlob({ title: draft.title, topic: draft.topic ?? topic, paragraphs: draft.paragraphs,
-        architecture_id: draft.architectureId ?? architecture, official_findings: draft.officialFindings ?? findings });
-      triggerBlobDownload(blob, (draft.title.trim() || "口播稿").replace(/[<>:"/\\|?*]/g, "_") + ".docx");
-    });
-  }
-  function save() {
-    scriptId.current ??= crypto.randomUUID();
-    const record = { topic, countries, schools: schoolIds, audience: readership, officialFindings: findings,
-      architectureId: architecture, country: countries[0] || "", ...draft, id: scriptId.current,
-      criticScore: report.overallScore, criticPassed: report.passed, updatedAt: new Date().toISOString() };
-    delete record.critic;
-    return run("保存中…", async () => {
-      await onSaveToHistory?.(record);
-      if (!apiConnected) onNotify?.("已保存到历史文稿");
+
+  const activeDoc = docsByArch[activeArchId];
+  const activeBatchItem = batchItems.find(item => item.architecture_id === activeArchId);
+  const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
+  const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title) : null;
+  const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
+
+  function updateActiveDoc(patch: Partial<EditableDoc>) {
+    setDocsByArch(prev => {
+      const current = prev[activeArchId];
+      if (!current) return prev;
+      return { ...prev, [activeArchId]: { ...current, ...patch } };
     });
   }
 
-  return <section className={step === 0 ? "wb-creation-home" : "wb-content"} inert={Boolean(busy)} aria-busy={Boolean(busy)}>
+  async function handleRevise() {
+    if (!activeDoc || !reviseInput.trim() || revising) return;
+    setRevising(true);
+    try {
+      if (!apiConnected) {
+        const nextBody = activeDoc.body + `\n\n（已按要求调整：${reviseInput.trim()}）`;
+        updateActiveDoc({ body: nextBody, saved: false });
+        setReviseInput("");
+        setReviseOpen(false);
+        onNotify?.("已按要求更新文稿");
+        return;
+      }
+      const res = await reviseScript({
+        title: activeDoc.title,
+        body: activeDoc.body,
+        instruction: reviseInput.trim(),
+        architecture_id: activeDoc.architectureId,
+        conversation_id: activeDoc.conversationId,
+        mode: apiMode,
+      });
+      updateActiveDoc({
+        title: res.title,
+        body: res.body,
+        conversationId: res.conversation_id ?? activeDoc.conversationId,
+        saved: false,
+      });
+      setReviseInput("");
+      setReviseOpen(false);
+      onNotify?.("已按修改意见精修完成");
+    } catch (error) {
+      onNotify?.(error instanceof Error ? error.message : "修改失败，请重试");
+    } finally {
+      setRevising(false);
+    }
+  }
+
+  async function handleCopyFull() {
+    if (!activeDoc) return;
+    try {
+      await navigator.clipboard.writeText(`${activeDoc.title.trim()}\n\n${activeDoc.body.trim()}`);
+      onNotify?.("已复制全文");
+    } catch {
+      onNotify?.("浏览器未允许自动复制，请手动全选复制");
+    }
+  }
+
+  function handleRestore() {
+    if (!activeDoc) return;
+    updateActiveDoc({
+      title: activeDoc.originalTitle,
+      body: activeDoc.originalBody,
+      saved: false,
+    });
+    onNotify?.("已恢复初始生成版本");
+  }
+
+  async function handleSave() {
+    if (!activeDoc || !onSaveToHistory || saving) return;
+    setSaving(true);
+    try {
+      const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title);
+      const record: StoredScriptRecordPayload = {
+        id: activeDoc.id,
+        title: activeDoc.title.trim() || topic.trim() || "未命名口播稿",
+        topic: topic.trim() || activeDoc.title.trim(),
+        country: countries[0] || "",
+        countries,
+        schools: schoolIds,
+        audience: readership,
+        architectureId: activeDoc.architectureId,
+        paragraphs: bodyToParagraphs(activeDoc.body),
+        officialFindings: activeDoc.officialFindings,
+        criticScore: safety.overallScore,
+        criticPassed: safety.passed,
+        modeUsed: activeDoc.modeUsed || apiMode,
+        updatedAt: new Date().toISOString(),
+      };
+      await onSaveToHistory(record);
+      updateActiveDoc({
+        saved: true,
+        originalTitle: activeDoc.title,
+        originalBody: activeDoc.body,
+      });
+      if (!apiConnected) onNotify?.("已保存到历史文稿");
+    } catch (error) {
+      onNotify?.(error instanceof Error ? error.message : "保存失败，请重试");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleExportWord() {
+    if (!activeDoc || exporting) return;
+    if (!apiConnected) {
+      downloadRtf(activeDoc.title, activeDoc.body);
+      return;
+    }
+    setExporting(true);
+    try {
+      const blob = await exportDocxBlob({
+        title: activeDoc.title.trim() || "口播稿",
+        topic: topic.trim(),
+        architecture_id: activeDoc.architectureId,
+        paragraphs: bodyToParagraphs(activeDoc.body),
+        official_findings: activeDoc.officialFindings,
+      });
+      triggerBlobDownload(blob, (activeDoc.title.trim() || "口播稿").replace(/[<>:"/\\|?*]/g, "_") + ".docx");
+    } catch (error) {
+      onNotify?.(error instanceof Error ? error.message : "导出失败");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const orderedTabArchIds = batchItems.length
+    ? batchItems.map(i => i.architecture_id)
+    : Object.keys(docsByArch);
+
+  return <section className={step === 0 ? "wb-creation-home" : "wb-content"}>
     {step > 0 && <ol className="wb-stepper">{steps.map((name, i) => <li key={name}>
-      <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }} disabled={i > unlocked} aria-current={step === i ? "step" : undefined} onClick={() => setStep(i)}>0{i + 1} {name}</button>
+      <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }}
+        disabled={i === 2 && !orderedTabArchIds.length && !anyRunning}
+        aria-current={step === i ? "step" : undefined}
+        onClick={() => setStep(i)}>0{i + 1} {name}</button>
     </li>)}</ol>}
+
     {step === 0 && <>
       <header className="wb-home-hero">
         <h1>今天，想创作什么？</h1>
-        <p>从一个留学选题，写成一篇口播稿。</p>
+        <p>输入留学主题 → 多选文稿架构 → 由 Gemini 4 Neon 直接生成可编辑终稿。</p>
       </header>
       <div className="wb-format-switch" role="group" aria-label="创作方式">
         <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
@@ -340,8 +502,8 @@ function StudioSession({
       </div>
       <div className="wb-fusion-intake">
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
-          placeholder="输入选题，例如英国留学一年的预算怎么定？"
-          onChange={e => { setTopic(e.target.value); setCustomOpening(null); }} />
+          placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
+          onChange={e => setTopic(e.target.value)} />
         <div className="wb-intake-controls">
           <button className="wb-chip" aria-label="选择国家或地区" aria-expanded={filter === "country"} onClick={() => setFilter(filter === "country" ? null : "country")}>
             <span>{countryLabel || "国家 / 地区"}</span><ChevronDown size={14} /></button>
@@ -363,8 +525,9 @@ function StudioSession({
             {customAudienceOpen && <input autoFocus className="wb-field" aria-label="自定义人群" placeholder="输入自定义人群" value={extra} onChange={e => setExtra(e.target.value)} />}
           </>}
         </div>}
-        <div className="wb-intake-actions" style={{ justifyContent: "flex-end" }}>
-          <button className="wb-primary" disabled={!topic.trim() || Boolean(busy)} onClick={() => prepare(1)}>{busy || "选择文稿架构 →"}</button>
+        <div className="wb-intake-actions">
+          <small>主力引擎：{activeModel || "gemini-4-neon-high"}（支持多架构并行出稿）</small>
+          <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
         </div>
       </div>
       <div className="wb-home-links">
@@ -378,60 +541,234 @@ function StudioSession({
         </li>)}</ul> : <p className="wb-empty">暂无历史文稿</p>}
       </section>
     </>}
-    {step === 1 && <><h1>选择文稿架构</h1><details className="wb-panel">
-      <summary>政策与院校参考（{findings.length}）</summary><Findings items={findings} />
-      {prepared?.conflicts_found.map((c, i) => <p key={i}>{c.field_name} · 资料记载 {JSON.stringify(c.local_value)} → 官网 {JSON.stringify(c.official_live_value)}</p>)}
-      </details><details className="wb-panel">
-        <summary>知识库参考（{kbReferences.length}）</summary>
-        {kbReferences.length ? <ul>{kbReferences.map(item => <li key={item.category_id + "/" + item.relative_path}>
-          {item.name} · {item.category_name}
-        </li>)}</ul> : <p>暂无相关资料</p>}
-      </details><div className="wb-architectures">{ARCHITECTURES.map(a => <article className="wb-architecture-card" key={a.id} style={{ borderColor: architecture === a.id ? "var(--accent)" : undefined }}>
-        {a.id === rec && <small className="wb-verification">推荐</small>}<h3>{a.name}</h3><p>{a.tagline}</p>
-        <div className="wb-chips"><button className="wb-chip" aria-pressed={a.id === architecture} onClick={() => setArchitecture(a.id)}>{a.id === architecture ? "已选" : "选择"}</button>
-        <button className="wb-rewrite" onClick={() => setDrawer(a)}>示例</button></div>
-      </article>)}</div><div className="wb-chips"><button className="wb-chip" onClick={() => setStep(0)}>返回选题</button>
-        <button className="wb-primary" onClick={() => apiConnected && needsHooks ? prepare(2, hook, bridge) : advance(2)}>{busy || "下一步 · 选择开头 →"}</button></div></>}
-    {step === 2 && <><h1>钩子与承接桥</h1><div className="wb-panel">
-      <button className="wb-chip" aria-pressed={!hook && !bridge} onClick={() => selectPreferences("", "")}>AI 自动搭配</button>
-      <Chips label="钩子" items={HOOK_TYPES} selected={[options[choice].hookId]} onToggle={id => selectPreferences(id, bridge)} />
-      <p>{HOOK_TYPES.find(h => h.id === options[choice].hookId)?.psychology}</p>
-      <Chips label="承接桥" items={BRIDGE_TYPES} selected={[options[choice].bridgeId]} onToggle={id => selectPreferences(hook, id)} />
-      <p>{BRIDGE_TYPES.find(b => b.id === options[choice].bridgeId)?.logic}</p>
-      </div><div className="wb-openings">{options.map((o, i) => <button className="wb-opening-card" key={o.id} aria-pressed={choice === i} onClick={() => { setChoice(i); setCustomOpening(null); }}>
-        <strong>方案 {"ABC"[i]}</strong><p>{HOOK_TYPES.find(h => h.id === o.hookId)?.name} · {BRIDGE_TYPES.find(b => b.id === o.bridgeId)?.name}</p>
-        <p>{o.text}</p>
-      </button>)}</div><div className="wb-panel" style={sectionStyle}><label>微调方案 {"ABC"[choice]} 的开头<textarea className="wb-field" rows={4} value={opening} onChange={e => setCustomOpening(e.target.value)} /></label>
-        <label><input type="checkbox" role="switch" checked={locked} onChange={e => setLocked(e.target.checked)} /> 锁定开头，后续重写不改动</label>
-        <div className="wb-chips"><button className="wb-chip" onClick={() => setStep(1)}>返回架构</button><button className="wb-primary" disabled={!opening.trim() || !topic.trim() || Boolean(busy)} onClick={generate}>{busy || (apiConnected && needsHooks ? "刷新候选开头" : "生成完整口播稿 →")}</button></div>
-      </div></>}
-    {step === 3 && draft && <><h1>提词器编辑与质检</h1>
-      <div className="wb-versions" style={{ marginBottom: 16 }}>{versions.map((_, i) => <button key={i} aria-pressed={version === i} onClick={() => { setVersion(i); setRewriteId(null); }}>V{i + 1}</button>)}
-        <button aria-pressed={large} onClick={() => setLarge(!large)}>提词器大字号</button><button onClick={copy}>复制纯文本</button>
-        <button onClick={exportWord}>导出 Word</button><button onClick={() => downloadDraft(draft, false)}>导出 MD</button>
-        <button onClick={save} disabled={!onSaveToHistory || !draft.title.trim()}>保存</button>
-      </div><div className="wb-editor"><div className="wb-panel">
-        <input className="wb-field" aria-label="文稿标题" value={draft.title} style={{ fontSize: large ? 28 : 20, fontWeight: 650 }} onChange={e => edit({ ...draft, critic: undefined, title: e.target.value })} />
-        {draft.paragraphs.map(p => <section className="wb-paragraph" key={p.id}>
-          <strong className={p.locked ? "wb-locked-opening" : undefined}>{p.locked && "[已锁定开头] "}{p.label}</strong>
-          <textarea aria-label={p.label} rows={Math.max(3, Math.ceil(p.text.length / (large ? 20 : 34)))} style={{ fontSize: large ? 26 : 16 }} readOnly={p.locked} value={p.text}
-            onChange={e => edit({ ...draft, critic: undefined, paragraphs: draft.paragraphs.map(item => item.id === p.id ? { ...p, text: e.target.value } : item) })} />
-          {!p.locked && <button className="wb-rewrite" aria-expanded={rewriteId === p.id} onClick={() => { setRewriteId(rewriteId === p.id ? null : p.id); setFeedback(""); }}>只改这一段</button>}
-          {rewriteId === p.id && !p.locked && <div style={sectionStyle}><label>修改意见<textarea rows={2} placeholder="精简、结论前置、改为：…，或输入要补充的口播原句" value={feedback} onChange={e => setFeedback(e.target.value)} /></label>
-            <button className="wb-primary" disabled={!feedback.trim() || Boolean(busy)} onClick={() => rewrite(p)}>{busy || "提交单段重写"}</button></div>}
-        </section>)}</div><aside className="wb-panel wb-inspector"><div className="wb-tabs" role="tablist" aria-label="检查面板">
-          {["内容质检", "政策与院校参考"].map((name, i) => <button role="tab" aria-selected={i === tab} key={name} onClick={() => setTab(i)}>{name}</button>)}</div>
-          {tab === 0 ? <div role="tabpanel"><h2>{report.overallScore} / 100</h2><p>{report.passed ? "通过" : "待优化"}</p>
-            {apiConnected && <button className="wb-chip" disabled={!body.trim()} onClick={() => run("复核中…", async () => {
-              edit({ ...draft, critic: await checkRedlinesApi(draft.title, body) });
-            })}>{busy || "深度复核"}</button>}
-            {report.items.map(item => <div key={item.id} className="wb-check-item" data-status={item.status}><strong>{{ pass: "✓ 通过", warn: "△ 提醒", veto: "× 否决" }[item.status]} · {item.name}</strong><div>{item.detail}</div></div>)}
-            <button className="wb-rewrite" onClick={() => {
-              const paragraphs: ScriptParagraph[] = draft.paragraphs.map(p => p.locked ? p : { ...p, text: autoCleanAiStyle(p.text) });
-              if (paragraphs.some((p, i) => p.text !== draft.paragraphs[i].text)) snapshot({ ...draft, paragraphs, critic: undefined });
-              else onNotify?.("没有需要清理的书面语或 AI 报幕词");
-            }}>智能清理书面语与 AI 味</button></div> : <div role="tabpanel"><Findings items={draft.officialFindings ?? findings} /></div>}
-        </aside></div></>}
-    {drawer && <ArchitectureDrawer architecture={drawer} onClose={() => setDrawer(null)} onSelect={() => { setArchitecture(drawer.id); setDrawer(null); }} />}
+
+    {step === 1 && <>
+      <div className="wb-arch-toolbar">
+        <div>
+          <h1 style={{ margin: "0 0 6px" }}>选择文稿架构（支持多选）</h1>
+          <p>选题：<strong>{topic}</strong> · 已选 <strong>{selectedArchs.length}</strong> 个架构，将分别生成 <strong>{selectedArchs.length}</strong> 篇独立终稿</p>
+        </div>
+        <div className="wb-chips">
+          <button className="wb-chip" onClick={() => setSelectedArchs(ARCHITECTURES.map(a => a.id))}>全选 5 种</button>
+          <button className="wb-chip" onClick={() => setSelectedArchs([recommendedArchId])}>仅选推荐</button>
+        </div>
+      </div>
+
+      <div className="wb-architectures">
+        {ARCHITECTURES.map(a => {
+          const checked = selectedArchs.includes(a.id);
+          return <article key={a.id} className="wb-architecture-card" aria-pressed={checked}
+            style={{ cursor: "pointer" }}
+            onClick={() => setSelectedArchs(prev => toggle(prev, a.id))}>
+            <div className="wb-arch-card-head">
+              <span className="wb-arch-check" aria-hidden="true">{checked && <Check size={13} />}</span>
+              {a.id === recommendedArchId && <span className="wb-arch-badge">推荐</span>}
+            </div>
+            <h3 style={{ margin: "4px 0 6px" }}>{a.name}</h3>
+            <p style={{ margin: "0 0 12px", color: "var(--text-secondary)", fontSize: 13 }}>{a.tagline}</p>
+            <div className="wb-chips" onClick={e => e.stopPropagation()}>
+              <button className="wb-chip" aria-pressed={checked} onClick={() => setSelectedArchs(prev => toggle(prev, a.id))}>
+                {checked ? "已勾选" : "勾选"}
+              </button>
+              <button className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => setDrawer(a)}>查看示例</button>
+            </div>
+          </article>;
+        })}
+      </div>
+
+      <div className="wb-chips" style={{ justifyContent: "space-between" }}>
+        <button className="wb-chip" onClick={() => setStep(0)}>← 返回修改选题</button>
+        <button className="wb-primary" disabled={!selectedArchs.length} onClick={startBatchGeneration}>
+          <Sparkles size={16} />
+          直接生成 {selectedArchs.length} 篇口播稿 →
+        </button>
+      </div>
+    </>}
+
+    {step === 2 && <>
+      <div className="wb-batch-header">
+        <div className="wb-batch-tabs" role="tablist" aria-label="已选架构文稿切换">
+          {orderedTabArchIds.map(aid => {
+            const item = batchItems.find(b => b.architecture_id === aid);
+            const doc = docsByArch[aid];
+            const label = item?.architecture_name || doc?.architectureName || ARCHITECTURES.find(a => a.id === aid)?.name || aid;
+            const status = item?.status || (doc ? "done" : "running");
+            return <button key={aid} role="tab" className="wb-batch-tab" aria-selected={activeArchId === aid}
+              onClick={() => { setActiveArchId(aid); setReviseOpen(false); }}>
+              <span>{label}</span>
+              {status === "running" || status === "queued"
+                ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} />
+                : status === "done" ? <Check size={14} color="var(--status-success)" /> : <span style={{ color: "var(--status-error)" }}>!</span>}
+            </button>;
+          })}
+        </div>
+        <div className="wb-chips">
+          <button className="wb-chip" onClick={() => setStep(1)}>切换/增选架构</button>
+          <button className="wb-chip" onClick={() => setStep(0)}>新建选题</button>
+        </div>
+      </div>
+
+      {anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
+        <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
+          正在由 {activeModel || "gemini-4-neon-high"} 并行创作中（全高配深度思考单篇约 3～4 分钟，先写完的架构可立即点击上方标签阅读和编辑）
+        </div>
+        {batchItems.map(item => <div key={item.architecture_id} className="wb-batch-progress-row">
+          <span><strong>{item.architecture_name}</strong></span>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span className="wb-batch-stage-pill" data-status={item.status}>{item.stage}</span>
+            <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
+              {formatDurationClock(item.elapsed_seconds)}
+            </span>
+          </div>
+        </div>)}
+      </div>}
+
+      {!activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
+        <div className="wb-script-card">
+          <div className="wb-script-card-head">
+            <span className="wb-script-style-label">本稿架构：{activeBatchItem.architecture_name} · {activeModel || "gemini-4-neon-high"}</span>
+          </div>
+          <div className="wb-empty" style={{ padding: "72px 24px" }}>
+            <p style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
+              {activeBatchItem.stage}…
+            </p>
+            <p style={{ margin: 0, color: "var(--text-muted)" }}>
+              已运行 {formatDurationClock(activeBatchItem.elapsed_seconds)} · 正在按「单线因果大纲 → 同会话 V3.1 活人终稿」流程创作
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!activeDoc && activeBatchItem?.status === "error" && (
+        <div className="wb-script-card">
+          <div className="wb-empty" style={{ padding: "56px 24px", color: "var(--status-error)" }}>
+            <p style={{ fontWeight: 600, margin: "0 0 8px" }}>{activeBatchItem.architecture_name} 生成失败</p>
+            <p style={{ margin: "0 0 16px", fontSize: 13 }}>{activeBatchItem.error}</p>
+            <button className="wb-primary" onClick={startBatchGeneration}>重新生成</button>
+          </div>
+        </div>
+      )}
+
+      {activeDoc && report && <>
+        <article className="wb-script-card">
+          <header className="wb-script-card-head">
+            <span className="wb-script-style-label">
+              本稿架构：{activeDoc.architectureName} · {activeDoc.activeModel || activeModel || "Gemini 4 Neon"}
+            </span>
+            <div className="wb-script-head-actions">
+              <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>
+                {exporting ? "导出中…" : "导出 Word"}
+              </button>
+              <button type="button" className="wb-script-soft-btn" disabled={revising}
+                onClick={() => setReviseOpen(prev => !prev)}>
+                {revising ? "修改中…" : "修改此稿"}
+              </button>
+            </div>
+          </header>
+
+          {reviseOpen && <div className="wb-script-revise-bar">
+            <input autoFocus value={reviseInput}
+              placeholder="输入对本稿的修改意见，例如：语气更犀利一点、结尾改成针对大三跨申同学、删掉某句…"
+              onChange={e => setReviseInput(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleRevise(); }} />
+            <button type="button" className="wb-primary" style={{ minHeight: 38 }}
+              disabled={!reviseInput.trim() || revising} onClick={handleRevise}>
+              {revising ? "精修中…" : "确认修改"}
+            </button>
+          </div>}
+
+          <div className="wb-script-card-body">
+            <div className="wb-script-meta-row">
+              <span>{report.stats.charCount} 字</span>
+              <span className="wb-script-save-state" data-dirty={!activeDoc.saved}>
+                {activeDoc.saved ? "已保存" : "未保存修改"}
+              </span>
+            </div>
+
+            <input className="wb-script-title-input" aria-label="文稿标题" value={activeDoc.title}
+              placeholder="输入标题"
+              onChange={e => updateActiveDoc({ title: e.target.value, saved: false })} />
+
+            <textarea className="wb-script-body-textarea" aria-label="口播稿正文" value={activeDoc.body}
+              rows={Math.max(12, Math.min(28, activeDoc.body.split("\n").length + 4))}
+              placeholder="直接在此处自由修改口播稿内容…"
+              onChange={e => updateActiveDoc({ body: e.target.value, saved: false })} />
+
+            <div className="wb-script-duration">参考时长约 {report.stats.estimatedSeconds} 秒</div>
+          </div>
+
+          <footer className="wb-script-card-foot">
+            <div className="wb-script-foot-left">
+              <button type="button" className="wb-script-ghost-btn" onClick={handleCopyFull}>
+                <Copy size={15} />复制全文
+              </button>
+              <button type="button" className="wb-script-ghost-btn"
+                disabled={activeDoc.title === activeDoc.originalTitle && activeDoc.body === activeDoc.originalBody}
+                onClick={handleRestore}>
+                <RotateCcw size={15} />恢复版本
+              </button>
+            </div>
+            <button type="button" className="wb-script-save-btn" data-dirty={!activeDoc.saved}
+              disabled={saving || !onSaveToHistory || !activeDoc.body.trim()}
+              onClick={handleSave}>
+              {saving ? "保存中…" : "保存口播稿"}
+            </button>
+          </footer>
+        </article>
+
+        <section className="wb-safety-bar" data-alert={hardSafetyItems.length > 0}>
+          <div className="wb-safety-summary">
+            <span style={{ color: hardSafetyItems.length ? "var(--status-error)" : "var(--status-success)", fontWeight: 600 }}>
+              {hardSafetyItems.length === 0
+                ? "✓ 安全体检通过 · 未发现小红书违禁词、AI 报幕词、旧口癖或未落地资料承诺"
+                : `⚠ 安全提醒 · 发现 ${hardSafetyItems.length} 项硬红线需留意（仅高亮提示，不打回重写）`}
+            </span>
+            <div className="wb-chips">
+              {hardSafetyItems.some(i => i.id === "style") && (
+                <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
+                  const cleaned = autoCleanAiStyle(activeDoc.body);
+                  if (cleaned !== activeDoc.body) {
+                    updateActiveDoc({ body: cleaned, saved: false });
+                    onNotify?.("已一键清理书面套话与 AI 报幕词");
+                  }
+                }}>一键清理 AI 词</button>
+              )}
+            </div>
+          </div>
+
+          {hardSafetyItems.length > 0 && <div className="wb-safety-hits">
+            {hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).map((hit, idx) => (
+              <span key={idx} className="wb-safety-tag">{hit}</span>
+            ))}
+          </div>}
+
+          <details style={{ marginTop: 8, fontSize: 13, color: "var(--text-secondary)" }}>
+            <summary style={{ cursor: "pointer" }}>展开体检明细与官网核验参考（{activeDoc.officialFindings.length}）</summary>
+            <div style={{ marginTop: 8 }}>
+              {report.items.map(item => (
+                <div key={item.id} className="wb-check-item" data-status={item.status}>
+                  <strong>{{ pass: "✓ 通过", warn: "△ 参考", veto: "⚠ 提醒" }[item.status]} · {item.name}</strong>
+                  <div>{item.detail}</div>
+                </div>
+              ))}
+              {activeDoc.officialFindings.length > 0 && <div style={{ marginTop: 10 }}>
+                <strong>政策与院校官网参考</strong>
+                {activeDoc.officialFindings.map(item => (
+                  <div key={item.url} style={{ marginTop: 6 }}>
+                    <a href={item.url} target="_blank" rel="noreferrer">{item.domain}</a> · {item.summary}
+                  </div>
+                ))}
+              </div>}
+            </div>
+          </details>
+        </section>
+      </>}
+    </>}
+
+    {drawer && <ArchitectureDrawer architecture={drawer} onClose={() => setDrawer(null)}
+      onSelect={() => {
+        setSelectedArchs(prev => prev.includes(drawer.id) ? prev : [...prev, drawer.id]);
+        setDrawer(null);
+      }} />}
   </section>;
 }
