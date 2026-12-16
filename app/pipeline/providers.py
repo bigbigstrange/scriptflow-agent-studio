@@ -24,6 +24,18 @@ DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium"
 DEFAULT_GEMINI_WRITER_MODEL = "gemini-4-hydrogen"
 DEFAULT_GEMINI_THINKING_LEVEL = "MEDIUM"
 V31_STYLE_ANCHORS_PATH = Path(__file__).resolve().parents[1] / "assets" / "v31_style_anchors.json"
+GOLDEN_CONVERSATIONAL_ANCHOR_PATH = Path(__file__).resolve().parents[1] / "assets" / "golden_conversational_anchor.json"
+
+
+def load_conversational_anchor(topic: str = "") -> str | None:
+    data = json.loads(GOLDEN_CONVERSATIONAL_ANCHOR_PATH.read_text(encoding="utf-8"))
+    topic_cf = topic.casefold()
+    if any(keyword.casefold() in topic_cf for keyword in data["avoid_keywords"]):
+        return None
+    return (
+        "【首选活人聊天语感标杆（学习这种零书面词、不绕弯、大白话面对面聊天的节奏与松弛感，严禁照抄内容）】\n"
+        f"{data['title']}\n{data['body']}"
+    )
 
 
 def load_v31_style_anchors(topic: str = "") -> list[str]:
@@ -88,15 +100,53 @@ def _golden_benchmark_lines(kb: KnowledgeBase) -> list[str]:
     benchmarks = kb.golden_benchmarks
     return [
         *benchmarks.anti_cliche_rules,
-        "正文写足 650-850 字左右，案例讲清背景与结果，不塞与选题无关的政策条目。",
-        "一题一收尾。以下标杆仅示范怎样从决策卡点写到私信动作：",
+        "正文严格控制在 720-820 字，硬上限 850 字，案例讲清背景与结果，不塞与选题无关的政策条目。",
+        "一题一收尾。以下标杆仅示范怎样从核心纠结点写到私信动作：",
         *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
           for item in benchmarks.topic_specific_ending_examples),
         benchmarks.ending_anti_copy_rule,
     ]
 
 
-def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle) -> str:
+def _direct_architecture(request: TopicRequest, research: MergedResearchBundle, kb: KnowledgeBase):
+    insight = next((i for i in kb.get_contrarian_insights()
+                    if i.insight_id in research.matched_insight_ids), None)
+    arch_id = request.preferred_architecture or (
+        insight.recommended_architecture if insight else "onion_four_layers"
+    )
+    return next(a for a in kb.xiaolin.architectures if a.id == arch_id)
+
+
+def _compact_xiaolin_context(kb: KnowledgeBase, architecture_id: str) -> str:
+    patterns = kb.xiaolin
+    arch = next(a for a in patterns.architectures if a.id == architecture_id)
+    dictionary = patterns.de_ai_oral_dictionary
+    return json.dumps({
+        "architecture": arch.model_dump(include={"id", "name", "best_for_study_abroad", "stages"}),
+        "hooks": [hook.name for hook in patterns.hooks],
+        "bridges": [bridge.name for bridge in patterns.bridges],
+        "de_ai_oral_dictionary": {
+            "banned_written_connectors": dictionary.banned_written_connectors,
+            "connector_replacements": dictionary.connector_replacements,
+            "dialog_particles": dictionary.dialog_particles,
+            "roleplay_rules": dictionary.roleplay_rules[:2],
+        },
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_research_for_writer(research: MergedResearchBundle) -> str:
+    return json.dumps({
+        "topic": research.topic,
+        "country_codes": research.country_codes,
+        "school_ids": research.school_ids,
+        "live_evidences": [e.snippet[:320] for e in research.live_evidences[:6]],
+        "research_notes": research.research_notes,
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def build_writer_system_prompt(
+    kb: KnowledgeBase, research: MergedResearchBundle, selected_architecture_id: str | None = None,
+) -> str:
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
     style = kb.style_and_redlines
@@ -106,14 +156,15 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     ]
     lines = [
         "小Lin说是唯一底层叙事方法论。吸收其7钩子、6承接桥、5架构、呼吸阀与去AI词表的逻辑，但严禁把框架术语念进正文。",
-        kb.xiaolin.model_dump_json(),
+        _compact_xiaolin_context(kb, selected_architecture_id) if selected_architecture_id
+        else kb.xiaolin.model_dump_json(),
         "【标题生成逻辑（严格少于 20 字 + 严格对齐正文）】title 字段（含标点）必须严格少于 20 字（最多 19 字）！保持强冲突、强数据反差或强悬念疑问，抓眼球、一眼扫完，不要把“XX同学注意”塞进标题，更不要写成 20 字以上的长标题。若标题包含数字或分层概念（如“3笔账/4个细节”），正文必须严丝合缝对应。",
         "【正文开头规则（约70%圈人群 + 100%说清语境）】攻略、选校、门槛、避坑类选题（约70%稿件）正文前 1-2 句直接点明受众群体（如学历背景、目标地区或阶段）；热点反差类可灵活切入，但必须交代清楚具体留学语境（绝不抛无上下文术语）。首句 25 字内给痛点、数字或反差，第 2-3 句亮明判断，严禁寒暄铺垫。",
-        "【去废话、防原地复读、段间咬合不跳戏】结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；严禁使用家长听不懂的圈内谐音黑话（如“全聚德”，直接说“全被拒了”）；同一观点讲透就推进，严禁先正经解释五六句再另起一段用比喻把同一件事复读一遍；全篇最多引用 1～2 个最贴题真实案例，严禁堆到 3 个案例，严禁报菜名式连念一大串学校全称；**段与段之间必须首尾咬合、钩链衔接**——每段第 1 句必须接住上一段末尾的关键词或痛点自然推进，严禁各讲各的、空降新话题或只用“说到这儿/反过来”硬切；中后段必须保持高互动感与代入感，严禁退化成干巴巴的操作清单。",
+        "【去废话、防原地复读、段间咬合不跳戏】开头 3 句说完后第 2 段直接进第一个新事实、严禁回头复述开头，结尾前严禁另起一段复读前文要点，全程大白话杜绝书面分析词。结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；严禁使用家长听不懂的圈内谐音黑话（如“全聚德”，直接说“全被拒了”）；同一观点讲透就推进，严禁先正经解释五六句再另起一段用比喻把同一件事复读一遍；全篇最多引用 1～2 个最贴题真实案例，严禁堆到 3 个案例，严禁报菜名式连念一大串学校全称；**段与段之间必须首尾咬合、钩链衔接**——每段第 1 句必须接住上一段末尾的关键词或痛点自然推进，严禁各讲各的、空降新话题或只用“说到这儿/反过来”硬切；中后段必须保持高互动感与代入感，严禁退化成干巴巴的操作清单。",
         "【比喻按需使用 & 语气张弛交叉】案例和数据本身够直观时直接讲人话，不硬凑比喻。语气上让犀利偏硬的评判句（如“真不是这样！”“招生官一眼就能看穿！”）与资深顾问聊天的笃定温和语气交叉出现，有张有弛；严禁使用“我跟你说哈”“没关系哈”“听起来有点抽象”等油腻尬演口癖。",
         "【本硕口径与数据出处严谨（内部护栏，不无端念出）】同一条稿件不把美本标化（如SAT）与申硕背景无过渡硬混；仅在确实涉及跨学段对比时才点明，纯申硕稿严禁突兀念出“美本看SAT”，纯美本稿严禁突兀念出“申硕看GRE”；严格区分校方/政府公开数据与行业往季录取样本，且检索到的本地知识库素材只选用与本段有直接因果关系的事实，严禁为了凑素材硬塞跑题的回报率或无关数据。",
-        "【自然呼吸口播与去 AI 感】正文控制在 650-850 字左右（上限不超过 950 字），长短句自然顺口，拒绝机械碎片电报体，像真人顾问面对镜头聊天，避免书面分析腔和三段式排比。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。",
-        "【极简差异化服务结尾与私信留资】结尾控制在 2-3 句以内，做到一题一收尾（紧扣本篇具体决策卡点定制私信动作，不套同一句万能模板），直接衔接公司真实留学服务并自然引导私信留资。仅当下方列出了已交付现货资料时才可提对应资料表，否则严禁承诺送任何未落地的表格或清单。",
+        "【自然呼吸口播与去 AI 感】正文严格控制在 720-820 字（硬上限 850 字，全文 4-5 个自然段），严禁写超 850 字，长短句自然顺口，拒绝机械碎片电报体，像真人顾问面对镜头聊天，避免书面分析腔和三段式排比。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。",
+        "【极简差异化服务结尾与私信留资】结尾控制在 2-3 句以内，做到一题一收尾（紧扣本篇核心纠结点定制私信动作，不套同一句万能模板），直接衔接公司真实留学服务并自然引导私信留资。仅当下方列出了已交付现货资料时才可提对应资料表，否则严禁承诺送任何未落地的表格或清单。",
         f"李颖博士固定称谓与履历锚点：统一以“老师 / 李颖博士”（{persona.years_experience}年经验，高端留学规划）出镜，严禁自称“学姐/学长”；履历锚点为{'、'.join(persona.academic_credentials)}（浙大保送、NTU全奖硕、Vandy全奖博），不必背诵完整履历，也不要每篇都在前 4 句机械硬塞“我做高端留学规划9年”，可按语境自然带出经验或融进案例里，避免连看几条套路化。",
         "写法隔离：严禁出现 Bonjour、笨猪、关注李博士获得更多留学干货、免费送iPad、推荐商业预科。",
         "执行 official_live_overrides_local。已核验最新官网事实：" + _official_facts(research),
@@ -137,10 +188,11 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
             [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
         ),
         *_golden_benchmark_lines(kb),
-        "只引用下列真实案例；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
+        "只引用下列真实案例，严禁自行编造“去年有个XX同学”等未列出的虚构学生个案（无匹配案例时改用“打个比方/假设有两位同学”说明）；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
         *(m.model_dump_json() for m in deliverable_magnets),
-        *(i.model_dump_json() for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
+        *(i.model_dump_json(exclude={"recommended_architecture"} if selected_architecture_id else None)
+          for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
     ])
     return "\n".join(lines)
 
@@ -612,7 +664,8 @@ class GeminiScriptProvider:
         return " ".join(self._generate_text(prompt, system_instruction, 60000).splitlines()).strip()
 
     def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
-                  research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel) -> _Output:
+                  research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel,
+                  selected_architecture_id: str | None = None) -> _Output:
         if not self.api_key:
             raise RuntimeError("Gemini 写稿需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
         from google import genai
@@ -625,10 +678,10 @@ class GeminiScriptProvider:
             response_schema["properties"].pop("resolved_facts")
         response = generate_with_fallback(
             self._client, self.model,
-            contents="\n".join([instruction, request.model_dump_json(), research.model_dump_json(),
+            contents="\n".join([instruction, request.model_dump_json(), _compact_research_for_writer(research),
                                 *(i.model_dump_json() for i in inputs)]),
             config=types.GenerateContentConfig(
-                system_instruction=build_writer_system_prompt(kb, research),
+                system_instruction=build_writer_system_prompt(kb, research, selected_architecture_id=selected_architecture_id),
                 thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
             ),
@@ -665,16 +718,12 @@ class GeminiScriptProvider:
 
     def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
                              kb: KnowledgeBase) -> ScriptOutline:
-        insight = next((i for i in kb.get_contrarian_insights()
-                        if i.insight_id in research.matched_insight_ids), None)
-        arch_id = request.preferred_architecture or (
-            insight.recommended_architecture if insight else "onion_four_layers"
-        )
+        arch_id = _direct_architecture(request, research, kb).id
         outline = self._generate(
             ScriptOutline,
             f"严格使用架构 {arch_id}，一步产出最优短句开篇钩子（option_id='A'，opening_3s_text<=22字、bridge_sentence<=24字、core_conclusion_sentence<=24字，不套用“别再以为”模板）"
             "与严密单线因果大纲：精选 3～4 个强相关硬核事实与最多 1～2 个贴题真实案例（严禁塞 3 个、严禁报菜名），段间首尾咬合，同一观点不复读。",
-            request, research, kb,
+            request, research, kb, selected_architecture_id=arch_id,
         )
         if outline.architecture_id != arch_id or outline.selected_hook.option_id != "A":
             outline = outline.model_copy(update={
@@ -700,7 +749,26 @@ class GeminiScriptProvider:
             "4) 开头人设与破题必须多样化（严禁每篇固定用“别再以为……”+“我做高端留学规划9年”模板，经验自然融进语境或案例里），犀利短评与顾问笃定语气交叉，穿插 1～2 句咨询室真实提问，严禁自称学姐/学长及油腻口癖；"
             "5) 前三句沿用选定短句钩子与判断，全文 650–850 字，一题一收尾不承诺未落地资料表，严禁念出任何框架报幕词。"
             + anchor_block,
-            request, research, kb, outline,
+            request, research, kb, outline, selected_architecture_id=outline.architecture_id,
+        )
+
+    def write_direct_draft(self, request: TopicRequest, research: MergedResearchBundle,
+                           kb: KnowledgeBase) -> ScriptDraftInput:
+        arch = _direct_architecture(request, research, kb)
+        conv_anchor = load_conversational_anchor(request.topic)
+        v31_anchors = load_v31_style_anchors(request.topic)
+        anchors = [conv_anchor, *v31_anchors[:1]] if conv_anchor else v31_anchors[:2]
+        instruction = (
+            f"本篇采用{arch.name}，阶段顺序为 {' -> '.join(arch.stages)}。"
+            "在内部中等思考中先完成单线因果构思，精选 3～4 个强相关事实与最多 1～2 个真实案例，"
+            "直接输出完整 ScriptDraftInput 终稿。前三个非空行依次写短句钩子、承接句、核心判断。"
+            "正文严格控制在 720–820 字（硬上限 850 字）、4–5 个自然段；开头 3 句抛完矛盾与判断后第 2 段直接上硬事实不回头复述；每个观点只说一遍绝不绕弯，结尾前不另起总结段复读前文；完全按首选活人聊天标杆的大白话口吻面对镜头说话，严禁书面分析词。"
+            "执行全部 V1.4 写稿规则，一题一收尾。参照以下标杆的语感和逐句断行节奏，"
+            "绝大多数句子 12–22 字，严禁照抄范稿的具体案例或内容。"
+        )
+        return self._generate(
+            ScriptDraftInput, "\n\n".join([instruction, *anchors]),
+            request, research, kb, selected_architecture_id=arch.id,
         )
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
