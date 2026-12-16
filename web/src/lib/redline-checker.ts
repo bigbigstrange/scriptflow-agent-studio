@@ -15,6 +15,7 @@ export interface RedlineReport {
   items: RedlineCheckItem[];
   stats: {
     charCount: number;
+    titleCharCount: number;
     estimatedSeconds: number;
     longSentenceCount: number;
     longSentenceRatio: number;
@@ -25,7 +26,7 @@ const spokenAlternatives: Record<string, string> = {
   首先: "先说个事", 其次: "再看", 此外: "还有",
   综上所述: "说白了", 值得一提的是: "还有个细节", 值得注意的是: "注意啊",
   不仅如此: "这还没完", 总而言之: "说到底", 层面: "这块", 赋能: "帮一把", 格局: "眼界",
-  全聚德: "全被拒了", 心里咯噔一下: "按本篇场景现造互动提问",
+  全聚德: "全被拒了", 心里咯噔一下: "按本篇场景现造互动提问", 你现在翻开成绩单看一眼: "按本篇场景现造互动提问",
   Bonjour: "咱们开聊", 笨猪: "朋友",
 };
 const oldScriptBanPhrases = ["关注李博士获得更多留学干货", "关注李颖博士获得更多留学干货"];
@@ -109,7 +110,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     passed: hardAlertCount === 0,
     vetoCount: hardAlertCount,
     items,
-    stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4), longSentenceCount, longSentenceRatio },
+    stats: { charCount, titleCharCount: titleChars, estimatedSeconds: Math.ceil(charCount / 4), longSentenceCount, longSentenceRatio },
   };
 }
 

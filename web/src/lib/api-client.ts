@@ -287,11 +287,12 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string): RedlineReport {
+export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string, title = ""): RedlineReport {
   const charCount = report.metrics.total_chars ?? Array.from(text.replace(/\s/g, "")).length;
+  const titleCharCount = Array.from(title.replace(/\s/g, "")).length;
   return {
     overallScore: report.overall_score, passed: report.passed, vetoCount: report.veto_count,
-    stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4),
+    stats: { charCount, titleCharCount, estimatedSeconds: Math.ceil(charCount / 4),
       longSentenceCount: report.metrics.long_sentence_count, longSentenceRatio: report.metrics.long_sentence_ratio },
     items: report.scorecards.map(card => ({
       id: redlineIds[card.redline_id], name: card.name,

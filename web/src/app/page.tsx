@@ -137,7 +137,7 @@ export default function WorkbenchPage() {
 
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     kbCategories={kbOverview?.categories}
-    apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode}
+    apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode} activeModel={activeModel}
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
