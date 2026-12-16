@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ARCHITECTURES, SAMPLE_BAD_DRAFT } from "@/data/preview-data";
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
-import { checkRedlinesApi, mapBackendCriticToRedlineReport, type BackendCriticReport } from "@/lib/api-client";
+import { checkRedlinesApi, copyTextToClipboard, mapBackendCriticToRedlineReport, type BackendCriticReport } from "@/lib/api-client";
 
 const v1 = ARCHITECTURES.find(item => item.id === "onion_four_layers")!;
 const statusLabels = { pass: "通过", warn: "待优化", veto: "否决" };
@@ -32,12 +32,8 @@ export function RedlineCheckerView({ onNotify, apiConnected }: { onNotify: (mess
   }
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText([title, body].filter(Boolean).join("\n\n"));
-      onNotify("已复制");
-    } catch {
-      onNotify("浏览器未允许复制，请选中文稿手动复制");
-    }
+    const copied = await copyTextToClipboard([title, body].filter(Boolean).join("\n\n"));
+    onNotify(copied ? "已复制" : "浏览器未允许复制，请选中文稿手动复制");
   }
 
   return <section className="wb-content">

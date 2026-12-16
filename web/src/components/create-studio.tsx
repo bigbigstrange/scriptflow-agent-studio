@@ -10,7 +10,7 @@ import {
 } from "@/data/preview-data";
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
 import {
-  exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
+  copyTextToClipboard, createClientId, exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
   type ApiMode, type BatchItemState, type CostUsage, type StoredScriptRecordPayload,
 } from "@/lib/api-client";
 import "@/styles/workbench.css";
@@ -292,7 +292,7 @@ function StudioSession({
           for (const item of job.items) {
             if (item.status === "done" && item.script && !next[item.architecture_id]) {
               next[item.architecture_id] = {
-                id: crypto.randomUUID(),
+                id: createClientId(),
                 architectureId: item.script.architecture_id,
                 architectureName: item.script.architecture_name,
                 title: item.script.title,
@@ -385,7 +385,7 @@ function StudioSession({
           ? paragraphsToBody(preset.paragraphs)
           : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n我做高端留学规划9年，今天按「${arch.name}」的思路帮你把这笔账算清楚。\n\n把你的本科院校、均分和目标专业私信发我，我帮你做一次背景评估和定校诊断。`;
         localDocs[aid] = {
-          id: crypto.randomUUID(),
+          id: createClientId(),
           architectureId: aid,
           architectureName: arch.name,
           title: topic.trim(),
@@ -487,12 +487,8 @@ function StudioSession({
 
   async function handleCopyFull() {
     if (!activeDoc) return;
-    try {
-      await navigator.clipboard.writeText(`${activeDoc.title.trim()}\n\n${activeDoc.body.trim()}`);
-      onNotify?.("已复制全文");
-    } catch {
-      onNotify?.("浏览器未允许自动复制，请手动全选复制");
-    }
+    const copied = await copyTextToClipboard(`${activeDoc.title.trim()}\n\n${activeDoc.body.trim()}`);
+    onNotify?.(copied ? "已复制全文" : "浏览器未允许自动复制，请手动全选复制");
   }
 
   function handleRestore() {
