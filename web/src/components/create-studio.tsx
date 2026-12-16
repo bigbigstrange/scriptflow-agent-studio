@@ -57,36 +57,36 @@ function resolveMicroSteps(item: BatchItemState): Array<{ label: string; state: 
   const stage = item.stage || "";
   if (item.status === "done") {
     return [
-      { label: "✓ 01 官网与知识库检索", state: "done" },
-      { label: "✓ 02 单线因果大纲", state: "done" },
-      { label: "✓ 03 V1.4 活人终稿", state: "done" },
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "✓ 02 梳理大纲", state: "done" },
+      { label: "✓ 03 生成口播稿", state: "done" },
     ];
   }
   if (item.status === "error") {
     return [
-      { label: "01 官网与知识库检索", state: "done" },
-      { label: "02 单线因果大纲", state: "done" },
+      { label: "01 检索资料", state: "done" },
+      { label: "02 梳理大纲", state: "done" },
       { label: "! 生成中断", state: "error" },
     ];
   }
   if (/终稿|正文|撰写|润色/.test(stage)) {
     return [
-      { label: "✓ 01 官网与知识库检索", state: "done" },
-      { label: "✓ 02 单线因果大纲", state: "done" },
-      { label: "● 03 V1.4 活人终稿", state: "active" },
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "✓ 02 梳理大纲", state: "done" },
+      { label: "● 03 生成口播稿", state: "active" },
     ];
   }
   if (/大纲/.test(stage)) {
     return [
-      { label: "✓ 01 官网与知识库检索", state: "done" },
-      { label: "● 02 单线因果大纲", state: "active" },
-      { label: "○ 03 V1.4 活人终稿", state: "pending" },
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "● 02 梳理大纲", state: "active" },
+      { label: "○ 03 生成口播稿", state: "pending" },
     ];
   }
   return [
-    { label: "● 01 官网与知识库检索", state: "active" },
-    { label: "○ 02 单线因果大纲", state: "pending" },
-    { label: "○ 03 V1.4 活人终稿", state: "pending" },
+    { label: "● 01 检索资料", state: "active" },
+    { label: "○ 02 梳理大纲", state: "pending" },
+    { label: "○ 03 生成口播稿", state: "pending" },
   ];
 }
 
@@ -399,8 +399,6 @@ function StudioSession({
   const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
   const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title) : null;
   const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
-  const warnSafetyItems = report ? report.items.filter(item => item.status === "warn") : [];
-  const safetyState = hardSafetyItems.length ? "alert" : warnSafetyItems.length ? "warn" : "pass";
 
   function updateActiveDoc(patch: Partial<EditableDoc>) {
     setDocsByArch(prev => {
@@ -539,9 +537,8 @@ function StudioSession({
 
     {step === 0 && <>
       <header className="wb-home-hero">
-        <div className="wb-home-kicker">V1.4 活人规则已启用 · 标题严格 &lt; 20 字</div>
         <h1>今天，想创作什么？</h1>
-        <p>输入留学主题 → 多选文稿架构 → 由 {activeModel || "gemini-4-hydrogen-medium"} 直接生成可编辑终稿。</p>
+        <p>输入留学选题，选择架构，一键生成可编辑口播稿</p>
       </header>
       <div className="wb-format-switch" role="group" aria-label="创作方式">
         <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
@@ -573,7 +570,6 @@ function StudioSession({
           </>}
         </div>}
         <div className="wb-intake-actions">
-          <small>主力引擎：{activeModel || "gemini-4-hydrogen-medium"}（支持多架构并行出稿）</small>
           <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
         </div>
       </div>
@@ -657,7 +653,7 @@ function StudioSession({
 
       {anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
         <div style={{ fontWeight: 600, fontSize: 12.5, color: "var(--text-primary)" }}>
-          正在由 {activeModel || "gemini-4-hydrogen-medium"} 并行创作中（单篇约 2～3 分钟，先写完的架构可立即点击上方标签审稿编辑）
+          正在并行生成中，先完成的架构可点击上方标签提前审稿
         </div>
         {batchItems.map(item => <div key={item.architecture_id} className="wb-batch-progress-row">
           <div className="wb-batch-progress-meta">
@@ -680,14 +676,14 @@ function StudioSession({
       {!activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
         <div className="wb-script-card">
           <div className="wb-script-card-head">
-            <span className="wb-script-style-label">本稿架构：{activeBatchItem.architecture_name} · {activeModel || "gemini-4-hydrogen-medium"}</span>
+            <span className="wb-script-style-label"><strong>{activeBatchItem.architecture_name}</strong></span>
           </div>
           <div className="wb-empty" style={{ padding: "72px 24px" }}>
-            <p style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
+            <p style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
               {activeBatchItem.stage}…
             </p>
-            <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              已运行 {formatDurationClock(activeBatchItem.elapsed_seconds)} · 正在按「单线因果大纲 → 同会话 V3.1 活人终稿」流程创作
+            <p style={{ margin: 0, color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 12.5 }}>
+              已运行 {formatDurationClock(activeBatchItem.elapsed_seconds)}
             </p>
           </div>
         </div>
@@ -704,63 +700,27 @@ function StudioSession({
       )}
 
       {activeDoc && report && <>
-        <section className="wb-safety-bar" data-state={safetyState}>
+        {hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
           <div className="wb-safety-summary">
-            <span style={{
-              color: safetyState === "alert" ? "var(--status-error)" : safetyState === "warn" ? "var(--status-waiting)" : "var(--status-success)",
-              fontWeight: 600,
-            }}>
-              {safetyState === "pass"
-                ? `✓ 5ms 规则体检通过 · 0 违禁 · 0 黑话 · 标题 ${report.stats.titleCharCount}/19 字`
-                : safetyState === "alert"
-                  ? `⚠ 安全提醒 · 发现 ${hardSafetyItems.length} 项硬红线需留意（仅高亮提示，不打回重写）`
-                  : `△ V1.4 规则提示 · ${warnSafetyItems.map(item => item.detail).join(" ")}`}
+            <span style={{ color: "var(--status-error)", fontWeight: 600 }}>
+              违禁词提醒：{hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).join("、")}
             </span>
-            <div className="wb-chips">
-              {hardSafetyItems.some(i => i.id === "style") && (
-                <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
-                  const cleaned = autoCleanAiStyle(activeDoc.body);
-                  if (cleaned !== activeDoc.body) {
-                    updateActiveDoc({ body: cleaned, saved: false });
-                    onNotify?.("已一键清理书面套话与 AI 报幕词");
-                  }
-                }}>一键清理 AI 词</button>
-              )}
-              <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11.5 }}>V1.4</span>
-            </div>
+            {hardSafetyItems.some(i => i.id === "style") && (
+              <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
+                const cleaned = autoCleanAiStyle(activeDoc.body);
+                if (cleaned !== activeDoc.body) {
+                  updateActiveDoc({ body: cleaned, saved: false });
+                  onNotify?.("已一键清理");
+                }
+              }}>一键清理</button>
+            )}
           </div>
-
-          {hardSafetyItems.length > 0 && <div className="wb-safety-hits">
-            {hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).map((hit, idx) => (
-              <span key={idx} className="wb-safety-tag">{hit}</span>
-            ))}
-          </div>}
-
-          <details style={{ marginTop: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
-            <summary style={{ cursor: "pointer" }}>展开体检明细与官网核验参考（{activeDoc.officialFindings.length}）</summary>
-            <div style={{ marginTop: 8 }}>
-              {report.items.map(item => (
-                <div key={item.id} className="wb-check-item" data-status={item.status}>
-                  <strong>{{ pass: "✓ 通过", warn: "△ 参考", veto: "⚠ 提醒" }[item.status]} · {item.name}</strong>
-                  <div>{item.detail}</div>
-                </div>
-              ))}
-              {activeDoc.officialFindings.length > 0 && <div style={{ marginTop: 10 }}>
-                <strong>政策与院校官网参考</strong>
-                {activeDoc.officialFindings.map(item => (
-                  <div key={item.url} style={{ marginTop: 6 }}>
-                    <a href={item.url} target="_blank" rel="noreferrer">{item.domain}</a> · {item.summary}
-                  </div>
-                ))}
-              </div>}
-            </div>
-          </details>
-        </section>
+        </section>}
 
         <article className="wb-script-card">
           <header className="wb-script-card-head">
             <span className="wb-script-style-label">
-              <strong>{activeDoc.architectureName}</strong> · <span style={{ fontFamily: "var(--font-mono)" }}>{activeDoc.activeModel || activeModel || "gemini-4-hydrogen-medium"}</span>
+              <strong>{activeDoc.architectureName}</strong>
             </span>
             <div className="wb-script-head-actions">
               <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>

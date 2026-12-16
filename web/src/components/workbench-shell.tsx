@@ -144,11 +144,9 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 }
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
-  apiConnected, hasGeminiKey, apiMode = "auto", activeModel, onChangeApiMode, kbCategories }: WorkbenchShellProps) {
+  apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories }: WorkbenchShellProps) {
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
-  const engineLabel = apiConnected
-    ? (live ? `${activeModel || "gemini-4-hydrogen-medium"} · V1.4` : "演示模式")
-    : "本地模式";
+  const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [expanded, setExpanded] = useState(true);
