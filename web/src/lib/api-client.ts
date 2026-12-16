@@ -80,6 +80,9 @@ export interface MemberUpdatePayload {
 export type AuditAction = "generate_script" | "revise_script" | "save_script" | "delete_script" | "export_docx" | "upload_kb";
 export interface AuditLogRecord {
   id: string;
+  has_content?: boolean;
+  topic?: string;
+  script_body?: string;
   timestamp: string;
   date: string;
   month: string;
@@ -386,6 +389,8 @@ export function fetchAuditLogs(filters: {
   }
   return json<AuditLogsResponse>("/api/audit/logs" + (params.size ? "?" + params : ""));
 }
+export const fetchAuditLogDetail = (recordId: string) =>
+  json<AuditLogRecord>("/api/audit/logs/" + encodeURIComponent(recordId));
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
 export const fetchKbCategories = () => json<KBOverview>("/api/kb/categories");
 export const syncKb = () => json<KBOverview>("/api/kb/sync", "POST");

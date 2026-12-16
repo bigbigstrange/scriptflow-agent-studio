@@ -57,6 +57,8 @@ class AuditLogRecord(BaseModel):
     action: AuditAction
     action_label: str
     title: str = ""
+    topic: str = ""
+    script_body: str = ""
     architecture_id: str = ""
     architecture_name: str = ""
     elapsed_seconds: float = 0.0
@@ -184,6 +186,10 @@ class AuditStore:
         with self._lock:
             return sorted(self._read(), key=lambda record: record.timestamp, reverse=True)
 
+    def get_record(self, record_id: str) -> AuditLogRecord | None:
+        with self._lock:
+            return next((r for r in self._read() if r.id == record_id), None)
+
     def query(self, date_from: str | None = None, date_to: str | None = None,
               operator: str | None = None, action: str | None = None, limit: int = 200) -> dict:
         records = self.list_records()
@@ -201,4 +207,5 @@ class AuditStore:
             summary[f"{key}_cost_usd"] = round(sum(r.cost_usd for r in group), 6)
         return {"summary": summary,
                 "operators": sorted({r.operator_name or r.client_ip for r in records if (r.operator_name or r.client_ip)}),
-                "records": [r.model_dump() for r in filtered[:max(0, limit)]]}
+                "records": [r.model_dump(exclude={"script_body"}) | {"has_content": bool(r.script_body.strip())}
+                            for r in filtered[:max(0, limit)]]}

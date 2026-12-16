@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { fetchAuditLogs, type AuditAction, type AuditLogsResponse } from "@/lib/api-client";
+import { useEffect, useRef, useState } from "react";
+import {
+  copyTextToClipboard, fetchAuditLogDetail, fetchAuditLogs,
+  type AuditAction, type AuditLogRecord, type AuditLogsResponse,
+} from "@/lib/api-client";
 
 const actions: Record<AuditAction, string> = {
   generate_script: "生成文稿", revise_script: "修改此稿", save_script: "保存文稿",
@@ -31,6 +34,42 @@ export function AuditLogView({ onNotify }: { onNotify?: (message: string) => voi
   const [data, setData] = useState<AuditLogsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [selectedRecord, setSelectedRecord] = useState<AuditLogRecord | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const selectedId = selectedRecord?.id;
+
+  function openRecordDetail(record: AuditLogRecord) {
+    setSelectedRecord(record);
+    setDetailLoading(true);
+    setDetailError("");
+  }
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog || !selectedId) return;
+    let current = true;
+    dialog.showModal();
+    fetchAuditLogDetail(selectedId).then(detail => {
+      if (current) setSelectedRecord(detail);
+    }).catch((reason: unknown) => {
+      if (current) setDetailError(reason instanceof Error ? reason.message : "操作详情加载失败");
+    }).finally(() => {
+      if (current) setDetailLoading(false);
+    });
+    return () => {
+      current = false;
+      dialog.close();
+    };
+  }, [selectedId]);
+
+  async function copyFullText() {
+    if (!selectedRecord?.script_body) return;
+    const text = [selectedRecord.title, selectedRecord.script_body].filter(Boolean).join("\n\n");
+    const copied = await copyTextToClipboard(text);
+    onNotify?.(copied ? "已复制全文" : "浏览器未允许复制，请选中正文手动复制");
+  }
 
   useEffect(() => {
     let current = true;
@@ -86,11 +125,15 @@ export function AuditLogView({ onNotify }: { onNotify?: (message: string) => voi
     <div className="wb-table-wrap">
       <table className="wb-table" aria-label="操作记录">
         <thead><tr>{["时间", "同事 / 内网 IP", "动作", "选题 / 标题", "架构", "耗时", "本次花费"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-        <tbody>{!loading && data?.records.map(record => <tr key={record.id}>
+        <tbody>{!loading && data?.records.map(record => <tr key={record.id} className="wb-audit-row"
+          onClick={() => openRecordDetail(record)}>
           <td><time dateTime={record.timestamp}>{new Date(record.timestamp).toLocaleString("zh-CN")}</time></td>
           <td>{record.operator_name || "未命名成员"}<div className="wb-audit-sub">{record.client_ip}</div></td>
           <td><span className="wb-audit-action-pill">{record.action_label}</span></td>
-          <td>{record.title || "—"}{record.detail && <div className="wb-audit-sub" title={record.detail}>
+          <td><button type="button" className="wb-audit-title-btn" aria-haspopup="dialog">
+            {record.title || record.topic || "查看详情"}
+            {record.has_content && <span className="wb-audit-has-doc">查看稿件</span>}
+          </button>{record.detail && <div className="wb-audit-sub" title={record.detail}>
             {record.detail.length > 48 ? record.detail.slice(0, 48) + "…" : record.detail}
           </div>}</td>
           <td>{record.architecture_name || record.architecture_id || "—"}</td>
@@ -102,5 +145,42 @@ export function AuditLogView({ onNotify }: { onNotify?: (message: string) => voi
         : error ? <div className="wb-empty" role="alert">{error}</div>
         : !data?.records.length && <div className="wb-empty" role="status">没有符合筛选条件的操作记录</div>}
     </div>
+    {selectedRecord && <dialog ref={dialogRef} className="wb-dialog wb-drawer wb-audit-drawer"
+      aria-label="操作记录详情" onCancel={() => setSelectedRecord(null)}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right ||
+            event.clientY < box.top || event.clientY > box.bottom) setSelectedRecord(null);
+      }}>
+      <header>
+        <div className="wb-audit-head">
+          <span className="wb-audit-action-pill">{selectedRecord.action_label}</span>
+          <button type="button" className="wb-icon-btn" aria-label="关闭操作详情"
+            onClick={() => setSelectedRecord(null)}>×</button>
+        </div>
+        <time dateTime={selectedRecord.timestamp}>{new Date(selectedRecord.timestamp).toLocaleString("zh-CN")}</time>
+        <div>{selectedRecord.operator_name || "未命名成员"} · {selectedRecord.client_ip}</div>
+      </header>
+      <div className="wb-audit-drawer-meta">
+        <div>架构　{selectedRecord.architecture_name || selectedRecord.architecture_id || "—"}</div>
+        <div>耗时　{selectedRecord.elapsed_seconds.toFixed(1)} 秒</div>
+        <div>本次花费　{cny(selectedRecord.cost_cny)} / ${selectedRecord.cost_usd.toFixed(6)}</div>
+        <div>Token　输入 {selectedRecord.input_tokens} / 输出 {selectedRecord.output_tokens} / 思考 {selectedRecord.thoughts_tokens}</div>
+        <div>原选题　{selectedRecord.topic || "—"}</div>
+      </div>
+      <h2>{selectedRecord.title || "稿件正文"}</h2>
+      <div className="wb-audit-drawer-body">
+        {detailLoading ? <span role="status">正在加载正文…</span>
+          : detailError ? <span role="alert">{detailError}</span>
+          : selectedRecord.script_body?.trim() ? selectedRecord.script_body
+          : "该条记录生成于文稿快照上线前，暂无留存正文（之后所有新生成/修改/保存的文稿均会自动留存全文）"}
+      </div>
+      <footer className="wb-audit-drawer-foot">
+        <button type="button" className="wb-primary" onClick={copyFullText}
+          disabled={detailLoading || !!detailError || !selectedRecord.script_body?.trim()}>复制全文</button>
+        <button type="button" className="wb-chip" onClick={() => setSelectedRecord(null)}>关闭</button>
+      </footer>
+    </dialog>}
   </section>;
 }

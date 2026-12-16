@@ -564,6 +564,22 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
         return audit.query(date_from, date_to, operator, action, limit)
 
+    @api.get("/api/audit/logs/{record_id}")
+    def audit_log_detail(record_id: str, request: Request):
+        if not extract_actor(request, accounts).is_admin:
+            raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
+        record = audit.get_record(record_id)
+        if record is None:
+            raise HTTPException(404, "找不到该条操作记录")
+        detail = record.model_dump()
+        if not record.script_body.strip() and record.title:
+            latest = next((script for script in HistoryStore(history_path).list_scripts()
+                           if script.title == record.title), None)
+            if latest is not None:
+                detail["script_body"] = _body(latest.paragraphs)
+        detail["has_content"] = bool(detail["script_body"].strip())
+        return detail
+
     @api.get("/api/meta")
     def meta():
         return dict(
@@ -659,6 +675,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     "critic_report": result.critic_report.model_dump(),
                 }
                 log_action(actor, "generate_script", item.started_at, title=script_payload["title"],
+                           topic=inputs.topic, script_body=body_text,
                            architecture_id=item.architecture_id, usage=script_payload["cost_usage"])
                 with batch_lock:
                     item.script = script_payload
@@ -698,6 +715,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=new_title, body=new_body))
         log_action(extract_actor(request, accounts), "revise_script", started, title=new_title,
+                   script_body=new_body,
                    architecture_id=inputs.architecture_id or "", usage=cost_usage, detail=inputs.instruction[:200])
         return {
             "title": new_title,
@@ -758,6 +776,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         cost_usage = tracker.summary().model_dump()
         log_action(extract_actor(request, accounts), "generate_script", started, title=final.title or inputs.topic,
+                   topic=inputs.topic, script_body=final.body,
                    architecture_id=session.router.architecture_id, usage=cost_usage)
         return dict(title=final.title, architecture_id=session.router.architecture_id,
                     cost_usage=cost_usage,
@@ -777,6 +796,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         item.text, cost_usage = _rewrite_text(item, inputs, kb, mode)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=inputs.title, body=_body(inputs.paragraphs)))
         log_action(extract_actor(request, accounts), "revise_script", started, title=inputs.title,
+                   script_body=_body(inputs.paragraphs),
                    usage=cost_usage, detail=inputs.instruction[:200])
         return dict(paragraphs=inputs.paragraphs, rewritten_paragraph_id=item.id, mode_used=mode,
                     critic_report=report, cost_usage=cost_usage)
@@ -792,6 +812,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         filename = quote((inputs.title or "口播稿") + ".docx", safe="")
         document = _document(inputs, report)
         log_action(extract_actor(request, accounts), "export_docx", started, title=inputs.title,
+                   topic=inputs.topic, script_body=_body(inputs.paragraphs),
                    architecture_id=inputs.architecture_id)
         return Response(document,
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -806,6 +827,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         saved = HistoryStore(history_path).upsert_script(record)
         log_action(extract_actor(request, accounts), "save_script", started, title=saved.title,
+                   topic=saved.topic, script_body=_body(saved.paragraphs),
                    architecture_id=saved.architectureId, detail=f"V{saved.currentVersion}")
         return saved
 
@@ -817,6 +839,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         if not store.delete_script(script_id):
             raise HTTPException(404, "找不到历史文稿")
         log_action(extract_actor(request, accounts), "delete_script", started, title=prior.title if prior else script_id,
+                   topic=prior.topic if prior else "", script_body=_body(prior.paragraphs) if prior else "",
                    architecture_id=prior.architectureId if prior else "")
         return {"deleted": True}
 

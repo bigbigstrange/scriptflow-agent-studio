@@ -133,3 +133,35 @@ def test_lan_admin_login_cookie_and_switch_back_to_member(client, monkeypatch):
 
     forged = client.get("/api/audit/logs", headers={"Cookie": "link_admin_session=fake"})
     assert forged.status_code == 403
+
+
+def test_audit_log_detail_returns_script_body_and_blocks_member(client):
+    topic = "英国留学申请"
+    response = client.post("/api/generate-batch", headers=MEMBER, json={
+        "mode": "mock", "topic": topic, "architecture_ids": ["onion_four_layers"],
+    })
+    assert response.status_code == 200, response.text
+    job = response.json()
+    deadline = time.monotonic() + 15
+    while job["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        job = client.get(f"/api/generate-batch/{job['job_id']}", headers=MEMBER).json()
+    assert job["status"] == "done", job
+    body = job["items"][0]["script"]["body"]
+    assert body.strip()
+
+    logs = client.get("/api/audit/logs")
+    assert logs.status_code == 200
+    record, = logs.json()["records"]
+    assert record["has_content"] is True
+    assert "script_body" not in record
+
+    path = f"/api/audit/logs/{record['id']}"
+    response = client.get(path)
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["script_body"] == body
+    assert detail["topic"] == topic
+    assert detail["has_content"] is True
+    assert client.get(path, headers=MEMBER).status_code == 403
+    assert client.get("/api/audit/logs/missing").status_code == 404
