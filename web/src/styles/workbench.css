@@ -376,6 +376,16 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
 .wb-meta-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .wb-title-counter { color: var(--status-success); }
 .wb-title-counter[data-over="true"] { color: var(--status-waiting); font-weight: 600; }
+.wb-cost-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  font-weight: 600;
+}
 .wb-script-save-state { font-family: var(--font-sans); color: var(--status-success); }
 .wb-script-save-state[data-dirty="true"] { color: var(--status-waiting); font-weight: 600; }
 .wb-script-title-input {

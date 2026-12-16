@@ -11,7 +11,7 @@ import {
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
 import {
   exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
-  type ApiMode, type BatchItemState, type StoredScriptRecordPayload,
+  type ApiMode, type BatchItemState, type CostUsage, type StoredScriptRecordPayload,
 } from "@/lib/api-client";
 import "@/styles/workbench.css";
 
@@ -40,6 +40,8 @@ interface EditableDoc {
   originalBody: string;
   conversationId?: string | null;
   officialFindings: OfficialFinding[];
+  costCny?: number;
+  costUsage?: CostUsage;
   modeUsed?: string;
   activeModel?: string;
   saved: boolean;
@@ -110,6 +112,34 @@ function formatDurationClock(seconds: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatCny(cny: number): string {
+  if (!Number.isFinite(cny) || cny <= 0) return "¥0.00 元";
+  return `¥${cny.toFixed(cny < 0.01 ? 4 : 2)} 元`;
+}
+
+function formatCostTooltip(usage?: CostUsage): string | undefined {
+  if (usage && usage.total_tokens > 0) {
+    return `输入 ${usage.input_tokens.toLocaleString()} tokens · 输出含思考 ${(usage.output_tokens + usage.thoughts_tokens).toLocaleString()} tokens · 约 $${usage.cost_usd.toFixed(4)}`;
+  }
+  return undefined;
+}
+
+function mergeCostUsage(prev?: CostUsage, added?: CostUsage): CostUsage | undefined {
+  if (!added) return prev;
+  if (!prev) return added;
+  return {
+    ...added,
+    input_tokens: prev.input_tokens + added.input_tokens,
+    cached_input_tokens: prev.cached_input_tokens + added.cached_input_tokens,
+    output_tokens: prev.output_tokens + added.output_tokens,
+    thoughts_tokens: prev.thoughts_tokens + added.thoughts_tokens,
+    total_tokens: prev.total_tokens + added.total_tokens,
+    cost_usd: prev.cost_usd + added.cost_usd,
+    cost_cny: Number((prev.cost_cny + added.cost_cny).toFixed(4)),
+    call_count: prev.call_count + added.call_count,
+  };
 }
 
 export function ArchitectureDrawer({ architecture, onClose, onSelect }: {
@@ -222,6 +252,7 @@ function StudioSession({
         originalBody: bodyText,
         officialFindings: loadedScript.officialFindings || [],
         modeUsed: loadedScript.modeUsed,
+        costCny: loadedScript.costCny ?? undefined,
         saved: true,
       },
     };
@@ -271,6 +302,8 @@ function StudioSession({
                 conversationId: item.script.conversation_id,
                 officialFindings: item.script.official_findings || [],
                 modeUsed: item.script.mode_used,
+                costCny: item.script.cost_usage?.cost_cny,
+                costUsage: item.script.cost_usage,
                 activeModel: item.script.active_model || job.active_model,
                 saved: false,
               };
@@ -292,10 +325,11 @@ function StudioSession({
           setJobId(null);
           const doneCount = job.items.filter(i => i.status === "done").length;
           const errCount = job.items.filter(i => i.status === "error").length;
+          const totalCost = job.total_cost_cny ?? 0;
           if (doneCount > 0 && errCount === 0) {
-            onNotify?.(`已完成 ${doneCount} 篇口播稿生成`);
+            onNotify?.(`已完成 ${doneCount} 篇口播稿生成` + (totalCost > 0 ? `，本次共花费 ${formatCny(totalCost)}` : ""));
           } else if (doneCount > 0 && errCount > 0) {
-            onNotify?.(`已完成 ${doneCount} 篇，${errCount} 篇失败`);
+            onNotify?.(`已完成 ${doneCount} 篇，${errCount} 篇失败` + (totalCost > 0 ? `（已生成部分花费 ${formatCny(totalCost)}）` : ""));
           } else {
             onNotify?.("生成失败，请检查错误信息后重试");
           }
@@ -433,11 +467,17 @@ function StudioSession({
         title: res.title,
         body: res.body,
         conversationId: res.conversation_id ?? activeDoc.conversationId,
+        costCny: res.cost_usage
+          ? Number(((activeDoc.costCny ?? 0) + res.cost_usage.cost_cny).toFixed(4))
+          : activeDoc.costCny,
+        costUsage: mergeCostUsage(activeDoc.costUsage, res.cost_usage),
         saved: false,
       });
       setReviseInput("");
       setReviseOpen(false);
-      onNotify?.("已按修改意见精修完成");
+      onNotify?.(res.cost_usage && res.cost_usage.cost_cny > 0
+        ? `已按修改意见精修完成（本次修改花费 ${formatCny(res.cost_usage.cost_cny)}）`
+        : "已按修改意见精修完成");
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : "修改失败，请重试");
     } finally {
@@ -484,6 +524,7 @@ function StudioSession({
         criticScore: safety.overallScore,
         criticPassed: safety.passed,
         modeUsed: activeDoc.modeUsed || apiMode,
+        costCny: activeDoc.costCny,
         updatedAt: new Date().toISOString(),
       };
       await onSaveToHistory(record);
@@ -663,6 +704,9 @@ function StudioSession({
               <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
                 {formatDurationClock(item.elapsed_seconds)}
               </span>
+              {item.status === "done" && (item.script?.cost_usage?.cost_cny ?? 0) > 0 && (
+                <span>花费 {formatCny(item.script!.cost_usage!.cost_cny)}</span>
+              )}
             </div>
           </div>
           <div className="wb-micro-steps">
@@ -765,6 +809,10 @@ function StudioSession({
                 </span>
                 <span>·</span>
                 <span>约 {report.stats.estimatedSeconds} 秒</span>
+                {activeDoc.costCny != null && (activeDoc.costCny > 0 || activeDoc.modeUsed === "live") && <>
+                  <span>·</span>
+                  <span className="wb-cost-badge" title={formatCostTooltip(activeDoc.costUsage)}>本次花费 {formatCny(activeDoc.costCny)}</span>
+                </>}
               </div>
               <span className="wb-script-save-state" data-dirty={!activeDoc.saved}>
                 {activeDoc.saved ? "已保存" : "未保存修改"}

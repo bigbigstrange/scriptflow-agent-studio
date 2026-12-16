@@ -89,7 +89,21 @@ export interface KBReferenceItem {
   relative_path: string;
   rule_note: string;
 }
+export interface CostUsage {
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  thoughts_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  cost_cny: number;
+  usd_to_cny_rate: number;
+  call_count: number;
+  model: string;
+  thinking_level: string;
+}
 export interface PrepareHooksResponse {
+  cost_usage?: CostUsage;
   kb_references?: KBReferenceItem[];
   session_id: string;
   mode_used: EngineMode;
@@ -105,6 +119,7 @@ export interface GenerateBatchPayload extends TopicFields {
   architecture_ids: string[];
 }
 export interface BatchGeneratedScript {
+  cost_usage?: CostUsage;
   title: string;
   body: string;
   architecture_id: string;
@@ -126,6 +141,8 @@ export interface BatchItemState {
   script?: BatchGeneratedScript | null;
 }
 export interface BatchJobResponse {
+  total_cost_cny?: number;
+  total_cost_usd?: number;
   job_id: string;
   topic: string;
   mode_used: EngineMode;
@@ -142,6 +159,7 @@ export interface ReviseScriptPayload {
   mode?: ApiMode;
 }
 export interface ReviseScriptResponse {
+  cost_usage?: CostUsage;
   title: string;
   body: string;
   conversation_id?: string | null;
@@ -157,6 +175,7 @@ export interface GenerateScriptPayload extends TopicFields {
   lock_opening?: boolean;
 }
 export interface GenerateScriptResponse {
+  cost_usage?: CostUsage;
   title: string;
   architecture_id: string;
   architecture_name: string;
@@ -174,6 +193,7 @@ export interface RewriteParagraphPayload {
   mode?: ApiMode;
 }
 export interface RewriteParagraphResponse {
+  cost_usage?: CostUsage;
   paragraphs: ScriptParagraph[];
   rewritten_paragraph_id: string;
   mode_used: EngineMode;
@@ -204,6 +224,7 @@ export interface BackendCriticReport {
   rewrite_instructions: string[];
 }
 export interface StoredScriptRecordPayload extends HistoryScript {
+  costCny?: number | null;
   topic?: string;
   countries?: string[];
   schools?: string[];
