@@ -93,8 +93,10 @@ class AuditStore:
     def _read(self) -> list[AuditLogRecord]:
         if not self.path.exists():
             return []
-        return [AuditLogRecord.model_validate(item)
-                for item in json.loads(self.path.read_text(encoding="utf-8"))]
+        text = self.path.read_text(encoding="utf-8-sig").strip()
+        if not text:
+            return []
+        return [AuditLogRecord.model_validate(item) for item in json.loads(text)]
 
     def record(self, actor: ActorContext, action: AuditAction, **fields) -> AuditLogRecord:
         now = datetime.now().astimezone()
