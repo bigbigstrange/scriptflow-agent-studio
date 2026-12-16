@@ -1,0 +1,141 @@
+"""请求身份识别与本地操作审计。"""
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from typing import Literal
+from urllib.parse import unquote
+from uuid import uuid4
+
+from fastapi import Request
+from pydantic import BaseModel
+
+
+AuditAction = Literal["generate_script", "revise_script", "save_script", "delete_script",
+                      "export_docx", "upload_kb"]
+ACTION_LABELS = {
+    "generate_script": "生成文稿",
+    "revise_script": "修改此稿",
+    "save_script": "保存文稿",
+    "delete_script": "删除文稿",
+    "export_docx": "导出 Word",
+    "upload_kb": "上传知识库",
+}
+
+
+class ActorContext(BaseModel):
+    role: Literal["admin", "member"]
+    is_admin: bool
+    client_ip: str
+    operator_name: str
+
+
+class AuditLogRecord(BaseModel):
+    id: str
+    timestamp: str
+    date: str
+    month: str
+    role: Literal["admin", "member"]
+    client_ip: str
+    operator_name: str
+    action: AuditAction
+    action_label: str
+    title: str = ""
+    architecture_id: str = ""
+    architecture_name: str = ""
+    elapsed_seconds: float = 0.0
+    cost_cny: float = 0.0
+    cost_usd: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thoughts_tokens: int = 0
+    status: str = "success"
+    detail: str = ""
+
+
+def _normalize_ip(raw: str) -> str:
+    return raw.strip().strip("[]").lower().removeprefix("::ffff:")
+
+
+def _hostname(authority: str) -> str:
+    host = authority.strip().lower()
+    name, sep, port = host.rpartition(":")
+    if sep and port.isdigit() and (host.count(":") == 1 or name.endswith("]")):
+        host = name
+    return host.removeprefix("[").removesuffix("]")
+
+
+def extract_actor(request: Request) -> ActorContext:
+    peer_ip = _normalize_ip(request.client.host if request.client else "")
+    client_ip = peer_ip
+    host = request.headers.get("host", "")
+    if peer_ip in {"127.0.0.1", "::1", "testclient"}:
+        forwarded_ip = request.headers.get("x-forwarded-for", "").rsplit(",", 1)[-1]
+        client_ip = (_normalize_ip(request.headers.get("x-real-client-ip", ""))
+                     or _normalize_ip(forwarded_ip) or peer_ip)
+        host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip() or host
+    is_admin = (client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}
+                and _hostname(host) in {"localhost", "127.0.0.1", "::1", "testserver", ""})
+    name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
+    return ActorContext(role="admin" if is_admin else "member", is_admin=is_admin,
+                        client_ip=client_ip, operator_name=name or ("管理员（本机）" if is_admin else ""))
+
+
+class AuditStore:
+    _lock = RLock()
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or Path(os.getenv("SCRIPTGEN_AUDIT_PATH") or ".local_data/audit_logs.json")
+
+    def _read(self) -> list[AuditLogRecord]:
+        if not self.path.exists():
+            return []
+        return [AuditLogRecord.model_validate(item)
+                for item in json.loads(self.path.read_text(encoding="utf-8"))]
+
+    def record(self, actor: ActorContext, action: AuditAction, **fields) -> AuditLogRecord:
+        now = datetime.now().astimezone()
+        record = AuditLogRecord(id=uuid4().hex, timestamp=now.isoformat(),
+                                date=now.date().isoformat(), month=now.strftime("%Y-%m"),
+                                role=actor.role, client_ip=actor.client_ip,
+                                operator_name=actor.operator_name, action=action,
+                                action_label=ACTION_LABELS[action], **fields)
+        with self._lock:
+            records = self._read()
+            records.append(record)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            stream = NamedTemporaryFile("w", encoding="utf-8", dir=self.path.parent, delete=False)
+            temp = Path(stream.name)
+            try:
+                with stream:
+                    json.dump([r.model_dump() for r in records], stream, ensure_ascii=False)
+                temp.replace(self.path)
+            finally:
+                temp.unlink(missing_ok=True)
+        return record
+
+    def list_records(self) -> list[AuditLogRecord]:
+        with self._lock:
+            return sorted(self._read(), key=lambda record: record.timestamp, reverse=True)
+
+    def query(self, date_from: str | None = None, date_to: str | None = None,
+              operator: str | None = None, action: str | None = None, limit: int = 200) -> dict:
+        records = self.list_records()
+        today = datetime.now().date().isoformat()
+        filtered = [r for r in records if (not date_from or r.date >= date_from)
+                    and (not date_to or r.date <= date_to)
+                    and (not operator or r.operator_name == operator)
+                    and (not action or r.action == action)]
+        summary = {}
+        for key, group in (("today", [r for r in records if r.date == today]),
+                           ("month", [r for r in records if r.month == today[:7]]),
+                           ("filtered", filtered)):
+            summary[f"{key}_count"] = len(group)
+            summary[f"{key}_cost_cny"] = round(sum(r.cost_cny for r in group), 4)
+            summary[f"{key}_cost_usd"] = round(sum(r.cost_usd for r in group), 6)
+        return {"summary": summary,
+                "operators": sorted({r.operator_name for r in records if r.operator_name}),
+                "records": [r.model_dump() for r in filtered[:max(0, limit)]]}

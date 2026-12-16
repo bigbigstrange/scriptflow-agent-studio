@@ -16,7 +16,7 @@ foreach ($listener in $listeners) {
         continue
     }
     $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $($owner.Id)").CommandLine
-    $servicePattern = if ($expectedName -eq 'python') { '\buvicorn\s+app\.server:app\b' } else { '[\\/]next[\\/]dist[\\/]bin[\\/]next"?\s+start\b' }
+    $servicePattern = if ($expectedName -eq 'python') { '\buvicorn\s+app\.server:app\b' } else { '([\\/]next[\\/]dist[\\/]bin[\\/]next"?\s+start\b|\bserver\.mjs\b)' }
     if ($commandLine -notmatch $servicePattern -or -not $commandLine) {
         Write-Warning "Skipped unidentified service on port $port (PID $($owner.Id))."
         continue
