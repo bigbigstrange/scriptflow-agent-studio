@@ -110,3 +110,26 @@ def test_all_six_actions_logged_and_summarized_for_admin(client, monkeypatch):
     assert (revision["input_tokens"], revision["output_tokens"], revision["thoughts_tokens"]) == (135, 22, 3)
     assert selected["summary"]["filtered_count"] == 1 and selected["summary"]["filtered_cost_cny"] == 0.1234
     assert client.get("/api/audit/logs", params={"operator": "另一位同事"}).json()["records"] == []
+
+
+def test_lan_admin_login_cookie_and_switch_back_to_member(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_PASSCODE", "secret-99")
+    client.headers.update(MEMBER)
+    assert client.get("/api/audit/logs").status_code == 403
+    denied = client.post("/api/auth/admin-login", json={"passcode": "wrong"})
+    assert denied.status_code == 401
+
+    login = client.post("/api/auth/admin-login", json={"passcode": "secret-99"})
+    assert login.status_code == 200
+    assert login.cookies.get("link_admin_session")
+    assert any(header.startswith("link_admin_session=") and "httponly" in header.lower()
+               for header in login.headers.get_list("set-cookie"))
+    assert client.get("/api/health").json()["is_admin"] is True
+    assert client.get("/api/audit/logs").status_code == 200
+
+    assert client.post("/api/auth/switch-member").status_code == 200
+    assert client.get("/api/health").json()["is_admin"] is False
+    assert client.get("/api/audit/logs").status_code == 403
+
+    forged = client.get("/api/audit/logs", headers={"Cookie": "link_admin_session=fake"})
+    assert forged.status_code == 403

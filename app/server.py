@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from uuid import uuid4
 
 import uvicorn
@@ -23,7 +23,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
-from app.audit_store import ActorContext, AuditAction, AuditStore, extract_actor
+from app.audit_store import (
+    ADMIN_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
+    extract_actor, issue_admin_token, verify_admin_passcode,
+)
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
@@ -42,6 +45,10 @@ from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialRes
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 Mode = Literal["auto", "live", "mock"]
+
+
+class AdminLogin(BaseModel):
+    passcode: str = Field(min_length=1)
 
 
 class TopicFields(BaseModel):
@@ -460,6 +467,27 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/auth/me")
     def auth_me(request: Request):
         return extract_actor(request).model_dump()
+
+    @api.post("/api/auth/admin-login")
+    def admin_login(inputs: AdminLogin, request: Request, response: Response):
+        if not verify_admin_passcode(inputs.passcode):
+            raise HTTPException(401, "管理员口令错误")
+        actor = extract_actor(request)
+        response.set_cookie(ADMIN_SESSION_COOKIE, issue_admin_token(), httponly=True,
+                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
+        response.delete_cookie(ROLE_OVERRIDE_COOKIE, path="/")
+        return dict(role="admin", is_admin=True, client_ip=actor.client_ip,
+                    operator_name=actor.operator_name or "管理员")
+
+    @api.post("/api/auth/switch-member")
+    def switch_member(request: Request, response: Response):
+        actor = extract_actor(request)
+        response.delete_cookie(ADMIN_SESSION_COOKIE, path="/")
+        response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
+                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
+        request_name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
+        return dict(role="member", is_admin=False, client_ip=actor.client_ip,
+                    operator_name=request_name)
 
     @api.get("/api/audit/logs")
     def audit_logs(request: Request, date_from: str | None = None, date_to: str | None = None,

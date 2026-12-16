@@ -1,5 +1,7 @@
 """请求身份识别与本地操作审计。"""
 
+import hashlib
+import hmac
 import json
 import os
 from datetime import datetime
@@ -13,6 +15,10 @@ from uuid import uuid4
 from fastapi import Request
 from pydantic import BaseModel
 
+
+ADMIN_SESSION_COOKIE = "link_admin_session"
+ROLE_OVERRIDE_COOKIE = "link_role_override"
+DEFAULT_ADMIN_PASSCODE = "link2026"
 
 AuditAction = Literal["generate_script", "revise_script", "save_script", "delete_script",
                       "export_docx", "upload_kb"]
@@ -68,6 +74,24 @@ def _hostname(authority: str) -> str:
     return host.removeprefix("[").removesuffix("]")
 
 
+def get_admin_passcode() -> str:
+    return os.getenv("ADMIN_PASSCODE", "").strip() or DEFAULT_ADMIN_PASSCODE
+
+
+def issue_admin_token(passcode: str | None = None) -> str:
+    code = get_admin_passcode() if passcode is None else passcode
+    key = f"{code}:{os.getenv('ADMIN_SESSION_SECRET', 'link-local-salt')}".encode()
+    return hmac.new(key, b"study-abroad-admin-v1", hashlib.sha256).hexdigest()
+
+
+def verify_admin_passcode(passcode: str) -> bool:
+    return hmac.compare_digest(passcode.strip().encode(), get_admin_passcode().encode())
+
+
+def verify_admin_token(token: str | None) -> bool:
+    return bool(token) and hmac.compare_digest(token.encode(), issue_admin_token().encode())
+
+
 def extract_actor(request: Request) -> ActorContext:
     peer_ip = _normalize_ip(request.client.host if request.client else "")
     client_ip = peer_ip
@@ -77,11 +101,17 @@ def extract_actor(request: Request) -> ActorContext:
         client_ip = (_normalize_ip(request.headers.get("x-real-client-ip", ""))
                      or _normalize_ip(forwarded_ip) or peer_ip)
         host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip() or host
-    is_admin = (client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}
-                and _hostname(host) in {"localhost", "127.0.0.1", "::1", "testserver", ""})
+    is_local_admin = (client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}
+                      and _hostname(host) in {"localhost", "127.0.0.1", "::1", "testserver", ""})
+    cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE) or request.headers.get("x-admin-token")
+    has_valid_admin_session = verify_admin_token(cookie_token)
+    member_override = request.cookies.get(ROLE_OVERRIDE_COOKIE) == "member"
+    is_admin = has_valid_admin_session or (is_local_admin and not member_override)
     name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
+    if is_admin and not name:
+        name = "管理员（本机）" if is_local_admin else "管理员"
     return ActorContext(role="admin" if is_admin else "member", is_admin=is_admin,
-                        client_ip=client_ip, operator_name=name or ("管理员（本机）" if is_admin else ""))
+                        client_ip=client_ip, operator_name=name)
 
 
 class AuditStore:
