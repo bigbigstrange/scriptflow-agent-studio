@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
   FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
-  Search, Settings, ShieldCheck, Sparkles, X,
+  Search, Settings, ShieldCheck, Sparkles, Users, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit";
+export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit" | "members";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -152,7 +152,11 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
   apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories,
   isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember }: WorkbenchShellProps) {
-  const pages = isAdmin ? [...basePages, { id: "audit", name: "操作记录与费用", icon: Activity } as const] : basePages;
+  const pages = isAdmin === true ? [
+    ...basePages,
+    { id: "audit", name: "操作记录与费用", icon: Activity },
+    { id: "members", name: "成员账号管理", icon: Users },
+  ] as const : basePages;
   const displayName = operatorName || (isAdmin ? "管理员" : "运营同事");
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
   const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";

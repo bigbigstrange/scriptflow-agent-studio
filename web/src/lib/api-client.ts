@@ -32,6 +32,9 @@ type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
 export interface HealthResponse {
+  member_login_required?: boolean;
+  username?: string;
+  authenticated_member?: boolean;
   role?: "admin" | "member";
   is_admin?: boolean;
   client_ip?: string;
@@ -46,10 +49,33 @@ export interface HealthResponse {
   cases_count: number;
 }
 export interface AuthMeResponse {
+  member_login_required?: boolean;
+  username?: string;
+  authenticated_member?: boolean;
   role: "admin" | "member";
   is_admin: boolean;
   client_ip: string;
   operator_name: string;
+}
+export interface MemberAccount {
+  id: string;
+  username: string;
+  display_name: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+export interface MemberCreatePayload {
+  username: string;
+  display_name?: string;
+  password: string;
+  enabled?: boolean;
+}
+export interface MemberUpdatePayload {
+  username?: string;
+  display_name?: string;
+  password?: string;
+  enabled?: boolean;
 }
 export type AuditAction = "generate_script" | "revise_script" | "save_script" | "delete_script" | "export_docx" | "upload_kb";
 export interface AuditLogRecord {
@@ -418,3 +444,12 @@ export function mapBackendCriticToRedlineReport(report: BackendCriticReport, tex
 
 export const loginAdmin = (passcode: string) => json<AuthMeResponse>('/api/auth/admin-login', 'POST', { passcode });
 export const switchToMember = () => json<AuthMeResponse>('/api/auth/switch-member', 'POST');
+export const loginMember = (username: string, password: string) =>
+  json<AuthMeResponse>("/api/auth/member-login", "POST", { username, password });
+export const fetchAdminMembers = () => json<{ members: MemberAccount[] }>("/api/admin/members");
+export const createAdminMember = (payload: MemberCreatePayload) =>
+  json<MemberAccount>("/api/admin/members", "POST", payload);
+export const updateAdminMember = (accountId: string, payload: MemberUpdatePayload) =>
+  json<MemberAccount>("/api/admin/members/" + encodeURIComponent(accountId), "PUT", payload);
+export const deleteAdminMember = (accountId: string) =>
+  json<{ deleted: boolean; id: string }>("/api/admin/members/" + encodeURIComponent(accountId), "DELETE");
