@@ -6,9 +6,10 @@ from typing import Any
 from app.assets_loader import KnowledgeBase, load_knowledge_base
 from app.pipeline.critic import ScriptCritic
 from app.pipeline.models import (
-    HookOptionId, MergedResearchBundle, PipelineRunResult, RouterOutput, TopicRequest,
+    HookOption, HookOptionId, MergedResearchBundle, OutlineSection, PipelineRunResult,
+    RouterOutput, ScriptOutline, TopicRequest,
 )
-from app.pipeline.providers import DeterministicMockScriptProvider, ScriptLLMProvider
+from app.pipeline.providers import DeterministicMockScriptProvider, ScriptLLMProvider, _direct_architecture
 from app.pipeline.researcher import LiveOfficialResearcher
 
 
@@ -70,7 +71,7 @@ class ScriptPipelineEngine:
         precomputed_research: MergedResearchBundle | None = None,
         progress_callback: Callable[[str], None] | None = None,
     ) -> PipelineRunResult:
-        """2步直出通道（已定架构专用）：共享调研 + 一步大纲与最优钩子 → 同会话直出终稿，省去白跑三钩子耗时。"""
+        """优先单次直出终稿，其他 provider 沿用大纲与写稿流程。"""
         if precomputed_research is not None:
             research = precomputed_research
         else:
@@ -78,20 +79,44 @@ class ScriptPipelineEngine:
                 progress_callback("正在检索官网与知识库资料")
             research = self.researcher.research(request, local_fact_overrides)
 
-        build_direct = getattr(self.provider, "build_direct_outline", None)
-        if not callable(build_direct):
-            router = self.provider.route_and_generate_hooks(request, research, self.kb)
-            return self.generate_from_hook(request, research, router, "A", progress_callback=progress_callback)
+        write_direct = getattr(self.provider, "write_direct_draft", None)
+        if callable(write_direct):
+            if progress_callback:
+                progress_callback("正在撰写口播终稿")
+            draft = write_direct(request, research, self.kb)
+            arch = _direct_architecture(request, research, self.kb)
+            lines = [line.strip() for line in draft.body.splitlines() if line.strip()]
+            opening, bridge, conclusion = (lines[:3] + ["", "", ""])[:3]
+            hook_a = HookOption(
+                option_id="A", hook_type_id="", bridge_type_id="", opening_3s_text=opening,
+                bridge_sentence=bridge, core_conclusion_sentence=conclusion, rationale="取自终稿开篇。",
+            )
+            outline = ScriptOutline(
+                architecture_id=arch.id, selected_hook=hook_a, core_metaphor="",
+                sections=[OutlineSection(stage_name=stage, goal=stage, key_facts_to_use=[],
+                                         metaphor_or_micro_hook="", target_emotion="") for stage in arch.stages],
+                ending_cta_strategy=lines[-1] if lines else "",
+            )
+            routing_rationale = "按选定架构直接成稿，钩子取自正文。"
+        else:
+            build_direct = getattr(self.provider, "build_direct_outline", None)
+            if not callable(build_direct):
+                router = self.provider.route_and_generate_hooks(request, research, self.kb)
+                return self.generate_from_hook(request, research, router, "A", progress_callback=progress_callback)
 
-        if progress_callback:
-            progress_callback("正在梳理单线大纲")
-        outline = build_direct(request, research, self.kb)
-        arch = next(a for a in self.kb.xiaolin.architectures if a.id == outline.architecture_id)
-        hook_a = outline.selected_hook.model_copy(update={"option_id": "A"})
+            if progress_callback:
+                progress_callback("正在梳理单线大纲")
+            outline = build_direct(request, research, self.kb)
+            arch = next(a for a in self.kb.xiaolin.architectures if a.id == outline.architecture_id)
+            hook_a = outline.selected_hook.model_copy(update={"option_id": "A"})
+            routing_rationale = "直出模式采用指定架构并一步产出最优开篇与大纲。"
+            if progress_callback:
+                progress_callback("正在撰写口播终稿")
+            draft = self.provider.write_draft(request, research, outline, self.kb)
         router = RouterOutput(
             architecture_id=arch.id,
             architecture_name=arch.name,
-            routing_rationale="直出模式采用指定架构并一步产出最优开篇与大纲。",
+            routing_rationale=routing_rationale,
             hook_options=[
                 hook_a,
                 hook_a.model_copy(update={"option_id": "B"}),
@@ -100,9 +125,6 @@ class ScriptPipelineEngine:
             recommended_case_ids=research.matched_case_ids[:2],
             recommended_magnet_id=research.recommended_magnet_id,
         )
-        if progress_callback:
-            progress_callback("正在撰写口播终稿")
-        draft = self.provider.write_draft(request, research, outline, self.kb)
         history = []
         rounds = 0
         while True:

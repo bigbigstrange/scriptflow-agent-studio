@@ -7,9 +7,13 @@ from fastapi.testclient import TestClient
 
 from app.assets_loader import load_knowledge_base
 from app.pipeline.cost_tracker import UsageTracker
+from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import TopicRequest
-from app.pipeline.providers import GeminiScriptProvider, RevisedScriptOutput
-from app.pipeline.researcher import LiveOfficialResearcher
+from app.pipeline.providers import (
+    GeminiScriptProvider, RevisedScriptOutput, build_writer_system_prompt, load_v31_style_anchors,
+)
+from app.pipeline.researcher import LiveOfficialResearcher, MockLiveSearchBackend
+from app.pipeline.writing_rules import build_v14_python_writing_rules
 from app.server import create_app
 
 
@@ -111,3 +115,51 @@ def test_batch_and_revise_endpoints_return_cost_usage():
             "target_paragraph_id": revised["paragraphs"][0]["id"], "instruction": "举个例子",
         })
         assert_mock_usage(rewritten)
+
+
+@pytest.fixture
+def direct_generation():
+    kb = load_knowledge_base()
+    request = TopicRequest(topic="澳洲MD115签证", target_countries=["AU"],
+                           preferred_architecture="ideal_model_plus_friction")
+    research = LiveOfficialResearcher(kb, MockLiveSearchBackend()).research(request)
+    response = SimpleNamespace(text='{"title":"签证排队看什么","body":"申请排在哪？\\n\\n先看适用范围。\\n再核对年份。"}',
+                               usage_metadata=USAGE)
+    generate = Mock(return_value=response)
+    provider = GeminiScriptProvider(api_key="test")
+    provider._client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+    result = ScriptPipelineEngine(kb=kb, provider=provider).run_direct(request, precomputed_research=research)
+    return kb, result, generate, provider.usage_tracker
+
+
+def test_slim_prompt_and_single_call_direct_draft(direct_generation):
+    kb, result, generate, tracker = direct_generation
+    generate.assert_called_once()
+    args = generate.call_args.kwargs
+    system = args["config"].system_instruction
+    assert len(build_writer_system_prompt(kb, result.research)) - len(system) >= 5000
+    assert result.outline.architecture_id == result.request.preferred_architecture
+    for arch in kb.xiaolin.architectures:
+        selected = arch.id == result.outline.architecture_id
+        assert (arch.id in system) == selected
+        assert (arch.name in system) == selected
+    for field in ("official_targets", "resolved_facts", "local_kb_references", "conflicts_found"):
+        assert f'"{field}"' not in args["contents"]
+    hook = result.outline.selected_hook
+    assert [hook.opening_3s_text, hook.bridge_sentence, hook.core_conclusion_sentence] == [
+        "申请排在哪？", "先看适用范围。", "再核对年份。",
+    ]
+    summary = tracker.summary()
+    assert summary.call_count == 1
+    assert summary.cost_cny > 0
+
+
+def test_direct_draft_preserves_v31_anchors_and_v14_rules(direct_generation):
+    _, result, generate, _ = direct_generation
+    args = generate.call_args.kwargs
+    system = args["config"].system_instruction
+    assert "V1.4 Python 固化写稿硬规则" in system
+    assert all(rule in system for rule in build_v14_python_writing_rules())
+    assert "一题一收尾" in args["contents"]
+    anchors = load_v31_style_anchors(result.request.topic)
+    assert anchors and all(anchor in args["contents"] for anchor in anchors)

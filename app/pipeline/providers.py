@@ -96,7 +96,45 @@ def _golden_benchmark_lines(kb: KnowledgeBase) -> list[str]:
     ]
 
 
-def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle) -> str:
+def _direct_architecture(request: TopicRequest, research: MergedResearchBundle, kb: KnowledgeBase):
+    insight = next((i for i in kb.get_contrarian_insights()
+                    if i.insight_id in research.matched_insight_ids), None)
+    arch_id = request.preferred_architecture or (
+        insight.recommended_architecture if insight else "onion_four_layers"
+    )
+    return next(a for a in kb.xiaolin.architectures if a.id == arch_id)
+
+
+def _compact_xiaolin_context(kb: KnowledgeBase, architecture_id: str) -> str:
+    patterns = kb.xiaolin
+    arch = next(a for a in patterns.architectures if a.id == architecture_id)
+    dictionary = patterns.de_ai_oral_dictionary
+    return json.dumps({
+        "architecture": arch.model_dump(include={"id", "name", "best_for_study_abroad", "stages"}),
+        "hooks": [hook.name for hook in patterns.hooks],
+        "bridges": [bridge.name for bridge in patterns.bridges],
+        "de_ai_oral_dictionary": {
+            "banned_written_connectors": dictionary.banned_written_connectors,
+            "connector_replacements": dictionary.connector_replacements,
+            "dialog_particles": dictionary.dialog_particles,
+            "roleplay_rules": dictionary.roleplay_rules[:2],
+        },
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_research_for_writer(research: MergedResearchBundle) -> str:
+    return json.dumps({
+        "topic": research.topic,
+        "country_codes": research.country_codes,
+        "school_ids": research.school_ids,
+        "live_evidences": [e.snippet[:320] for e in research.live_evidences[:6]],
+        "research_notes": research.research_notes,
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def build_writer_system_prompt(
+    kb: KnowledgeBase, research: MergedResearchBundle, selected_architecture_id: str | None = None,
+) -> str:
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
     style = kb.style_and_redlines
@@ -106,7 +144,8 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
     ]
     lines = [
         "小Lin说是唯一底层叙事方法论。吸收其7钩子、6承接桥、5架构、呼吸阀与去AI词表的逻辑，但严禁把框架术语念进正文。",
-        kb.xiaolin.model_dump_json(),
+        _compact_xiaolin_context(kb, selected_architecture_id) if selected_architecture_id
+        else kb.xiaolin.model_dump_json(),
         "【标题生成逻辑（严格少于 20 字 + 严格对齐正文）】title 字段（含标点）必须严格少于 20 字（最多 19 字）！保持强冲突、强数据反差或强悬念疑问，抓眼球、一眼扫完，不要把“XX同学注意”塞进标题，更不要写成 20 字以上的长标题。若标题包含数字或分层概念（如“3笔账/4个细节”），正文必须严丝合缝对应。",
         "【正文开头规则（约70%圈人群 + 100%说清语境）】攻略、选校、门槛、避坑类选题（约70%稿件）正文前 1-2 句直接点明受众群体（如学历背景、目标地区或阶段）；热点反差类可灵活切入，但必须交代清楚具体留学语境（绝不抛无上下文术语）。首句 25 字内给痛点、数字或反差，第 2-3 句亮明判断，严禁寒暄铺垫。",
         "【去废话、防原地复读、段间咬合不跳戏】结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；严禁使用家长听不懂的圈内谐音黑话（如“全聚德”，直接说“全被拒了”）；同一观点讲透就推进，严禁先正经解释五六句再另起一段用比喻把同一件事复读一遍；全篇最多引用 1～2 个最贴题真实案例，严禁堆到 3 个案例，严禁报菜名式连念一大串学校全称；**段与段之间必须首尾咬合、钩链衔接**——每段第 1 句必须接住上一段末尾的关键词或痛点自然推进，严禁各讲各的、空降新话题或只用“说到这儿/反过来”硬切；中后段必须保持高互动感与代入感，严禁退化成干巴巴的操作清单。",
@@ -140,7 +179,8 @@ def build_writer_system_prompt(kb: KnowledgeBase, research: MergedResearchBundle
         "只引用下列真实案例；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
         *(m.model_dump_json() for m in deliverable_magnets),
-        *(i.model_dump_json() for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
+        *(i.model_dump_json(exclude={"recommended_architecture"} if selected_architecture_id else None)
+          for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
     ])
     return "\n".join(lines)
 
@@ -612,7 +652,8 @@ class GeminiScriptProvider:
         return " ".join(self._generate_text(prompt, system_instruction, 60000).splitlines()).strip()
 
     def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
-                  research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel) -> _Output:
+                  research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel,
+                  selected_architecture_id: str | None = None) -> _Output:
         if not self.api_key:
             raise RuntimeError("Gemini 写稿需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
         from google import genai
@@ -625,10 +666,10 @@ class GeminiScriptProvider:
             response_schema["properties"].pop("resolved_facts")
         response = generate_with_fallback(
             self._client, self.model,
-            contents="\n".join([instruction, request.model_dump_json(), research.model_dump_json(),
+            contents="\n".join([instruction, request.model_dump_json(), _compact_research_for_writer(research),
                                 *(i.model_dump_json() for i in inputs)]),
             config=types.GenerateContentConfig(
-                system_instruction=build_writer_system_prompt(kb, research),
+                system_instruction=build_writer_system_prompt(kb, research, selected_architecture_id=selected_architecture_id),
                 thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
             ),
@@ -665,16 +706,12 @@ class GeminiScriptProvider:
 
     def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
                              kb: KnowledgeBase) -> ScriptOutline:
-        insight = next((i for i in kb.get_contrarian_insights()
-                        if i.insight_id in research.matched_insight_ids), None)
-        arch_id = request.preferred_architecture or (
-            insight.recommended_architecture if insight else "onion_four_layers"
-        )
+        arch_id = _direct_architecture(request, research, kb).id
         outline = self._generate(
             ScriptOutline,
             f"严格使用架构 {arch_id}，一步产出最优短句开篇钩子（option_id='A'，opening_3s_text<=22字、bridge_sentence<=24字、core_conclusion_sentence<=24字，不套用“别再以为”模板）"
             "与严密单线因果大纲：精选 3～4 个强相关硬核事实与最多 1～2 个贴题真实案例（严禁塞 3 个、严禁报菜名），段间首尾咬合，同一观点不复读。",
-            request, research, kb,
+            request, research, kb, selected_architecture_id=arch_id,
         )
         if outline.architecture_id != arch_id or outline.selected_hook.option_id != "A":
             outline = outline.model_copy(update={
@@ -700,7 +737,22 @@ class GeminiScriptProvider:
             "4) 开头人设与破题必须多样化（严禁每篇固定用“别再以为……”+“我做高端留学规划9年”模板，经验自然融进语境或案例里），犀利短评与顾问笃定语气交叉，穿插 1～2 句咨询室真实提问，严禁自称学姐/学长及油腻口癖；"
             "5) 前三句沿用选定短句钩子与判断，全文 650–850 字，一题一收尾不承诺未落地资料表，严禁念出任何框架报幕词。"
             + anchor_block,
-            request, research, kb, outline,
+            request, research, kb, outline, selected_architecture_id=outline.architecture_id,
+        )
+
+    def write_direct_draft(self, request: TopicRequest, research: MergedResearchBundle,
+                           kb: KnowledgeBase) -> ScriptDraftInput:
+        arch = _direct_architecture(request, research, kb)
+        instruction = (
+            f"本篇采用{arch.name}，阶段顺序为 {' -> '.join(arch.stages)}。"
+            "在内部中等思考中先完成单线因果构思，精选 3～4 个强相关事实与最多 1～2 个真实案例，"
+            "直接输出完整 ScriptDraftInput 终稿。前三个非空行依次写短句钩子、承接句、核心判断。"
+            "执行全部 V1.4 写稿规则，一题一收尾。参照以下 V3.1 标杆的语感和逐句断行节奏，"
+            "绝大多数句子 12–22 字，严禁照抄范稿的具体案例或内容。"
+        )
+        return self._generate(
+            ScriptDraftInput, "\n\n".join([instruction, *load_v31_style_anchors(request.topic)]),
+            request, research, kb, selected_architecture_id=arch.id,
         )
 
     def polish_draft(self, request: TopicRequest, research: MergedResearchBundle, outline: ScriptOutline,
