@@ -1,5 +1,6 @@
 """按国家、院校检索来源，将有出处的实时值交给知识库裁决。"""
 
+import concurrent.futures
 import json
 import os
 import re
@@ -9,6 +10,7 @@ from urllib.parse import urlsplit
 
 from app.assets_loader import KnowledgeBase, load_knowledge_base
 from app.kb_repository import LocalKBRepository
+from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.models import (
     LiveOfficialEvidence, LiveSearchCategory, LocalKBFactReference, MergedResearchBundle, TopicRequest,
 )
@@ -52,7 +54,9 @@ class MockLiveSearchBackend:
 
 
 class GeminiGroundedSearchBackend:
-    def __init__(self, api_key: str | None = None, model: str | None = None):
+    def __init__(self, api_key: str | None = None, model: str | None = None,
+                 usage_tracker: UsageTracker | None = None):
+        self.usage_tracker = usage_tracker
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         self.model = model or os.getenv("GEMINI_SEARCH_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash"
 
@@ -77,6 +81,8 @@ class GeminiGroundedSearchBackend:
                     tools=[types.Tool(google_search=types.GoogleSearch())],
                 ),
             )
+        if self.usage_tracker is not None:
+            self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
         if not response.candidates:
             return []
         candidate = response.candidates[0]
@@ -209,18 +215,32 @@ class LiveOfficialResearcher:
             sites = list(dict.fromkeys(d for ds in targets.university_domains.values() for d in ds))
             context = " ".join([request.topic, *countries, *schools])
             fields = ", ".join(local)
-            for category, domains, intent in (
+            searches = (
                 (_ADMISSIONS, sites, "最新院校招生要求及费用"),
                 (_POLICY, targets.policy_domains, "最新政府移民与教育政策"),
                 (_NEWS, None, "最新留学政策与新闻"),
-            ):
+            )
+
+            def search_one(search):
+                category, domains, intent = search
                 try:
-                    evidence.extend(self.search_backend.search(
+                    results = self.search_backend.search(
                         f"{context} {intent}。适用时复用以下字段名：{fields}",
                         allowed_domains=domains, category=category,
-                    ))
+                    )
+                    return results, None
                 except Exception as exc:
-                    notes.append(f"{category}: {exc}")
+                    return [], f"{category}: {exc}"
+
+            if isinstance(self.search_backend, GeminiGroundedSearchBackend):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                    outcomes = list(pool.map(search_one, searches))
+            else:
+                outcomes = map(search_one, searches)
+            for results, error in outcomes:
+                evidence.extend(results)
+                if error is not None:
+                    notes.append(error)
                     succeeded = False
         else:
             notes.append("未配置联网检索后端，本地事实待官网核验。")

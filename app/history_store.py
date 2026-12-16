@@ -48,6 +48,7 @@ class StoredScriptRecord(BaseModel):
     criticScore: int = 100
     criticPassed: bool = True
     modeUsed: str = "mock"
+    costCny: float | None = None
 
 
 def _benchmark() -> StoredScriptRecord:

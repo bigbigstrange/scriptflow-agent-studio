@@ -6,12 +6,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
 from app.assets_loader import KnowledgeBase
+from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic_models import CriticReport, FactCitation, ScriptDraftInput
 from app.pipeline.models import (
     HookOption, MergedResearchBundle, OutlineSection, RouterOutput, ScriptOutline, TopicRequest,
@@ -19,6 +21,8 @@ from app.pipeline.models import (
 from app.pipeline.writing_rules import INTERACTIVE_QUESTION_RULE, build_v14_python_writing_rules
 
 DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium"
+DEFAULT_GEMINI_WRITER_MODEL = "gemini-4-hydrogen"
+DEFAULT_GEMINI_THINKING_LEVEL = "MEDIUM"
 V31_STYLE_ANCHORS_PATH = Path(__file__).resolve().parents[1] / "assets" / "v31_style_anchors.json"
 
 
@@ -183,19 +187,19 @@ class RewrittenParagraphOutput(BaseModel):
 _Output = TypeVar("_Output", bound=BaseModel)
 
 
-def generate_with_fallback(client, primary_model: str, **kwargs):
-    models = list(dict.fromkeys([primary_model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]))
-    for model in models:
+def generate_with_fallback(client, primary_model: str, max_retries: int = 2, **kwargs):
+    for attempt in range(max(0, max_retries) + 1):
         try:
-            return client.models.generate_content(model=model, **kwargs)
+            return client.models.generate_content(model=primary_model, **kwargs)
         except Exception as exc:
             status = " ".join(str(getattr(exc, attr, "")) for attr in ("code", "status", "status_code"))
-            if model == models[-1] or not re.search(
-                r"\b(?:503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|504|DEADLINE_EXCEEDED|404|NOT_FOUND)\b",
+            if attempt >= max_retries or not re.search(
+                r"\b(?:503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|504|DEADLINE_EXCEEDED)\b",
                 f"{status} {exc}",
                 re.IGNORECASE,
             ):
                 raise
+            time.sleep(1.5 * (attempt + 1))
 
 
 def resolve_llm_provider_name() -> Literal["agy", "gemini", "none"]:
@@ -564,10 +568,48 @@ class AgyScriptProvider:
 
 
 class GeminiScriptProvider:
-    def __init__(self, api_key: str | None = None, model: str | None = None):
+    def __init__(self, api_key: str | None = None, model: str | None = None,
+                 thinking_level: str | None = None, usage_tracker: UsageTracker | None = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-        self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
+        self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_WRITER_MODEL
+        self.thinking_level = (thinking_level or os.getenv("GEMINI_THINKING_LEVEL") or DEFAULT_GEMINI_THINKING_LEVEL).strip().upper()
+        self.usage_tracker = usage_tracker or UsageTracker(default_model=self.model, default_thinking_level=self.thinking_level)
         self._client = None
+
+    def _thinking_config(self, types_mod):
+        return types_mod.ThinkingConfig(thinking_level=self.thinking_level) if self.thinking_level else None
+
+    def _generate_text(self, prompt: str, system_instruction: str, timeout: int) -> str:
+        from google import genai
+        from google.genai import types
+
+        with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=timeout)) as client:
+            response = generate_with_fallback(
+                client, self.model, contents=prompt,
+                config=types.GenerateContentConfig(system_instruction=system_instruction,
+                                                   thinking_config=self._thinking_config(types)),
+            )
+        self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
+        return (response.text or "").strip()
+
+    def revise_full_script(self, title: str, body: str, instruction: str, kb: KnowledgeBase) -> RevisedScriptOutput:
+        prompt = f"原标题：{title}\n原正文：\n{body}\n\n修改意见：{instruction}\n直接输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）。"
+        system_instruction = (
+            "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修全文，保持 V3.1 逐句断行节奏、"
+            "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
+            + "\n".join(f"- {rule}" for rule in build_v14_python_writing_rules())
+        )
+        return RevisedScriptOutput(title=title, body=self._generate_text(prompt, system_instruction, 90000))
+
+    def rewrite_paragraph(self, title: str, paragraph_text: str, instruction: str, kb: KnowledgeBase) -> str:
+        prompt = f"标题：{title}\n原段：{paragraph_text}\n改写要求：{instruction}"
+        system_instruction = (
+            "只输出一个改写后的口播段落，保留事实，像真人顾问面对镜头聊天，"
+            "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
+            "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
+            + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
+        )
+        return " ".join(self._generate_text(prompt, system_instruction, 60000).splitlines()).strip()
 
     def _generate(self, schema: type[_Output], instruction: str, request: TopicRequest,
                   research: MergedResearchBundle, kb: KnowledgeBase, *inputs: BaseModel) -> _Output:
@@ -587,9 +629,11 @@ class GeminiScriptProvider:
                                 *(i.model_dump_json() for i in inputs)]),
             config=types.GenerateContentConfig(
                 system_instruction=build_writer_system_prompt(kb, research),
+                thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
             ),
         )
+        self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
         return schema.model_validate_json(response.text or "")
 
     def route_and_generate_hooks(self, request: TopicRequest, research: MergedResearchBundle,
