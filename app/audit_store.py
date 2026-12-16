@@ -137,7 +137,9 @@ def extract_actor(request: Request, accounts: AccountStore | None = None) -> Act
     if not is_admin and accounts is not None:
         member = verify_member_token(request.cookies.get(MEMBER_SESSION_COOKIE), accounts)
         if member:
-            return ActorContext(role="member", is_admin=False, client_ip=client_ip,
+            member_is_admin = member.role == "admin"
+            return ActorContext(role="admin" if member_is_admin else "member",
+                                is_admin=member_is_admin, client_ip=client_ip,
                                 operator_name=member.display_name, username=member.username,
                                 authenticated_member=True)
     name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]

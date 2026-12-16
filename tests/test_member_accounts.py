@@ -99,3 +99,25 @@ def test_member_login_audit_binding_and_invalidation_on_password_reset_or_disabl
     assert checked(member.get("/api/health"))["authenticated_member"] is True
     checked(admin.delete(path))
     assert checked(member.get("/api/health"))["authenticated_member"] is False
+
+
+def test_promote_member_to_admin_and_demote_invalidates_session(clients):
+    admin, member = clients
+    credentials = {"username": "zhoutao", "password": "member-pass"}
+    created = checked(admin.post(MEMBERS, json={**credentials, "display_name": "周涛"}))
+    assert created["role"] == "member"
+    path = f"{MEMBERS}/{created['id']}"
+    assert checked(admin.put(path, json={"role": "admin"}))["role"] == "admin"
+    login = checked(member.post(LOGIN, json=credentials))
+    assert login["role"] == "admin" and login["is_admin"] is True
+    checked(member.get("/api/audit/logs"))
+    checked(member.get(MEMBERS))
+
+    assert checked(admin.put(path, json={"role": "member"}))["role"] == "member"
+    assert checked(member.get("/api/health"))["authenticated_member"] is False
+    checked(member.get("/api/audit/logs"), 403)
+    checked(member.get(MEMBERS), 403)
+    login = checked(member.post(LOGIN, json=credentials))
+    assert login["role"] == "member" and login["is_admin"] is False
+    checked(member.get("/api/audit/logs"), 403)
+    checked(member.get(MEMBERS), 403)

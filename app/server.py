@@ -62,6 +62,7 @@ class MemberCreate(BaseModel):
     display_name: str = ""
     password: str
     enabled: bool = True
+    role: Literal["admin", "member"] = "member"
 
 
 class MemberUpdate(BaseModel):
@@ -69,6 +70,7 @@ class MemberUpdate(BaseModel):
     display_name: str | None = None
     password: str | None = None
     enabled: bool | None = None
+    role: Literal["admin", "member"] | None = None
 
 
 class TopicFields(BaseModel):
@@ -512,7 +514,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                             httponly=True, samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
         response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
                             samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
-        return dict(role="member", is_admin=False, client_ip=actor.client_ip, username=member.username,
+        member_is_admin = member.role == "admin"
+        return dict(role=member.role, is_admin=member_is_admin, client_ip=actor.client_ip, username=member.username,
                     operator_name=member.display_name, authenticated_member=True, member_login_required=True)
 
     @api.post("/api/auth/switch-member")
@@ -538,7 +541,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def create_member(inputs: MemberCreate):
         try:
             return accounts.create_account(inputs.username, inputs.display_name.strip() or inputs.username,
-                                           inputs.password, inputs.enabled)
+                                           inputs.password, inputs.enabled, role=inputs.role)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

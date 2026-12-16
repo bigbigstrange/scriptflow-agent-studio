@@ -58,6 +58,7 @@ export interface AuthMeResponse {
   operator_name: string;
 }
 export interface MemberAccount {
+  role: "admin" | "member";
   id: string;
   username: string;
   display_name: string;
@@ -66,12 +67,14 @@ export interface MemberAccount {
   updated_at: string;
 }
 export interface MemberCreatePayload {
+  role?: "admin" | "member";
   username: string;
   display_name?: string;
   password: string;
   enabled?: boolean;
 }
 export interface MemberUpdatePayload {
+  role?: "admin" | "member";
   username?: string;
   display_name?: string;
   password?: string;

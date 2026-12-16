@@ -129,7 +129,7 @@ export default function WorkbenchPage() {
         setIsAdmin(Boolean(health.is_admin));
         setMemberLoginRequired(Boolean(health.member_login_required));
         setAuthenticatedMember(Boolean(health.authenticated_member));
-        if (!health.is_admin && health.authenticated_member && health.operator_name) {
+        if (health.authenticated_member && health.operator_name) {
           setOperatorName(health.operator_name);
         }
         setClientIp(health.client_ip || "");
@@ -221,14 +221,18 @@ export default function WorkbenchPage() {
     setMemberLoginError("");
     try {
       const res = await loginMember(memberLoginUser.trim(), memberLoginPass);
-      setIsAdmin(false);
+      const nextIsAdmin = Boolean(res.is_admin);
+      const label = res.operator_name || res.username || "";
+      setIsAdmin(nextIsAdmin);
       setAuthenticatedMember(true);
-      setOperatorName(res.operator_name || res.username || "");
-      setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+      setOperatorName(label);
+      if (!nextIsAdmin) {
+        setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+      }
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
-      notify(`已登录成员账号 · ${res.operator_name || res.username}`);
+      notify(nextIsAdmin ? "已登录管理员账号 · " + label : "已登录成员账号 · " + label);
     } catch (reason) {
       setMemberLoginError(reason instanceof Error ? reason.message : "成员账号登录失败");
     } finally {

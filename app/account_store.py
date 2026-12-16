@@ -9,15 +9,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
+
+AccountRole = Literal["admin", "member"]
 
 
 class MemberAccountPublic(BaseModel):
     id: str
     username: str
     display_name: str
+    role: AccountRole = "member"
     enabled: bool = True
     created_at: str
     updated_at: str
@@ -108,14 +112,14 @@ class AccountStore:
             return next((r.public() for r in self._read() if r.id == account_id), None)
 
     def create_account(self, username: str, display_name: str, password: str,
-                       enabled: bool = True) -> MemberAccountPublic:
+                       enabled: bool = True, role: AccountRole = "member") -> MemberAccountPublic:
         with self._lock:
             records = self._read()
             now = datetime.now(timezone.utc).isoformat()
             account = MemberAccount(
                 id=uuid4().hex, username=self._username(username, records),
                 display_name=self._display_name(display_name), password_hash=self._password_hash(password),
-                enabled=enabled, created_at=now, updated_at=now,
+                enabled=enabled, role=role, created_at=now, updated_at=now,
             )
             records.append(account)
             self._write(records)
@@ -123,7 +127,7 @@ class AccountStore:
 
     def update_account(self, account_id: str, username: str | None = None,
                        display_name: str | None = None, password: str | None = None,
-                       enabled: bool | None = None) -> MemberAccountPublic:
+                       enabled: bool | None = None, role: AccountRole | None = None) -> MemberAccountPublic:
         with self._lock:
             records = self._read()
             account = next((r for r in records if r.id == account_id), None)
@@ -137,6 +141,10 @@ class AccountStore:
                 account.password_hash = self._password_hash(password)
             if enabled is not None:
                 account.enabled = enabled
+            if role is not None:
+                if role not in ("admin", "member"):
+                    raise ValueError("无效的账号角色")
+                account.role = role
             previous = datetime.fromisoformat(account.updated_at)
             account.updated_at = max(datetime.now(timezone.utc), previous + timedelta(microseconds=1)).isoformat()
             self._write(records)
