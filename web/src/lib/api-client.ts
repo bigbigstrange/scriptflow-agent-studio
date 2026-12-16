@@ -2,11 +2,40 @@ import type { Country, HistoryScript, OfficialFinding, School, ScriptParagraph }
 import type { RedlineReport } from "@/lib/redline-checker";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
+export const OPERATOR_NAME_STORAGE_KEY = "study_abroad_operator_name";
+export const OPERATOR_SKIPPED_STORAGE_KEY = "study_abroad_operator_skipped";
+
+function readStorage(key: string): string {
+  try {
+    return typeof window === "undefined" ? "" : window.localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+function writeStorage(key: string, value: string): void {
+  if (typeof window !== "undefined") window.localStorage.setItem(key, value);
+}
+export function getStoredOperatorName(): string {
+  return readStorage(OPERATOR_NAME_STORAGE_KEY);
+}
+export function setStoredOperatorName(name: string): void {
+  writeStorage(OPERATOR_NAME_STORAGE_KEY, name.trim().slice(0, 32));
+}
+export function hasDismissedOperatorPrompt(): boolean {
+  return readStorage(OPERATOR_SKIPPED_STORAGE_KEY) === "1";
+}
+export function markDismissedOperatorPrompt(): void {
+  writeStorage(OPERATOR_SKIPPED_STORAGE_KEY, "1");
+}
 export type ApiMode = "auto" | "live" | "mock";
 type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
 export interface HealthResponse {
+  role?: "admin" | "member";
+  is_admin?: boolean;
+  client_ip?: string;
+  operator_name?: string;
   status: string;
   has_gemini_key: boolean;
   default_mode: EngineMode;
@@ -15,6 +44,51 @@ export interface HealthResponse {
   countries_count: number;
   schools_count: number;
   cases_count: number;
+}
+export interface AuthMeResponse {
+  role: "admin" | "member";
+  is_admin: boolean;
+  client_ip: string;
+  operator_name: string;
+}
+export type AuditAction = "generate_script" | "revise_script" | "save_script" | "delete_script" | "export_docx" | "upload_kb";
+export interface AuditLogRecord {
+  id: string;
+  timestamp: string;
+  date: string;
+  month: string;
+  role: AuthMeResponse["role"];
+  client_ip: string;
+  operator_name: string;
+  action: AuditAction;
+  action_label: string;
+  title: string;
+  architecture_id: string;
+  architecture_name: string;
+  elapsed_seconds: number;
+  cost_cny: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  thoughts_tokens: number;
+  status: string;
+  detail: string;
+}
+export interface AuditSummary {
+  today_count: number;
+  today_cost_cny: number;
+  today_cost_usd: number;
+  month_count: number;
+  month_cost_cny: number;
+  month_cost_usd: number;
+  filtered_count: number;
+  filtered_cost_cny: number;
+  filtered_cost_usd: number;
+}
+export interface AuditLogsResponse {
+  summary: AuditSummary;
+  operators: string[];
+  records: AuditLogRecord[];
 }
 export interface MetaResponse {
   countries: (Omit<Country, "schools"> & { schools: (School & { admissions_urls: string[] })[] })[];
@@ -247,10 +321,18 @@ interface ExportPayload {
 async function request(path: string, method = "GET", payload?: unknown) {
   let response: Response;
   try {
+    const operatorName = getStoredOperatorName();
+    const headers = new Headers();
+    if (operatorName) headers.set("X-Operator-Name", encodeURIComponent(operatorName));
+    let body: BodyInit | undefined;
+    if (payload instanceof FormData) {
+      body = payload;
+    } else if (payload !== undefined) {
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(payload);
+    }
     response = await fetch(API_BASE.replace(/\/$/, "") + path, {
-      method, cache: "no-store",
-      ...(payload instanceof FormData ? { body: payload } :
-        payload === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+      method, cache: "no-store", headers, body,
     });
   } catch {
     throw new Error("无法连接本地引擎，请检查后端是否已启动。");
@@ -268,6 +350,16 @@ async function json<T>(path: string, method?: string, payload?: unknown): Promis
   return (await request(path, method, payload)).json();
 }
 export const fetchHealth = () => json<HealthResponse>("/api/health");
+export const fetchAuthMe = () => json<AuthMeResponse>("/api/auth/me");
+export function fetchAuditLogs(filters: {
+  date_from?: string; date_to?: string; operator?: string; action?: string; limit?: number;
+} = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  return json<AuditLogsResponse>("/api/audit/logs" + (params.size ? "?" + params : ""));
+}
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
 export const fetchKbCategories = () => json<KBOverview>("/api/kb/categories");
 export const syncKb = () => json<KBOverview>("/api/kb/sync", "POST");

@@ -5,13 +5,14 @@ import { ARCHITECTURES, COUNTRIES_AND_SCHOOLS, type HistoryScript } from "@/data
 import { analyzeScriptRedlines } from "@/lib/redline-checker";
 
 interface HistoryViewProps {
+  onDelete?: (script: HistoryScript) => void | Promise<void>;
   scripts: HistoryScript[];
   onNew: () => void;
   onEdit: (script: HistoryScript) => void;
   onNotify: (message: string) => void;
 }
 
-export function HistoryView({ scripts, onNew, onEdit, onNotify }: HistoryViewProps) {
+export function HistoryView({ scripts, onNew, onEdit, onNotify, onDelete }: HistoryViewProps) {
   const [keyword, setKeyword] = useState("");
   const [architectureId, setArchitectureId] = useState("");
   const [status, setStatus] = useState("");
@@ -74,6 +75,9 @@ export function HistoryView({ scripts, onNew, onEdit, onNotify }: HistoryViewPro
             <td><div className="wb-chips" style={{ whiteSpace: "nowrap" }}>
               <button className="wb-rewrite" onClick={() => onEdit(script)}>继续编辑 →</button>
               <button className="wb-rewrite" onClick={() => exportMarkdown(script)}>导出</button>
+              {onDelete && <button className="wb-rewrite" onClick={() => {
+                if (window.confirm(`确定删除《${script.title}》吗？`)) void onDelete(script);
+              }}>删除</button>}
             </div></td>
           </tr>
         )}</tbody>

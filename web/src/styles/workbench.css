@@ -515,6 +515,58 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
 .wb-result { justify-content: space-between; }
 .wb-result small { flex: none; }
 .wb-import-dialog { padding: 24px; }
+.wb-audit-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.wb-audit-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-block: 16px 24px;
+}
+.wb-audit-card {
+  padding: 18px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.wb-audit-value {
+  margin-block: 8px 4px;
+  font: 600 clamp(20px, 2.2vw, 30px)/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.wb-audit-sub { color: var(--text-muted); font-size: 12px; }
+.wb-audit-action-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.wb-account-nick-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: min(240px, calc(100vw - 64px));
+  margin-block: 10px;
+}
+.wb-account-nick-form input, .wb-nickname-modal input {
+  min-width: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  font: inherit;
+}
+.wb-account-nick-form button { flex: none; }
+.wb-nickname-modal { width: min(420px, calc(100vw - 32px)); padding: 24px; margin: auto; }
+.wb-nickname-modal h2 { margin: 0; }
+.wb-nickname-modal p { margin-block: 8px 18px; color: var(--text-secondary); }
+.wb-nickname-modal .wb-chips { justify-content: flex-end; margin-top: 18px; }
+@media (max-width: 680px) {
+  .wb-audit-cards { grid-template-columns: 1fr; }
+}
 .wb-drawer {
   position: fixed;
   z-index: 12;

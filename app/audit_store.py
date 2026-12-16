@@ -127,7 +127,7 @@ class AuditStore:
         today = datetime.now().date().isoformat()
         filtered = [r for r in records if (not date_from or r.date >= date_from)
                     and (not date_to or r.date <= date_to)
-                    and (not operator or r.operator_name == operator)
+                    and (not operator or r.operator_name == operator or r.client_ip == operator)
                     and (not action or r.action == action)]
         summary = {}
         for key, group in (("today", [r for r in records if r.date == today]),
@@ -137,5 +137,5 @@ class AuditStore:
             summary[f"{key}_cost_cny"] = round(sum(r.cost_cny for r in group), 4)
             summary[f"{key}_cost_usd"] = round(sum(r.cost_usd for r in group), 6)
         return {"summary": summary,
-                "operators": sorted({r.operator_name for r in records if r.operator_name}),
+                "operators": sorted({r.operator_name or r.client_ip for r in records if (r.operator_name or r.client_ip)}),
                 "records": [r.model_dump() for r in filtered[:max(0, limit)]]}

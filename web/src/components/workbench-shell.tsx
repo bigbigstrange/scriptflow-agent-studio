@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
+  Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
   FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
   Search, Settings, ShieldCheck, Sparkles, X,
 } from "lucide-react";
@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "checker";
+export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -20,6 +20,10 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  isAdmin?: boolean;
+  operatorName?: string;
+  clientIp?: string;
+  onChangeOperatorName?: (name: string) => void;
   kbCategories?: KBCategorySummary[];
   apiConnected?: boolean;
   hasGeminiKey?: boolean;
@@ -34,7 +38,7 @@ export interface WorkbenchShellProps {
   isHomeAtmosphere?: boolean;
 }
 
-const pages = [
+const basePages = [
   { id: "create", name: "创作文稿", icon: PenLine },
   { id: "knowledge", name: "知识库", icon: BookOpen },
   { id: "history", name: "历史文稿", icon: FileClock },
@@ -144,7 +148,10 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 }
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
-  apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories }: WorkbenchShellProps) {
+  apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories,
+  isAdmin = false, operatorName = "", clientIp, onChangeOperatorName }: WorkbenchShellProps) {
+  const pages = isAdmin ? [...basePages, { id: "audit", name: "操作记录与费用", icon: Activity } as const] : basePages;
+  const displayName = operatorName || (isAdmin ? "管理员" : "运营同事");
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
   const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
   const [collapsed, setCollapsed] = useState(false);
@@ -267,7 +274,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             style={{ ...(!apiConnected && { "--status-success": "var(--text-muted)" }), border: 0, background: "transparent" }}
             title={apiConnected ? "切换写作模式" : engineLabel}
             onClick={() => {
-              if (!hasGeminiKey) window.alert("AI 写作尚未启用，请联系管理员。");
+              if (!hasGeminiKey) window.alert("AI 写作尚未启用。");
               else onChangeApiMode?.(live ? "mock" : "live");
             }}>{engineLabel}</button>
         </footer>
@@ -286,11 +293,19 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
           </div>
           <div ref={accountWrap} className="wb-account-wrap">
-            <button ref={accountButton} aria-label="留学顾问账号菜单" aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
-              <span className="wb-avatar">顾</span><span className="wb-label">留学顾问</span><ChevronDown size={14} />
+            <button ref={accountButton} aria-label={displayName + "账号菜单"} aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
+              <span className="wb-avatar">{Array.from(displayName)[0]}</span><span className="wb-label">{displayName}</span><ChevronDown size={14} />
             </button>
             {account && <div className="wb-account-menu" aria-label="账号设置">
-              <strong>留学顾问</strong><div>企业账号</div>
+              <strong>{displayName}</strong><div>{isAdmin ? "管理员 · 本机" : "成员账号 · " + (clientIp || "局域网")}</div>
+              {onChangeOperatorName && <form className="wb-account-nick-form" onSubmit={event => {
+                event.preventDefault();
+                const name = String(new FormData(event.currentTarget).get("nickname") || "").trim();
+                if (name) onChangeOperatorName(name);
+              }}>
+                <input name="nickname" aria-label="免密昵称" placeholder="免密昵称" defaultValue={operatorName} maxLength={32} required />
+                <button className="wb-chip" type="submit">保存昵称</button>
+              </form>}
               <button className="wb-nav-btn" onClick={() => { setAccount(false); accountButton.current?.focus(); }}>收起菜单<ArrowRight size={14} /></button>
             </div>}
           </div>
