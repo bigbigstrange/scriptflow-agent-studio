@@ -151,7 +151,9 @@ def test_server_batch_multi_architecture_and_revise_script(example, monkeypatch)
 
         assert polled["status"] == "done"
         assert all(item["status"] == "done" and item["script"]["body"] for item in polled["items"])
-        # Confirm no humanize_draft or automatic polish_draft extra call happened (3 calls per arch = 6)
+        # Confirm 2-step direct pipeline: no redundant RouterOutput call, only ScriptOutline -> ScriptDraftInput per arch
+        assert call_log.count("RouterOutput") == 0
+        assert call_log.count("ScriptOutline") == 2
         assert call_log.count("ScriptDraftInput") == 2
 
         first_script = polled["items"][0]["script"]

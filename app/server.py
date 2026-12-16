@@ -411,7 +411,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     sessions: dict[str, Session] = {}
     batch_jobs: dict[str, BatchJobState] = {}
     batch_lock = Lock()
-    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="scriptgen-batch")
+    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="scriptgen-batch")
 
     @api.get("/api/kb/categories")
     @api.post("/api/kb/sync")
@@ -485,17 +485,35 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         with batch_lock:
             batch_jobs[job_id] = job
 
+        shared_research_lock = Lock()
+        shared_research_box: dict[str, Any] = {"bundle": None}
+
+        def get_shared_research() -> Any:
+            with shared_research_lock:
+                if shared_research_box["bundle"] is None:
+                    base_engine = _engine(kb, mode, repo)
+                    base_req = TopicRequest(
+                        topic=inputs.topic,
+                        target_countries=inputs.target_countries,
+                        target_schools=inputs.target_schools,
+                        target_audience=inputs.target_audience,
+                        preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
+                    )
+                    shared_research_box["bundle"] = base_engine.researcher.research(base_req)
+                return shared_research_box["bundle"]
+
         def run_arch(item: BatchItemState):
             with batch_lock:
                 item.status = "running"
                 item.started_at = time.perf_counter()
-                item.stage = "正在检索知识库与定钩子"
+                item.stage = "正在检索资料"
 
             def on_stage(stage_text: str):
                 with batch_lock:
                     item.stage = stage_text
 
             try:
+                shared_research = get_shared_research()
                 engine = _engine(kb, mode, repo)
                 request = TopicRequest(
                     topic=inputs.topic,
@@ -504,7 +522,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
                     target_audience=inputs.target_audience,
                     preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
                 )
-                result = engine.run(request, progress_callback=on_stage)
+                result = engine.run_direct(
+                    request,
+                    precomputed_research=shared_research,
+                    progress_callback=on_stage,
+                )
                 body_text = result.final_draft.body.strip()
                 paragraphs = _body_to_paragraphs(body_text)
                 conv_id = getattr(engine.provider, "conversation_id", None)

@@ -160,6 +160,9 @@ class ScriptLLMProvider(Protocol):
     def build_outline(self, request: TopicRequest, research: MergedResearchBundle, router: RouterOutput,
                       selected_hook: HookOption, kb: KnowledgeBase) -> ScriptOutline: ...
 
+    def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
+                             kb: KnowledgeBase) -> ScriptOutline: ...
+
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput: ...
 
@@ -416,6 +419,48 @@ class AgyScriptProvider:
             })
         return outline
 
+    def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
+                             kb: KnowledgeBase) -> ScriptOutline:
+        """2步直出专用第1步：按已选架构一步产出最优短句开篇钩子 + 单线因果大纲，省去白跑A/B/C三钩子调用。"""
+        insight = next((i for i in kb.get_contrarian_insights()
+                        if i.insight_id in research.matched_insight_ids), None)
+        arch_id = request.preferred_architecture or (
+            insight.recommended_architecture if insight else "onion_four_layers"
+        )
+        arch = next(a for a in kb.xiaolin.architectures if a.id == arch_id)
+        old_values = {c.field_name: c.local_value for c in research.conflicts_found}
+        cases = [c for c in kb.get_cases() if not research.country_codes or c.country_code in research.country_codes]
+        hook_summary = "\n".join(f"- {h.id}（{h.name}）" for h in kb.xiaolin.hooks)
+        bridge_summary = "\n".join(f"- {b.id}（{b.name}）" for b in kb.xiaolin.bridges)
+        prompt = "\n\n".join([
+            "你是李颖博士（9年高端留学规划经验）的口播总编。现在一步完成【最优短句开篇钩子 + 单线因果大纲】（ScriptOutline）。",
+            "【开篇短句钩子铁律（selected_hook，option_id 固定填 'A'）】\n"
+            "- opening_3s_text：必须 ≤ 22 字！一句直接点明受众/强反差/痛点或数字，严禁寒暄；主动变化破题方式（咨询室真实提问、倒叙结果、痛点反问、数字暴击），不要总套同一种模板。\n"
+            "- bridge_sentence：必须 ≤ 24 字！短促自然推进或反转，**不要每次都套用“别再以为…… / 别再被忽悠……”**。\n"
+            "- core_conclusion_sentence：必须 ≤ 24 字！干脆亮明本篇核心判断，严禁念出框架术语。\n"
+            "- hook_type_id 和 bridge_type_id 仅从下方合法 ID 中选择。",
+            "【单线大纲选材克制原则】\n"
+            "- architecture_id 必须严格填写下面指定的架构 ID。\n"
+            "- 全篇只围绕本选题唯一核心问题单线推进，段与段之间首尾咬合，严禁塞与选题弱相关的政策或回报率数据。\n"
+            "- 精选 3～4 个硬核事实/数据 + 最多 1～2 个高度贴题的真实案例（硬上限 ≤ 2 个，绝不塞第 3 个，严禁编造），并将案例穿插在对应论点里。\n"
+            "- 严禁报菜名式连念一大串学校全称；同一观点不复读；全篇最多 1 个直观生活比喻（用 1～2 句直接点透）。",
+            f"指定架构：{arch.id}（{arch.name}，隐性阶段：{' → '.join(arch.stages)}）\n"
+            f"可选钩子类型：\n{hook_summary}\n\n可选承接桥类型：\n{bridge_summary}",
+            f"选题：{request.topic}\n目标受众：{request.target_audience}\n目标国家：{research.country_codes}\n"
+            f"目标院校：{research.school_ids}",
+            f"已核验官网事实：{_official_facts(research)}\n"
+            f"过期禁止引用旧值：{json.dumps(old_values, ensure_ascii=False)}\n"
+            f"本地知识库客观事实摘要（fact_only_isolation，只取客观事实不照搬旧稿写法）：{_local_kb_facts(research)}\n"
+            f"可用真实案例：{json.dumps([c.model_dump() for c in cases], ensure_ascii=False)}",
+        ])
+        outline = self._run(prompt, ScriptOutline, continue_conversation=False, stage_tag="step1_direct_outline")
+        if outline.architecture_id != arch.id or outline.selected_hook.option_id != "A":
+            outline = outline.model_copy(update={
+                "architecture_id": arch.id,
+                "selected_hook": outline.selected_hook.model_copy(update={"option_id": "A"}),
+            })
+        return outline
+
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
         persona = kb.persona_and_cases.persona
@@ -574,6 +619,26 @@ class GeminiScriptProvider:
             })
         return outline
 
+    def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
+                             kb: KnowledgeBase) -> ScriptOutline:
+        insight = next((i for i in kb.get_contrarian_insights()
+                        if i.insight_id in research.matched_insight_ids), None)
+        arch_id = request.preferred_architecture or (
+            insight.recommended_architecture if insight else "onion_four_layers"
+        )
+        outline = self._generate(
+            ScriptOutline,
+            f"严格使用架构 {arch_id}，一步产出最优短句开篇钩子（option_id='A'，opening_3s_text<=22字、bridge_sentence<=24字、core_conclusion_sentence<=24字，不套用“别再以为”模板）"
+            "与严密单线因果大纲：精选 3～4 个强相关硬核事实与最多 1～2 个贴题真实案例（严禁塞 3 个、严禁报菜名），段间首尾咬合，同一观点不复读。",
+            request, research, kb,
+        )
+        if outline.architecture_id != arch_id or outline.selected_hook.option_id != "A":
+            outline = outline.model_copy(update={
+                "architecture_id": arch_id,
+                "selected_hook": outline.selected_hook.model_copy(update={"option_id": "A"}),
+            })
+        return outline
+
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
         v31_anchors = load_v31_style_anchors(request.topic)
@@ -679,6 +744,11 @@ class DeterministicMockScriptProvider:
                 "拿工具表逐条核对适用条件。" if router.recommended_magnet_id else "回到官网核对项目与年份。"
             ),
         )
+
+    def build_direct_outline(self, request: TopicRequest, research: MergedResearchBundle,
+                             kb: KnowledgeBase) -> ScriptOutline:
+        router = self.route_and_generate_hooks(request, research, kb)
+        return self.build_outline(request, research, router, router.hook_options[0], kb)
 
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
