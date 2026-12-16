@@ -28,6 +28,10 @@ const spokenAlternatives: Record<string, string> = {
   不仅如此: "这还没完", 总而言之: "说到底", 层面: "这块", 赋能: "帮一把", 格局: "眼界",
   全聚德: "全被拒了", 心里咯噔一下: "按本篇场景现造互动提问", 你现在翻开成绩单看一眼: "按本篇场景现造互动提问",
   Bonjour: "咱们开聊", 笨猪: "朋友",
+  学术含金量: "分数硬不硬", 立体评估: "综合来看", 学术画像: "学习情况",
+  打分尺度: "给分松紧", 投入产出账: "划不划算的账", 表面波动: "表面风吹草动",
+  政策口径: "官网规定", 成本压力: "多掏的钱", 内卷赛道: "扎堆竞争",
+  暂豁免: "放开了限制", 成绩单结构: "成绩单里的课", 基础档位: "门槛线",
 };
 const oldScriptBanPhrases = ["关注李博士获得更多留学干货", "关注李颖博士获得更多留学干货"];
 const aiStageBanPhrases = [
@@ -80,7 +84,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
-  const tooLong = charCount > 1050;
+  const tooLong = charCount > 850;
   const titleChars = charLength(title);
   const titleTooLong = titleChars >= 20;
   const rhythmDetailParts = [
@@ -89,7 +93,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     analogies.length ? "含自然比喻" : "直给口语",
   ];
   if (titleTooLong) rhythmDetailParts.push("标题偏长（" + titleChars + "字，须少于20字）");
-  if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 650–850 字）");
+  if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 720–820 字，硬上限 850 字）");
 
   const items: RedlineCheckItem[] = [
     { id: "compliance", name: "小红书合规、立场与现货承诺", status: complianceHits.length ? "veto" : "pass",

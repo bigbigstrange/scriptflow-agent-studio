@@ -188,7 +188,7 @@ def build_writer_system_prompt(
             [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
         ),
         *_golden_benchmark_lines(kb),
-        "只引用下列真实案例；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
+        "只引用下列真实案例，严禁自行编造“去年有个XX同学”等未列出的虚构学生个案（无匹配案例时改用“打个比方/假设有两位同学”说明）；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
         *(m.model_dump_json() for m in deliverable_magnets),
         *(i.model_dump_json(exclude={"recommended_architecture"} if selected_architecture_id else None)
