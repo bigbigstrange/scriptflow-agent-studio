@@ -18,14 +18,15 @@ import uvicorn
 from docx import Document
 from docx.shared import Pt
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from app.account_store import AccountStore
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.audit_store import (
-    ADMIN_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
-    extract_actor, issue_admin_token, verify_admin_passcode,
+    ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
+    extract_actor, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
@@ -49,6 +50,25 @@ Mode = Literal["auto", "live", "mock"]
 
 class AdminLogin(BaseModel):
     passcode: str = Field(min_length=1)
+
+
+class MemberLogin(BaseModel):
+    username: str
+    password: str
+
+
+class MemberCreate(BaseModel):
+    username: str
+    display_name: str = ""
+    password: str
+    enabled: bool = True
+
+
+class MemberUpdate(BaseModel):
+    username: str | None = None
+    display_name: str | None = None
+    password: str | None = None
+    enabled: bool | None = None
 
 
 class TopicFields(BaseModel):
@@ -389,9 +409,10 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
 
 
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
-               audit_path: Path | None = None) -> FastAPI:
+               audit_path: Path | None = None, accounts_path: Path | None = None) -> FastAPI:
     api = FastAPI()
     audit = AuditStore(audit_path)
+    accounts = AccountStore(accounts_path)
     api.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
@@ -441,7 +462,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                            file.file.read(MAX_UPLOAD_BYTES + 1))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        log_action(extract_actor(request), "upload_kb", started, title=item.name,
+        log_action(extract_actor(request, accounts), "upload_kb", started, title=item.name,
                    detail=f"{item.category_id}/{item.relative_path}")
         return {"uploaded": item, "overview": repo.list_overview()}
 
@@ -460,39 +481,86 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             status="ok", has_gemini_key=bool(_live_credential()), default_mode=_mode("auto"),
             llm_provider=provider, active_model=_active_model(provider),
             countries_count=len(countries), schools_count=sum(len(c.universities) for c in countries),
-            cases_count=len(kb.get_cases()),
-            **extract_actor(request).model_dump(),
+            cases_count=len(kb.get_cases()), member_login_required=accounts.has_accounts(),
+            **extract_actor(request, accounts).model_dump(),
         )
 
     @api.get("/api/auth/me")
     def auth_me(request: Request):
-        return extract_actor(request).model_dump()
+        return dict(**extract_actor(request, accounts).model_dump(), member_login_required=accounts.has_accounts())
 
     @api.post("/api/auth/admin-login")
     def admin_login(inputs: AdminLogin, request: Request, response: Response):
         if not verify_admin_passcode(inputs.passcode):
             raise HTTPException(401, "管理员口令错误")
-        actor = extract_actor(request)
+        actor = extract_actor(request, accounts)
         response.set_cookie(ADMIN_SESSION_COOKIE, issue_admin_token(), httponly=True,
                             samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
         response.delete_cookie(ROLE_OVERRIDE_COOKIE, path="/")
+        response.delete_cookie(MEMBER_SESSION_COOKIE, path="/")
         return dict(role="admin", is_admin=True, client_ip=actor.client_ip,
                     operator_name=actor.operator_name or "管理员")
 
+    @api.post("/api/auth/member-login")
+    def member_login(inputs: MemberLogin, request: Request, response: Response):
+        member = accounts.authenticate(inputs.username, inputs.password)
+        if member is None:
+            raise HTTPException(401, "账号或密码错误，或账号已停用")
+        actor = extract_actor(request, accounts)
+        response.delete_cookie(ADMIN_SESSION_COOKIE, path="/")
+        response.set_cookie(MEMBER_SESSION_COOKIE, issue_member_token(member.id, member.updated_at),
+                            httponly=True, samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
+        response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
+                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
+        return dict(role="member", is_admin=False, client_ip=actor.client_ip, username=member.username,
+                    operator_name=member.display_name, authenticated_member=True, member_login_required=True)
+
     @api.post("/api/auth/switch-member")
     def switch_member(request: Request, response: Response):
-        actor = extract_actor(request)
+        actor = extract_actor(request, accounts)
         response.delete_cookie(ADMIN_SESSION_COOKIE, path="/")
+        response.delete_cookie(MEMBER_SESSION_COOKIE, path="/")
         response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
                             samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
         request_name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
         return dict(role="member", is_admin=False, client_ip=actor.client_ip,
                     operator_name=request_name)
 
+    def require_member_admin(request: Request):
+        if not extract_actor(request, accounts).is_admin:
+            raise HTTPException(403, "仅管理员可管理成员账号")
+
+    @api.get("/api/admin/members", dependencies=[Depends(require_member_admin)])
+    def list_members():
+        return {"members": [member.model_dump() for member in accounts.list_accounts()]}
+
+    @api.post("/api/admin/members", dependencies=[Depends(require_member_admin)])
+    def create_member(inputs: MemberCreate):
+        try:
+            return accounts.create_account(inputs.username, inputs.display_name.strip() or inputs.username,
+                                           inputs.password, inputs.enabled)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @api.put("/api/admin/members/{account_id}", dependencies=[Depends(require_member_admin)])
+    def update_member(account_id: str, inputs: MemberUpdate):
+        try:
+            return accounts.update_account(account_id, **inputs.model_dump(exclude_unset=True))
+        except KeyError as exc:
+            raise HTTPException(404, "成员账号不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @api.delete("/api/admin/members/{account_id}", dependencies=[Depends(require_member_admin)])
+    def delete_member(account_id: str):
+        if accounts.delete_account(account_id) is None:
+            raise HTTPException(404, "成员账号不存在")
+        return {"deleted": True, "id": account_id}
+
     @api.get("/api/audit/logs")
     def audit_logs(request: Request, date_from: str | None = None, date_to: str | None = None,
                    operator: str | None = None, action: str | None = None, limit: int = 200):
-        if not extract_actor(request).is_admin:
+        if not extract_actor(request, accounts).is_admin:
             raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
         return audit.query(date_from, date_to, operator, action, limit)
 
@@ -517,7 +585,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/generate-batch")
     def start_generate_batch(inputs: GenerateBatch, request: Request):
-        actor = extract_actor(request)
+        actor = extract_actor(request, accounts)
         mode = _mode(inputs.mode)
         provider_name = resolve_llm_provider_name()
         active_model = _active_model(provider_name) if mode == "live" else "mock"
@@ -629,7 +697,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=new_title, body=new_body))
-        log_action(extract_actor(request), "revise_script", started, title=new_title,
+        log_action(extract_actor(request, accounts), "revise_script", started, title=new_title,
                    architecture_id=inputs.architecture_id or "", usage=cost_usage, detail=inputs.instruction[:200])
         return {
             "title": new_title,
@@ -689,7 +757,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         cost_usage = tracker.summary().model_dump()
-        log_action(extract_actor(request), "generate_script", started, title=final.title or inputs.topic,
+        log_action(extract_actor(request, accounts), "generate_script", started, title=final.title or inputs.topic,
                    architecture_id=session.router.architecture_id, usage=cost_usage)
         return dict(title=final.title, architecture_id=session.router.architecture_id,
                     cost_usage=cost_usage,
@@ -708,7 +776,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(400, "已锁定开头受保护，请先解锁再修改")
         item.text, cost_usage = _rewrite_text(item, inputs, kb, mode)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=inputs.title, body=_body(inputs.paragraphs)))
-        log_action(extract_actor(request), "revise_script", started, title=inputs.title,
+        log_action(extract_actor(request, accounts), "revise_script", started, title=inputs.title,
                    usage=cost_usage, detail=inputs.instruction[:200])
         return dict(paragraphs=inputs.paragraphs, rewritten_paragraph_id=item.id, mode_used=mode,
                     critic_report=report, cost_usage=cost_usage)
@@ -723,7 +791,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         report = check(Check(title=inputs.title, body=_body(inputs.paragraphs)))
         filename = quote((inputs.title or "口播稿") + ".docx", safe="")
         document = _document(inputs, report)
-        log_action(extract_actor(request), "export_docx", started, title=inputs.title,
+        log_action(extract_actor(request, accounts), "export_docx", started, title=inputs.title,
                    architecture_id=inputs.architecture_id)
         return Response(document,
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -737,7 +805,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def save(record: StoredScriptRecord, request: Request) -> StoredScriptRecord:
         started = time.perf_counter()
         saved = HistoryStore(history_path).upsert_script(record)
-        log_action(extract_actor(request), "save_script", started, title=saved.title,
+        log_action(extract_actor(request, accounts), "save_script", started, title=saved.title,
                    architecture_id=saved.architectureId, detail=f"V{saved.currentVersion}")
         return saved
 
@@ -748,7 +816,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         prior = store.get_script(script_id)
         if not store.delete_script(script_id):
             raise HTTPException(404, "找不到历史文稿")
-        log_action(extract_actor(request), "delete_script", started, title=prior.title if prior else script_id,
+        log_action(extract_actor(request, accounts), "delete_script", started, title=prior.title if prior else script_id,
                    architecture_id=prior.architectureId if prior else "")
         return {"deleted": True}
 

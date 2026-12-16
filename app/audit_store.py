@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -15,8 +16,12 @@ from uuid import uuid4
 from fastapi import Request
 from pydantic import BaseModel
 
+from app.account_store import AccountStore, MemberAccountPublic
+
 
 ADMIN_SESSION_COOKIE = "link_admin_session"
+MEMBER_SESSION_COOKIE = "link_member_session"
+_MEMBER_SESSION_KEY = (os.getenv("ADMIN_SESSION_SECRET") or secrets.token_hex(32)).encode()
 ROLE_OVERRIDE_COOKIE = "link_role_override"
 DEFAULT_ADMIN_PASSCODE = "link2026"
 
@@ -37,6 +42,8 @@ class ActorContext(BaseModel):
     is_admin: bool
     client_ip: str
     operator_name: str
+    username: str = ""
+    authenticated_member: bool = False
 
 
 class AuditLogRecord(BaseModel):
@@ -92,7 +99,25 @@ def verify_admin_token(token: str | None) -> bool:
     return bool(token) and hmac.compare_digest(token.encode(), issue_admin_token().encode())
 
 
-def extract_actor(request: Request) -> ActorContext:
+def issue_member_token(account_id: str, updated_at: str) -> str:
+    payload = f"member:{account_id}:{updated_at}".encode()
+    signature = hmac.new(_MEMBER_SESSION_KEY, payload, hashlib.sha256).hexdigest()
+    return f"{account_id}.{signature}"
+
+
+def verify_member_token(token: str | None, accounts: AccountStore) -> MemberAccountPublic | None:
+    account_id, separator, signature = (token or "").partition(".")
+    if not account_id or not separator or len(signature) != 64:
+        return None
+    account = accounts.get_account(account_id)
+    if account and account.enabled:
+        expected = issue_member_token(account.id, account.updated_at)
+        if hmac.compare_digest(token.encode(), expected.encode()):
+            return account
+    return None
+
+
+def extract_actor(request: Request, accounts: AccountStore | None = None) -> ActorContext:
     peer_ip = _normalize_ip(request.client.host if request.client else "")
     client_ip = peer_ip
     host = request.headers.get("host", "")
@@ -107,6 +132,12 @@ def extract_actor(request: Request) -> ActorContext:
     has_valid_admin_session = verify_admin_token(cookie_token)
     member_override = request.cookies.get(ROLE_OVERRIDE_COOKIE) == "member"
     is_admin = has_valid_admin_session or (is_local_admin and not member_override)
+    if not is_admin and accounts is not None:
+        member = verify_member_token(request.cookies.get(MEMBER_SESSION_COOKIE), accounts)
+        if member:
+            return ActorContext(role="member", is_admin=False, client_ip=client_ip,
+                                operator_name=member.display_name, username=member.username,
+                                authenticated_member=True)
     name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
     if is_admin and not name:
         name = "管理员（本机）" if is_local_admin else "管理员"
