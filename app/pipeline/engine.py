@@ -64,6 +64,61 @@ class ScriptPipelineEngine:
             revision_rounds=rounds, revision_history=history,
         )
 
+    def run_direct(
+        self, request: TopicRequest,
+        local_fact_overrides: dict[str, Any] | None = None,
+        precomputed_research: MergedResearchBundle | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> PipelineRunResult:
+        """2步直出通道（已定架构专用）：共享调研 + 一步大纲与最优钩子 → 同会话直出终稿，省去白跑三钩子耗时。"""
+        if precomputed_research is not None:
+            research = precomputed_research
+        else:
+            if progress_callback:
+                progress_callback("正在检索官网与知识库资料")
+            research = self.researcher.research(request, local_fact_overrides)
+
+        build_direct = getattr(self.provider, "build_direct_outline", None)
+        if not callable(build_direct):
+            router = self.provider.route_and_generate_hooks(request, research, self.kb)
+            return self.generate_from_hook(request, research, router, "A", progress_callback=progress_callback)
+
+        if progress_callback:
+            progress_callback("正在梳理单线大纲")
+        outline = build_direct(request, research, self.kb)
+        arch = next(a for a in self.kb.xiaolin.architectures if a.id == outline.architecture_id)
+        hook_a = outline.selected_hook.model_copy(update={"option_id": "A"})
+        router = RouterOutput(
+            architecture_id=arch.id,
+            architecture_name=arch.name,
+            routing_rationale="直出模式采用指定架构并一步产出最优开篇与大纲。",
+            hook_options=[
+                hook_a,
+                hook_a.model_copy(update={"option_id": "B"}),
+                hook_a.model_copy(update={"option_id": "C"}),
+            ],
+            recommended_case_ids=research.matched_case_ids[:2],
+            recommended_magnet_id=research.recommended_magnet_id,
+        )
+        if progress_callback:
+            progress_callback("正在撰写口播终稿")
+        draft = self.provider.write_draft(request, research, outline, self.kb)
+        history = []
+        rounds = 0
+        while True:
+            draft.resolved_facts = list(research.resolved_facts)
+            report = self.critic.evaluate(draft)
+            history.append(report)
+            if report.passed or rounds >= self.max_polish_rounds:
+                break
+            draft = self.provider.polish_draft(request, research, outline, draft, report, self.kb)
+            rounds += 1
+        return PipelineRunResult(
+            request=request, research=research, router=router, selected_hook_option_id="A",
+            outline=outline, final_draft=draft, critic_report=report,
+            revision_rounds=rounds, revision_history=history,
+        )
+
     def run(
         self, request: TopicRequest, hook_selector: Callable[[RouterOutput], HookOptionId] | None = None,
         local_fact_overrides: dict[str, Any] | None = None,

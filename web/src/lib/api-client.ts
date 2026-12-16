@@ -1,7 +1,7 @@
 import type { Country, HistoryScript, OfficialFinding, School, ScriptParagraph } from "@/data/preview-data";
 import type { RedlineReport } from "@/lib/redline-checker";
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
 export type ApiMode = "auto" | "live" | "mock";
 type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
@@ -89,7 +89,21 @@ export interface KBReferenceItem {
   relative_path: string;
   rule_note: string;
 }
+export interface CostUsage {
+  input_tokens: number;
+  cached_input_tokens: number;
+  output_tokens: number;
+  thoughts_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  cost_cny: number;
+  usd_to_cny_rate: number;
+  call_count: number;
+  model: string;
+  thinking_level: string;
+}
 export interface PrepareHooksResponse {
+  cost_usage?: CostUsage;
   kb_references?: KBReferenceItem[];
   session_id: string;
   mode_used: EngineMode;
@@ -105,6 +119,7 @@ export interface GenerateBatchPayload extends TopicFields {
   architecture_ids: string[];
 }
 export interface BatchGeneratedScript {
+  cost_usage?: CostUsage;
   title: string;
   body: string;
   architecture_id: string;
@@ -126,6 +141,8 @@ export interface BatchItemState {
   script?: BatchGeneratedScript | null;
 }
 export interface BatchJobResponse {
+  total_cost_cny?: number;
+  total_cost_usd?: number;
   job_id: string;
   topic: string;
   mode_used: EngineMode;
@@ -142,6 +159,7 @@ export interface ReviseScriptPayload {
   mode?: ApiMode;
 }
 export interface ReviseScriptResponse {
+  cost_usage?: CostUsage;
   title: string;
   body: string;
   conversation_id?: string | null;
@@ -157,6 +175,7 @@ export interface GenerateScriptPayload extends TopicFields {
   lock_opening?: boolean;
 }
 export interface GenerateScriptResponse {
+  cost_usage?: CostUsage;
   title: string;
   architecture_id: string;
   architecture_name: string;
@@ -174,6 +193,7 @@ export interface RewriteParagraphPayload {
   mode?: ApiMode;
 }
 export interface RewriteParagraphResponse {
+  cost_usage?: CostUsage;
   paragraphs: ScriptParagraph[];
   rewritten_paragraph_id: string;
   mode_used: EngineMode;
@@ -204,6 +224,7 @@ export interface BackendCriticReport {
   rewrite_instructions: string[];
 }
 export interface StoredScriptRecordPayload extends HistoryScript {
+  costCny?: number | null;
   topic?: string;
   countries?: string[];
   schools?: string[];
@@ -287,11 +308,12 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string): RedlineReport {
+export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string, title = ""): RedlineReport {
   const charCount = report.metrics.total_chars ?? Array.from(text.replace(/\s/g, "")).length;
+  const titleCharCount = Array.from(title.replace(/\s/g, "")).length;
   return {
     overallScore: report.overall_score, passed: report.passed, vetoCount: report.veto_count,
-    stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4),
+    stats: { charCount, titleCharCount, estimatedSeconds: Math.ceil(charCount / 4),
       longSentenceCount: report.metrics.long_sentence_count, longSentenceRatio: report.metrics.long_sentence_ratio },
     items: report.scorecards.map(card => ({
       id: redlineIds[card.redline_id], name: card.name,

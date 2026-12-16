@@ -9,6 +9,7 @@ from app.pipeline.critic_models import (
     CriticReport, RedlineScorecard, RedlineViolation, ScriptDraftInput,
     ScriptMetrics, SemanticJudgment,
 )
+from app.pipeline.writing_rules import check_python_writing_rules
 
 __all__ = ["ScriptCritic", "evaluate_script"]
 
@@ -127,8 +128,9 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
                   None if judgment else "WARNING")
 
 
-def _check_style(check: _Check, text: str, metrics: ScriptMetrics,
+def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
                  replacements: dict[str, list[str]], stage_ban_phrases: list[str]) -> None:
+    text = draft.body
     if metrics.ai_banned_hits:
         suggestions = [choice for key, choices in replacements.items()
                        if any(hit in key.split("/") for hit in metrics.ai_banned_hits)
@@ -158,6 +160,10 @@ def _check_style(check: _Check, text: str, metrics: ScriptMetrics,
         check.add("LONG_SENTENCE_WARNING", "较长句占比超过 35%（仅参考，按逗号停顿朗读顺口即可）。", evidence, fix, "WARNING")
     elif metrics.long_sentence_ratio > 0.15:
         check.add("LONG_SENTENCE_WARNING", "较长句占比超过 15%（仅参考）。", evidence, fix, "WARNING")
+    for code, msg, ev, suggestion in check_python_writing_rules(
+        draft.title, draft.body, draft.referenced_case_ids
+    ):
+        check.add(code, msg, ev, suggestion, "WARNING")
 
 
 def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: ScriptMetrics,
@@ -248,7 +254,7 @@ class ScriptCritic:
         _check_hook(hook, draft.body, metrics.opening_25_chars, semantic_judgment)
         _check_conclusion(conclusion, sentences[:first_limit], len(sentences), semantic_judgment)
         _check_emotion(checks["emotion_and_metaphor"], sentences, metrics, semantic_judgment)
-        _check_style(conciseness, draft.body, metrics, dictionary.connector_replacements,
+        _check_style(conciseness, draft, metrics, dictionary.connector_replacements,
                      style.ai_stage_direction_ban_phrases)
         _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb)
 

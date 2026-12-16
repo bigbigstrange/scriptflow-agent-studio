@@ -15,7 +15,7 @@ import {
 export default function WorkbenchPage() {
   const [apiConnected, setApiConnected] = useState(false);
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
-  const [activeModel, setActiveModel] = useState<string>("gemini-4-neon-high");
+  const [activeModel, setActiveModel] = useState<string>("gemini-4-hydrogen-medium");
   const [apiMode, setApiMode] = useState<ApiMode>("auto");
   const [countries, setCountries] = useState<Country[]>();
   const [schoolsCount, setSchoolsCount] = useState(0);
@@ -137,7 +137,7 @@ export default function WorkbenchPage() {
 
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     kbCategories={kbOverview?.categories}
-    apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode}
+    apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode} activeModel={activeModel}
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>

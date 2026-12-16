@@ -15,6 +15,7 @@ export interface RedlineReport {
   items: RedlineCheckItem[];
   stats: {
     charCount: number;
+    titleCharCount: number;
     estimatedSeconds: number;
     longSentenceCount: number;
     longSentenceRatio: number;
@@ -25,6 +26,7 @@ const spokenAlternatives: Record<string, string> = {
   首先: "先说个事", 其次: "再看", 此外: "还有",
   综上所述: "说白了", 值得一提的是: "还有个细节", 值得注意的是: "注意啊",
   不仅如此: "这还没完", 总而言之: "说到底", 层面: "这块", 赋能: "帮一把", 格局: "眼界",
+  全聚德: "全被拒了", 心里咯噔一下: "按本篇场景现造互动提问", 你现在翻开成绩单看一眼: "按本篇场景现造互动提问",
   Bonjour: "咱们开聊", 笨猪: "朋友",
 };
 const oldScriptBanPhrases = ["关注李博士获得更多留学干货", "关注李颖博士获得更多留学干货"];
@@ -79,11 +81,14 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
   const tooLong = charCount > 1050;
+  const titleChars = charLength(title);
+  const titleTooLong = titleChars >= 20;
   const rhythmDetailParts = [
     "自然停顿气口超 28 字占 " + Math.round(longSentenceRatio * 100) + "%",
     "正文 " + charCount + " 字",
     analogies.length ? "含自然比喻" : "直给口语",
   ];
+  if (titleTooLong) rhythmDetailParts.push("标题偏长（" + titleChars + "字，须少于20字）");
   if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 650–850 字）");
 
   const items: RedlineCheckItem[] = [
@@ -95,7 +100,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
       detail: plainOpening ? "开头包含寒暄，建议删去直接切入问题。" : hasHook ? "开头直接切入重点。" : "可考虑在前 25 字增强人群或反差提示（仅参考）。", matches: [] },
     { id: "conclusion", name: "前三句判断（参考）", status: conclusions.length ? "pass" : "warn",
       detail: conclusions.length ? "开篇已亮明判断。" : "可考虑在前三句更早点出结论（仅参考）。", matches: conclusions },
-    { id: "rhythm", name: "篇幅与口播气口（参考）", status: tooLong ? "warn" : "pass",
+    { id: "rhythm", name: "标题、篇幅与口播气口（参考）", status: (tooLong || titleTooLong) ? "warn" : "pass",
       detail: rhythmDetailParts.join("，") + "。",
       matches: [...new Set([...analogies, ...turns])] },
   ];
@@ -105,7 +110,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     passed: hardAlertCount === 0,
     vetoCount: hardAlertCount,
     items,
-    stats: { charCount, estimatedSeconds: Math.ceil(charCount / 4), longSentenceCount, longSentenceRatio },
+    stats: { charCount, titleCharCount: titleChars, estimatedSeconds: Math.ceil(charCount / 4), longSentenceCount, longSentenceRatio },
   };
 }
 

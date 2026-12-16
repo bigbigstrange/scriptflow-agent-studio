@@ -25,13 +25,14 @@ from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
+from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
 from app.pipeline.providers import (
     AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider, GeminiScriptProvider,
-    generate_with_fallback, resolve_agy_binary, resolve_llm_provider_name,
+    resolve_agy_binary, resolve_llm_provider_name,
 )
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
 
@@ -154,12 +155,16 @@ class BatchJobState:
             overall = "done" if "done" in statuses else "error"
         else:
             overall = "running"
+        completed_usage = [item.script["cost_usage"] for item in self.items
+                           if item.status == "done" and item.script and "cost_usage" in item.script]
         return {
             "job_id": self.job_id,
             "topic": self.topic,
             "mode_used": self.mode_used,
             "active_model": self.active_model,
             "status": overall,
+            "total_cost_cny": round(sum((usage["cost_cny"] for usage in completed_usage), 0.0), 4),
+            "total_cost_usd": round(sum((usage["cost_usd"] for usage in completed_usage), 0.0), 6),
             "items": [item.to_dict() for item in self.items],
         }
 
@@ -177,7 +182,8 @@ def _active_model(provider_name: str) -> str:
     if provider_name == "agy":
         return os.getenv("AGY_MODEL") or DEFAULT_AGY_MODEL
     if provider_name == "gemini":
-        return GeminiScriptProvider().model
+        p = GeminiScriptProvider()
+        return f"{p.model} ({p.thinking_level.lower()})"
     return "mock"
 
 
@@ -187,14 +193,16 @@ def _mode(mode: Mode) -> str:
     return ("live" if _live_credential() else "mock") if mode == "auto" else mode
 
 
-def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None):
+def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None,
+            usage_tracker: UsageTracker | None = None):
     provider_name = resolve_llm_provider_name()
     if mode == "live" and provider_name == "agy":
         backend = MockLiveSearchBackend()
         provider = AgyScriptProvider(conversation_id=conversation_id)
     elif mode == "live" and provider_name == "gemini":
-        backend = GeminiGroundedSearchBackend()
-        provider = GeminiScriptProvider()
+        tracker = usage_tracker or UsageTracker()
+        backend = GeminiGroundedSearchBackend(usage_tracker=tracker)
+        provider = GeminiScriptProvider(usage_tracker=tracker)
     else:
         backend = MockLiveSearchBackend()
         provider = DeterministicMockScriptProvider()
@@ -304,61 +312,41 @@ def _mock_rewrite(text, instruction, kb):
 def _rewrite_text(item, inputs, kb, mode):
     if mode == "mock":
         text = _mock_rewrite(item.text, inputs.instruction, kb)
-        return text if text != item.text else f"看这点。{text}"
+        return (text if text != item.text else f"看这点。{text}"), UsageTracker(default_model="mock").summary().model_dump()
     provider_name = resolve_llm_provider_name()
     if provider_name == "agy":
         raw = AgyScriptProvider().rewrite_paragraph(inputs.title, item.text, inputs.instruction, kb)
         provider_label = "Antigravity"
+        tracker = UsageTracker(default_model=_active_model(provider_name))
     else:
-        from google import genai
-        from google.genai import types
-
-        contents = f"标题：{inputs.title}\n原段：{item.text}\n改写要求：{inputs.instruction}"
-        system_instruction = (
-            "只输出一个改写后的口播段落，保留事实，像真人顾问面对镜头聊天，"
-            "犀利评判与笃定语气交叉，比喻按需使用不硬凑，严禁使用 AI 报幕词、书面连接词或承诺未落地资料表，不输出标题、解释或标记。"
-            "禁用报幕词：" + "、".join(kb.style_and_redlines.ai_stage_direction_ban_phrases) + "。"
-            + kb.xiaolin.de_ai_oral_dictionary.model_dump_json()
-        )
-        with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=60000)) as client:
-            response = generate_with_fallback(
-                client, GeminiScriptProvider().model, contents=contents,
-                config=types.GenerateContentConfig(system_instruction=system_instruction),
-            )
-        raw = response.text
+        provider = GeminiScriptProvider()
+        raw = provider.rewrite_paragraph(inputs.title, item.text, inputs.instruction, kb)
+        tracker = provider.usage_tracker
         provider_label = "Gemini"
     text = " ".join((raw or "").splitlines()).strip()
     if not text:
         raise HTTPException(502, f"{provider_label} 未返回改写正文")
-    return text
+    return text, tracker.summary().model_dump()
 
 
-def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None]:
+def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
     if mode == "mock":
         revised_body = _mock_rewrite(inputs.body, inputs.instruction, kb)
         if revised_body == inputs.body:
             revised_body = inputs.body.strip() + f"\n\n（按要求微调：{inputs.instruction.strip()}）"
-        return inputs.title.strip() or "口播稿", revised_body, inputs.conversation_id
+        usage = UsageTracker(default_model="mock").summary().model_dump()
+        return inputs.title.strip() or "口播稿", revised_body, inputs.conversation_id, usage
     provider_name = resolve_llm_provider_name()
     if provider_name == "agy":
         provider = AgyScriptProvider(conversation_id=inputs.conversation_id)
         out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
-        return out.title.strip() or inputs.title, out.body.strip(), provider.conversation_id
-    from google import genai
-    from google.genai import types
-
-    prompt = f"原标题：{inputs.title}\n原正文：\n{inputs.body}\n\n修改意见：{inputs.instruction}\n直接输出修改后的完整正文。"
-    with genai.Client(api_key=_live_credential(), http_options=types.HttpOptions(timeout=60000)) as client:
-        response = generate_with_fallback(
-            client, GeminiScriptProvider().model, contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction="你是李颖博士口播主编，严格按修改意见精修全文，保持自然活人口播语气，禁用 AI 报幕词与小红书违禁词。",
-            ),
-        )
-    text = (response.text or "").strip()
-    if not text:
+        usage = UsageTracker(default_model=_active_model(provider_name)).summary().model_dump()
+        return out.title.strip() or inputs.title, out.body.strip(), provider.conversation_id, usage
+    provider = GeminiScriptProvider()
+    out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
+    if not out.body:
         raise HTTPException(502, "Gemini 未返回修改后的文稿")
-    return inputs.title, text, inputs.conversation_id
+    return out.title, out.body, inputs.conversation_id, provider.usage_tracker.summary().model_dump()
 
 
 def _document(inputs: Export, report: CriticReport) -> bytes:
@@ -394,8 +382,9 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> FastAPI:
     api = FastAPI()
     api.add_middleware(
-        CORSMiddleware, allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1")
-                                      for port in (3088, 3000)],
+        CORSMiddleware,
+        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",
         allow_methods=["*"], allow_headers=["*"],
     )
     kb: KnowledgeBase = load_knowledge_base()
@@ -405,7 +394,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     sessions: dict[str, Session] = {}
     batch_jobs: dict[str, BatchJobState] = {}
     batch_lock = Lock()
-    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="scriptgen-batch")
+    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="scriptgen-batch")
 
     @api.get("/api/kb/categories")
     @api.post("/api/kb/sync")
@@ -479,18 +468,38 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         with batch_lock:
             batch_jobs[job_id] = job
 
+        shared_research_lock = Lock()
+        research_tracker = UsageTracker()
+        shared_research_box: dict[str, Any] = {"bundle": None, "tracker": research_tracker}
+
+        def get_shared_research() -> Any:
+            with shared_research_lock:
+                if shared_research_box["bundle"] is None:
+                    base_engine = _engine(kb, mode, repo, usage_tracker=research_tracker)
+                    base_req = TopicRequest(
+                        topic=inputs.topic,
+                        target_countries=inputs.target_countries,
+                        target_schools=inputs.target_schools,
+                        target_audience=inputs.target_audience,
+                        preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
+                    )
+                    shared_research_box["bundle"] = base_engine.researcher.research(base_req)
+                return shared_research_box["bundle"]
+
         def run_arch(item: BatchItemState):
             with batch_lock:
                 item.status = "running"
                 item.started_at = time.perf_counter()
-                item.stage = "正在检索知识库与定钩子"
+                item.stage = "正在检索资料"
 
             def on_stage(stage_text: str):
                 with batch_lock:
                     item.stage = stage_text
 
             try:
-                engine = _engine(kb, mode, repo)
+                shared_research = get_shared_research()
+                item_tracker = UsageTracker()
+                engine = _engine(kb, mode, repo, usage_tracker=item_tracker)
                 request = TopicRequest(
                     topic=inputs.topic,
                     target_countries=inputs.target_countries,
@@ -498,12 +507,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
                     target_audience=inputs.target_audience,
                     preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
                 )
-                result = engine.run(request, progress_callback=on_stage)
+                result = engine.run_direct(
+                    request,
+                    precomputed_research=shared_research,
+                    progress_callback=on_stage,
+                )
                 body_text = result.final_draft.body.strip()
                 paragraphs = _body_to_paragraphs(body_text)
                 conv_id = getattr(engine.provider, "conversation_id", None)
                 findings = _findings_from_research(result.research, mode)
+                item_tracker.merge(shared_research_box["tracker"], divisor=len(unique_archs))
                 script_payload = {
+                    "cost_usage": item_tracker.summary().model_dump(),
                     "title": result.final_draft.title.strip() or inputs.topic.strip(),
                     "body": body_text,
                     "architecture_id": result.router.architecture_id,
@@ -545,13 +560,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
     def revise_script(inputs: ReviseScript):
         mode = _mode(inputs.mode)
         with _model_errors(mode):
-            new_title, new_body, next_conv = _revise_full_script(inputs, kb, mode)
+            new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=new_title, body=new_body))
         return {
             "title": new_title,
             "body": new_body,
             "conversation_id": next_conv,
+            "cost_usage": cost_usage,
             "mode_used": mode,
             "paragraphs": paragraphs,
             "critic_report": report,
@@ -562,7 +578,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         mode = _mode(inputs.mode)
         request = PreferredTopic(**inputs.model_dump(exclude={"mode"}))
         with _model_errors(mode):
-            engine = _engine(kb, mode, repo)
+            tracker = UsageTracker()
+            engine = _engine(kb, mode, repo, usage_tracker=tracker)
             research, router = engine.prepare_hooks(request)
         if request.preferred_hook_id or request.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
@@ -574,6 +591,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         conv_id = getattr(engine.provider, "conversation_id", None)
         session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
+                    cost_usage=tracker.summary().model_dump(),
                     kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
                     official_findings=_findings(session), conflicts_found=[
@@ -587,7 +605,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         session = sessions.get(inputs.session_id or "")
         with _model_errors(mode):
             conv_id = session.conversation_id if session else None
-            engine = _engine(kb, mode, repo, conversation_id=conv_id)
+            tracker = UsageTracker()
+            engine = _engine(kb, mode, repo, conversation_id=conv_id, usage_tracker=tracker)
             if (session is None or mode != session.mode
                     or inputs.architecture_id not in (None, session.router.architecture_id)):
                 request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
@@ -601,6 +620,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         return dict(title=final.title, architecture_id=session.router.architecture_id,
+                    cost_usage=tracker.summary().model_dump(),
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     official_findings=_findings(session), critic_report=ScriptCritic(kb).evaluate(final))
@@ -613,10 +633,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None) -> 
             raise HTTPException(404, "找不到目标段落")
         if item.locked:
             raise HTTPException(400, "已锁定开头受保护，请先解锁再修改")
-        item.text = _rewrite_text(item, inputs, kb, mode)
+        item.text, cost_usage = _rewrite_text(item, inputs, kb, mode)
         report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=inputs.title, body=_body(inputs.paragraphs)))
         return dict(paragraphs=inputs.paragraphs, rewritten_paragraph_id=item.id, mode_used=mode,
-                    critic_report=report)
+                    critic_report=report, cost_usage=cost_usage)
 
     @api.post("/api/check-redlines")
     def check(inputs: Check) -> CriticReport:

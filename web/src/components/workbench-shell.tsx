@@ -24,6 +24,7 @@ export interface WorkbenchShellProps {
   apiConnected?: boolean;
   hasGeminiKey?: boolean;
   apiMode?: ApiMode;
+  activeModel?: string;
   schoolsCount?: number;
   onChangeApiMode?: (mode: ApiMode) => void;
   page: NavPageId;

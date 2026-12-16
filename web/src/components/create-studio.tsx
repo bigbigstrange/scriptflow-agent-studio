@@ -11,7 +11,7 @@ import {
 import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
 import {
   exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
-  type ApiMode, type BatchItemState, type StoredScriptRecordPayload,
+  type ApiMode, type BatchItemState, type CostUsage, type StoredScriptRecordPayload,
 } from "@/lib/api-client";
 import "@/styles/workbench.css";
 
@@ -40,12 +40,57 @@ interface EditableDoc {
   originalBody: string;
   conversationId?: string | null;
   officialFindings: OfficialFinding[];
+  costCny?: number;
+  costUsage?: CostUsage;
   modeUsed?: string;
   activeModel?: string;
   saved: boolean;
 }
 
 const steps = ["输入选题", "多选文稿架构", "成稿编辑与保存"];
+const QUICK_REVISE_PRESETS = [
+  { label: "标题压短更抓人", instruction: "把标题严格压到 19 字以内，更抓眼球且和正文要点对齐" },
+  { label: "中后段更有活人感", instruction: "让中后段更有面对面聊天的活人感与互动感，干掉平淡说教与说明文腔" },
+  { label: "精简压缩啰嗦句", instruction: "删掉重复铺垫和原地复读段落，把整篇收紧到 700-800 字高密度口播" },
+  { label: "加强段间衔接", instruction: "优化段落首尾咬合与钩链衔接，让每段自然从上段长出来、读起来一气呵成" },
+] as const;
+
+function resolveMicroSteps(item: BatchItemState): Array<{ label: string; state: "pending" | "active" | "done" | "error" }> {
+  const stage = item.stage || "";
+  if (item.status === "done") {
+    return [
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "✓ 02 梳理大纲", state: "done" },
+      { label: "✓ 03 生成口播稿", state: "done" },
+    ];
+  }
+  if (item.status === "error") {
+    return [
+      { label: "01 检索资料", state: "done" },
+      { label: "02 梳理大纲", state: "done" },
+      { label: "! 生成中断", state: "error" },
+    ];
+  }
+  if (/终稿|正文|撰写|润色/.test(stage)) {
+    return [
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "✓ 02 梳理大纲", state: "done" },
+      { label: "● 03 生成口播稿", state: "active" },
+    ];
+  }
+  if (/大纲/.test(stage)) {
+    return [
+      { label: "✓ 01 检索资料", state: "done" },
+      { label: "● 02 梳理大纲", state: "active" },
+      { label: "○ 03 生成口播稿", state: "pending" },
+    ];
+  }
+  return [
+    { label: "● 01 检索资料", state: "active" },
+    { label: "○ 02 梳理大纲", state: "pending" },
+    { label: "○ 03 生成口播稿", state: "pending" },
+  ];
+}
 
 function bodyToParagraphs(body: string): ScriptParagraph[] {
   const chunks = body.split(/\n{2,}/).map(s => s.trim()).filter(Boolean);
@@ -67,6 +112,34 @@ function formatDurationClock(seconds: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatCny(cny: number): string {
+  if (!Number.isFinite(cny) || cny <= 0) return "¥0.00 元";
+  return `¥${cny.toFixed(cny < 0.01 ? 4 : 2)} 元`;
+}
+
+function formatCostTooltip(usage?: CostUsage): string | undefined {
+  if (usage && usage.total_tokens > 0) {
+    return `输入 ${usage.input_tokens.toLocaleString()} tokens · 输出含思考 ${(usage.output_tokens + usage.thoughts_tokens).toLocaleString()} tokens · 约 $${usage.cost_usd.toFixed(4)}`;
+  }
+  return undefined;
+}
+
+function mergeCostUsage(prev?: CostUsage, added?: CostUsage): CostUsage | undefined {
+  if (!added) return prev;
+  if (!prev) return added;
+  return {
+    ...added,
+    input_tokens: prev.input_tokens + added.input_tokens,
+    cached_input_tokens: prev.cached_input_tokens + added.cached_input_tokens,
+    output_tokens: prev.output_tokens + added.output_tokens,
+    thoughts_tokens: prev.thoughts_tokens + added.thoughts_tokens,
+    total_tokens: prev.total_tokens + added.total_tokens,
+    cost_usd: prev.cost_usd + added.cost_usd,
+    cost_cny: Number((prev.cost_cny + added.cost_cny).toFixed(4)),
+    call_count: prev.call_count + added.call_count,
+  };
 }
 
 export function ArchitectureDrawer({ architecture, onClose, onSelect }: {
@@ -179,6 +252,7 @@ function StudioSession({
         originalBody: bodyText,
         officialFindings: loadedScript.officialFindings || [],
         modeUsed: loadedScript.modeUsed,
+        costCny: loadedScript.costCny ?? undefined,
         saved: true,
       },
     };
@@ -228,6 +302,8 @@ function StudioSession({
                 conversationId: item.script.conversation_id,
                 officialFindings: item.script.official_findings || [],
                 modeUsed: item.script.mode_used,
+                costCny: item.script.cost_usage?.cost_cny,
+                costUsage: item.script.cost_usage,
                 activeModel: item.script.active_model || job.active_model,
                 saved: false,
               };
@@ -249,10 +325,11 @@ function StudioSession({
           setJobId(null);
           const doneCount = job.items.filter(i => i.status === "done").length;
           const errCount = job.items.filter(i => i.status === "error").length;
+          const totalCost = job.total_cost_cny ?? 0;
           if (doneCount > 0 && errCount === 0) {
-            onNotify?.(`已完成 ${doneCount} 篇口播稿生成`);
+            onNotify?.(`已完成 ${doneCount} 篇口播稿生成` + (totalCost > 0 ? `，本次共花费 ${formatCny(totalCost)}` : ""));
           } else if (doneCount > 0 && errCount > 0) {
-            onNotify?.(`已完成 ${doneCount} 篇，${errCount} 篇失败`);
+            onNotify?.(`已完成 ${doneCount} 篇，${errCount} 篇失败` + (totalCost > 0 ? `（已生成部分花费 ${formatCny(totalCost)}）` : ""));
           } else {
             onNotify?.("生成失败，请检查错误信息后重试");
           }
@@ -365,12 +442,13 @@ function StudioSession({
     });
   }
 
-  async function handleRevise() {
-    if (!activeDoc || !reviseInput.trim() || revising) return;
+  async function handleRevise(customInstruction?: string) {
+    const instruction = (customInstruction ?? reviseInput).trim();
+    if (!activeDoc || !instruction || revising) return;
     setRevising(true);
     try {
       if (!apiConnected) {
-        const nextBody = activeDoc.body + `\n\n（已按要求调整：${reviseInput.trim()}）`;
+        const nextBody = activeDoc.body + `\n\n（已按要求调整：${instruction}）`;
         updateActiveDoc({ body: nextBody, saved: false });
         setReviseInput("");
         setReviseOpen(false);
@@ -380,7 +458,7 @@ function StudioSession({
       const res = await reviseScript({
         title: activeDoc.title,
         body: activeDoc.body,
-        instruction: reviseInput.trim(),
+        instruction,
         architecture_id: activeDoc.architectureId,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
@@ -389,11 +467,17 @@ function StudioSession({
         title: res.title,
         body: res.body,
         conversationId: res.conversation_id ?? activeDoc.conversationId,
+        costCny: res.cost_usage
+          ? Number(((activeDoc.costCny ?? 0) + res.cost_usage.cost_cny).toFixed(4))
+          : activeDoc.costCny,
+        costUsage: mergeCostUsage(activeDoc.costUsage, res.cost_usage),
         saved: false,
       });
       setReviseInput("");
       setReviseOpen(false);
-      onNotify?.("已按修改意见精修完成");
+      onNotify?.(res.cost_usage && res.cost_usage.cost_cny > 0
+        ? `已按修改意见精修完成（本次修改花费 ${formatCny(res.cost_usage.cost_cny)}）`
+        : "已按修改意见精修完成");
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : "修改失败，请重试");
     } finally {
@@ -440,6 +524,7 @@ function StudioSession({
         criticScore: safety.overallScore,
         criticPassed: safety.passed,
         modeUsed: activeDoc.modeUsed || apiMode,
+        costCny: activeDoc.costCny,
         updatedAt: new Date().toISOString(),
       };
       await onSaveToHistory(record);
@@ -494,7 +579,7 @@ function StudioSession({
     {step === 0 && <>
       <header className="wb-home-hero">
         <h1>今天，想创作什么？</h1>
-        <p>输入留学主题 → 多选文稿架构 → 由 Gemini 4 Neon 直接生成可编辑终稿。</p>
+        <p>输入留学选题，选择架构，一键生成可编辑口播稿</p>
       </header>
       <div className="wb-format-switch" role="group" aria-label="创作方式">
         <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
@@ -526,7 +611,6 @@ function StudioSession({
           </>}
         </div>}
         <div className="wb-intake-actions">
-          <small>主力引擎：{activeModel || "gemini-4-neon-high"}（支持多架构并行出稿）</small>
           <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
         </div>
       </div>
@@ -609,16 +693,26 @@ function StudioSession({
       </div>
 
       {anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
-        <div style={{ fontWeight: 600, fontSize: 13, color: "var(--text-primary)" }}>
-          正在由 {activeModel || "gemini-4-neon-high"} 并行创作中（全高配深度思考单篇约 3～4 分钟，先写完的架构可立即点击上方标签阅读和编辑）
+        <div style={{ fontWeight: 600, fontSize: 12.5, color: "var(--text-primary)" }}>
+          正在并行生成中，先完成的架构可点击上方标签提前审稿
         </div>
         {batchItems.map(item => <div key={item.architecture_id} className="wb-batch-progress-row">
-          <span><strong>{item.architecture_name}</strong></span>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span className="wb-batch-stage-pill" data-status={item.status}>{item.stage}</span>
-            <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-              {formatDurationClock(item.elapsed_seconds)}
-            </span>
+          <div className="wb-batch-progress-meta">
+            <span><strong>{item.architecture_name}</strong></span>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span className="wb-batch-stage-pill" data-status={item.status}>{item.stage}</span>
+              <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+                {formatDurationClock(item.elapsed_seconds)}
+              </span>
+              {item.status === "done" && (item.script?.cost_usage?.cost_cny ?? 0) > 0 && (
+                <span>花费 {formatCny(item.script!.cost_usage!.cost_cny)}</span>
+              )}
+            </div>
+          </div>
+          <div className="wb-micro-steps">
+            {resolveMicroSteps(item).map(stepItem => (
+              <div key={stepItem.label} className="wb-micro-step" data-state={stepItem.state}>{stepItem.label}</div>
+            ))}
           </div>
         </div>)}
       </div>}
@@ -626,14 +720,14 @@ function StudioSession({
       {!activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
         <div className="wb-script-card">
           <div className="wb-script-card-head">
-            <span className="wb-script-style-label">本稿架构：{activeBatchItem.architecture_name} · {activeModel || "gemini-4-neon-high"}</span>
+            <span className="wb-script-style-label"><strong>{activeBatchItem.architecture_name}</strong></span>
           </div>
           <div className="wb-empty" style={{ padding: "72px 24px" }}>
-            <p style={{ fontSize: 16, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
+            <p style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: "0 0 8px" }}>
               {activeBatchItem.stage}…
             </p>
-            <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              已运行 {formatDurationClock(activeBatchItem.elapsed_seconds)} · 正在按「单线因果大纲 → 同会话 V3.1 活人终稿」流程创作
+            <p style={{ margin: 0, color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 12.5 }}>
+              已运行 {formatDurationClock(activeBatchItem.elapsed_seconds)}
             </p>
           </div>
         </div>
@@ -650,10 +744,27 @@ function StudioSession({
       )}
 
       {activeDoc && report && <>
+        {hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
+          <div className="wb-safety-summary">
+            <span style={{ color: "var(--status-error)", fontWeight: 600 }}>
+              违禁词提醒：{hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).join("、")}
+            </span>
+            {hardSafetyItems.some(i => i.id === "style") && (
+              <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
+                const cleaned = autoCleanAiStyle(activeDoc.body);
+                if (cleaned !== activeDoc.body) {
+                  updateActiveDoc({ body: cleaned, saved: false });
+                  onNotify?.("已一键清理");
+                }
+              }}>一键清理</button>
+            )}
+          </div>
+        </section>}
+
         <article className="wb-script-card">
           <header className="wb-script-card-head">
             <span className="wb-script-style-label">
-              本稿架构：{activeDoc.architectureName} · {activeDoc.activeModel || activeModel || "Gemini 4 Neon"}
+              <strong>{activeDoc.architectureName}</strong>
             </span>
             <div className="wb-script-head-actions">
               <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>
@@ -667,26 +778,49 @@ function StudioSession({
           </header>
 
           {reviseOpen && <div className="wb-script-revise-bar">
-            <input autoFocus value={reviseInput}
-              placeholder="输入对本稿的修改意见，例如：语气更犀利一点、结尾改成针对大三跨申同学、删掉某句…"
-              onChange={e => setReviseInput(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleRevise(); }} />
-            <button type="button" className="wb-primary" style={{ minHeight: 38 }}
-              disabled={!reviseInput.trim() || revising} onClick={handleRevise}>
-              {revising ? "精修中…" : "确认修改"}
-            </button>
+            <div className="wb-quick-revise-chips">
+              <span>快捷精修：</span>
+              {QUICK_REVISE_PRESETS.map(preset => (
+                <button key={preset.label} type="button" disabled={revising}
+                  onClick={() => { setReviseInput(preset.instruction); void handleRevise(preset.instruction); }}>
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="wb-script-revise-row">
+              <input autoFocus value={reviseInput}
+                placeholder="输入对本稿的修改意见，例如：把第2段案例精简成2句、语气再干脆一点…"
+                onChange={e => setReviseInput(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleRevise(); }} />
+              <button type="button" className="wb-primary" style={{ minHeight: 34 }}
+                disabled={!reviseInput.trim() || revising} onClick={() => void handleRevise()}>
+                {revising ? "精修中…" : "确认修改"}
+              </button>
+            </div>
           </div>}
 
           <div className="wb-script-card-body">
             <div className="wb-script-meta-row">
-              <span>{report.stats.charCount} 字</span>
+              <div className="wb-meta-stats">
+                <span>{report.stats.charCount} 字</span>
+                <span>·</span>
+                <span className="wb-title-counter" data-over={report.stats.titleCharCount >= 20}>
+                  标题 {report.stats.titleCharCount} / 19 字
+                </span>
+                <span>·</span>
+                <span>约 {report.stats.estimatedSeconds} 秒</span>
+                {activeDoc.costCny != null && (activeDoc.costCny > 0 || activeDoc.modeUsed === "live") && <>
+                  <span>·</span>
+                  <span className="wb-cost-badge" title={formatCostTooltip(activeDoc.costUsage)}>本次花费 {formatCny(activeDoc.costCny)}</span>
+                </>}
+              </div>
               <span className="wb-script-save-state" data-dirty={!activeDoc.saved}>
                 {activeDoc.saved ? "已保存" : "未保存修改"}
               </span>
             </div>
 
             <input className="wb-script-title-input" aria-label="文稿标题" value={activeDoc.title}
-              placeholder="输入标题"
+              placeholder="输入少于 20 字的强钩子标题…"
               onChange={e => updateActiveDoc({ title: e.target.value, saved: false })} />
 
             <textarea className="wb-script-body-textarea" aria-label="口播稿正文" value={activeDoc.body}
@@ -715,53 +849,6 @@ function StudioSession({
             </button>
           </footer>
         </article>
-
-        <section className="wb-safety-bar" data-alert={hardSafetyItems.length > 0}>
-          <div className="wb-safety-summary">
-            <span style={{ color: hardSafetyItems.length ? "var(--status-error)" : "var(--status-success)", fontWeight: 600 }}>
-              {hardSafetyItems.length === 0
-                ? "✓ 安全体检通过 · 未发现小红书违禁词、AI 报幕词、旧口癖或未落地资料承诺"
-                : `⚠ 安全提醒 · 发现 ${hardSafetyItems.length} 项硬红线需留意（仅高亮提示，不打回重写）`}
-            </span>
-            <div className="wb-chips">
-              {hardSafetyItems.some(i => i.id === "style") && (
-                <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
-                  const cleaned = autoCleanAiStyle(activeDoc.body);
-                  if (cleaned !== activeDoc.body) {
-                    updateActiveDoc({ body: cleaned, saved: false });
-                    onNotify?.("已一键清理书面套话与 AI 报幕词");
-                  }
-                }}>一键清理 AI 词</button>
-              )}
-            </div>
-          </div>
-
-          {hardSafetyItems.length > 0 && <div className="wb-safety-hits">
-            {hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).map((hit, idx) => (
-              <span key={idx} className="wb-safety-tag">{hit}</span>
-            ))}
-          </div>}
-
-          <details style={{ marginTop: 8, fontSize: 13, color: "var(--text-secondary)" }}>
-            <summary style={{ cursor: "pointer" }}>展开体检明细与官网核验参考（{activeDoc.officialFindings.length}）</summary>
-            <div style={{ marginTop: 8 }}>
-              {report.items.map(item => (
-                <div key={item.id} className="wb-check-item" data-status={item.status}>
-                  <strong>{{ pass: "✓ 通过", warn: "△ 参考", veto: "⚠ 提醒" }[item.status]} · {item.name}</strong>
-                  <div>{item.detail}</div>
-                </div>
-              ))}
-              {activeDoc.officialFindings.length > 0 && <div style={{ marginTop: 10 }}>
-                <strong>政策与院校官网参考</strong>
-                {activeDoc.officialFindings.map(item => (
-                  <div key={item.url} style={{ marginTop: 6 }}>
-                    <a href={item.url} target="_blank" rel="noreferrer">{item.domain}</a> · {item.summary}
-                  </div>
-                ))}
-              </div>}
-            </div>
-          </details>
-        </section>
       </>}
     </>}
 
