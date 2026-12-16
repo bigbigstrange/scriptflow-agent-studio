@@ -10,10 +10,11 @@ from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.engine import ScriptPipelineEngine
 from app.pipeline.models import TopicRequest
 from app.pipeline.providers import (
-    GeminiScriptProvider, RevisedScriptOutput, build_writer_system_prompt, load_v31_style_anchors,
+    GeminiScriptProvider, RevisedScriptOutput, build_writer_system_prompt,
+    load_conversational_anchor, load_v31_style_anchors,
 )
 from app.pipeline.researcher import LiveOfficialResearcher, MockLiveSearchBackend
-from app.pipeline.writing_rules import build_v14_python_writing_rules
+from app.pipeline.writing_rules import build_v14_python_writing_rules, check_python_writing_rules
 from app.server import create_app
 
 
@@ -163,3 +164,19 @@ def test_direct_draft_preserves_v31_anchors_and_v14_rules(direct_generation):
     assert "一题一收尾" in args["contents"]
     anchors = load_v31_style_anchors(result.request.topic)
     assert anchors and all(anchor in args["contents"] for anchor in anchors)
+
+
+def test_round1_anti_bloat_and_conversational_rules():
+    anchor = load_conversational_anchor("花60万读港硕值不值")
+    assert anchor and "咱先别自己吓自己" in anchor
+    assert load_conversational_anchor("澳洲MD115签证审批分层") is None
+
+    length_issues = check_python_writing_rules("短标题", "字" * 851)
+    assert "BODY_TOO_LONG_WARNING" in {code for code, _, _, _ in length_issues}
+    jargon_issues = check_python_writing_rules("短标题", "学术含金量")
+    assert "WRITTEN_JARGON_WARNING" in {code for code, _, _, _ in jargon_issues}
+
+    rules = "\n".join(build_v14_python_writing_rules())
+    assert "硬上限不超过 850 字" in rules
+    assert "直给绝不绕弯" in rules
+    assert "活人聊天去书面腔" in rules

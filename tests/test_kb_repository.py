@@ -164,7 +164,7 @@ def test_local_kb_fact_snippets_inject_into_researcher_and_writer_prompt(repo):
     assert "本地知识库事实参考" in prompt
     assert "fact_only_isolation" in prompt and "official_live_overrides_local" in prompt
     assert "英国商业预科升学率约65%" in prompt
-    assert "650-850 字左右" in prompt
+    assert "720-820 字" in prompt and "850 字" in prompt
     assert "严格对齐" in prompt and "交叉出现" in prompt and "一题一收尾" in prompt
     assert "公司合规结尾服务与私信钩子参考" in prompt
     assert "MAGNET-01" not in prompt

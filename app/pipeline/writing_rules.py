@@ -6,6 +6,11 @@ import re
 
 MAX_TITLE_CHARS_EXCLUSIVE: int = 20
 MAX_REAL_CASES_PER_SCRIPT: int = 2
+MAX_BODY_CHARS: int = 850
+WRITTEN_JARGON_BAN_PHRASES: tuple[str, ...] = (
+    "学术含金量", "立体评估", "学术画像", "打分尺度", "投入产出账", "表面波动",
+    "政策口径", "成本压力", "内卷赛道", "暂豁免", "成绩单结构", "基础档位",
+)
 
 UNEXPLAINED_JARGON_BAN_PHRASES: tuple[str, ...] = ("全聚德",)
 PROMPT_EXAMPLE_ECHO_BAN_PHRASES: tuple[str, ...] = (
@@ -23,6 +28,9 @@ INTERACTIVE_QUESTION_RULE: str = (
 def build_v14_python_writing_rules() -> list[str]:
     """返回固化在 Python 中的 V1.4 全套口播写作规则。"""
     return [
+        f"字数硬红线：正文严格控制在 720–820 字左右（硬上限不超过 {MAX_BODY_CHARS} 字），全文 4–5 个自然段，绝不拉长凑字。",
+        "直给绝不绕弯：开头 3 句抛完矛盾与判断后，第 2 段直接上第一个硬事实/原因，严禁回头换词复述开头；每个观点只讲 1 遍、讲透就切下一层，结尾前严禁另起一段把前面讲过的要点再复述总结一遍（干掉“总—分—总”作文腔）。",
+        "活人聊天去书面腔：全程像真人顾问面对面大白话聊天，把抽象词直接翻成人话（如“成本压力→学校多掏钱”“学术含金量→分数到底硬不硬”“暂豁免→读书期间能合法打工”），自然穿插“说白了、啥意思、记不住没关系、听着挺划算对吧、咱普通家庭就抓两条实在的”等功能性口语，严禁出现“学术含金量、立体评估、学术画像、打分尺度、投入产出账、政策口径、成本压力、表面波动、内卷赛道、暂豁免、成绩单结构、基础档位”等书面分析词。",
         f"标题硬红线：所有稿件标题（含标点）必须严格少于 {MAX_TITLE_CHARS_EXCLUSIVE} 字（最多 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字），一眼扫完直击痛点或反差。",
         "严禁未解释圈内黑话/谐音梗（如“全聚德”），一律说家长和学生一听就懂的大白话（如“全被拒了”）。",
         f"案例硬上限：整篇口播最多引用 1～{MAX_REAL_CASES_PER_SCRIPT} 个最贴题的真实学生案例，严禁塞第 3 个；严禁报菜名式连念一大串学校全称。",
@@ -55,7 +63,25 @@ def check_python_writing_rules(
             f"把标题精简到 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字以内，保留最核心的反差或痛点。",
         ))
 
+    body_len = _compact_len(body)
+    if body_len > MAX_BODY_CHARS:
+        issues.append((
+            "BODY_TOO_LONG_WARNING",
+            f"正文共 {body_len} 字，超过硬上限 {MAX_BODY_CHARS} 字。",
+            f"{body_len} 字",
+            "删去重复观点和结尾复述，将正文收紧至 720–820 字。",
+        ))
+
     combined = f"{title}\n{body}"
+    written_hits = [term for term in WRITTEN_JARGON_BAN_PHRASES if term in combined]
+    if written_hits:
+        issues.append((
+            "WRITTEN_JARGON_WARNING",
+            "标题或正文含有书面分析词。",
+            "、".join(written_hits),
+            "用面对面聊天时会说的话讲清具体意思。",
+        ))
+
     jargon_hits = [term for term in UNEXPLAINED_JARGON_BAN_PHRASES if term in combined]
     if jargon_hits:
         issues.append((
