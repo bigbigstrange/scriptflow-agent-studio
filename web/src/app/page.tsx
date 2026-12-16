@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { AuditLogView } from "@/components/audit-log-view";
 import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
@@ -45,6 +45,9 @@ export default function WorkbenchPage() {
   const [countries, setCountries] = useState<Country[]>();
   const [schoolsCount, setSchoolsCount] = useState(0);
   const [activePage, setActivePage] = useState<NavPageId>("create");
+  const currentPage = useRef(activePage);
+  const historyRequest = useRef(0);
+  const knowledgeRequest = useRef(0);
   const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
   const [activeKnowledgeFile, setActiveKnowledgeFile] = useState<string>();
@@ -56,6 +59,24 @@ export default function WorkbenchPage() {
   const [createResetSignal, setCreateResetSignal] = useState(0);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
   const [toast, setToast] = useState<{ message: string } | null>(null);
+
+  useEffect(() => { currentPage.current = activePage; }, [activePage]);
+
+  const refreshHistory = useCallback(async () => {
+    const request = ++historyRequest.current;
+    try {
+      const history = await fetchHistory();
+      if (request === historyRequest.current) setHistoryScripts(history);
+    } catch { /* 下次同步时重试，保留当前文稿。 */ }
+  }, []);
+
+  const refreshKnowledge = useCallback(async () => {
+    const request = ++knowledgeRequest.current;
+    try {
+      const overview = await fetchKbCategories();
+      if (request === knowledgeRequest.current) setKbOverview(overview);
+    } catch { /* 下次同步时重试，保留当前知识库。 */ }
+  }, []);
 
   useEffect(() => {
     if (nicknameModalOpen) nicknameDialog.current?.showModal();
@@ -77,12 +98,16 @@ export default function WorkbenchPage() {
     setMounted(true);
     let active = true;
     let connected = false;
-    let timer: number;
+    let syncing = false;
     async function syncConnection() {
+      if (syncing || document.visibilityState !== "visible") return;
+      syncing = true;
       try {
         let health: HealthResponse;
         if (connected) {
-          health = await fetchHealth();
+          [health] = await Promise.all([
+            fetchHealth(), refreshHistory(), currentPage.current === "knowledge" && refreshKnowledge(),
+          ]);
           if (!active) return;
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
@@ -114,17 +139,27 @@ export default function WorkbenchPage() {
       } catch {
         if (!active) return;
         connected = false;
+        historyRequest.current++;
+        knowledgeRequest.current++;
         setIsAdmin(false);
         setActivePage(page => page === "audit" || page === "members" ? "create" : page);
         setApiConnected(false);
         setKbOverview(null);
       } finally {
-        if (active) timer = window.setTimeout(syncConnection, 15000);
+        syncing = false;
       }
     }
     void syncConnection();
-    return () => { active = false; window.clearTimeout(timer); };
-  }, []);
+    const timer = window.setInterval(syncConnection, 8000);
+    document.addEventListener("visibilitychange", syncConnection);
+    return () => {
+      active = false;
+      historyRequest.current++;
+      knowledgeRequest.current++;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncConnection);
+    };
+  }, [refreshHistory, refreshKnowledge]);
 
   useEffect(() => {
     if (!toast) return;
@@ -251,6 +286,7 @@ export default function WorkbenchPage() {
         notify("删除失败，文稿记录未更新");
         return;
       }
+      historyRequest.current++;
       setHistoryScripts(previous => previous.filter(item => item.id !== script.id));
       notify("已删除《" + script.title + "》");
     } catch (reason) {
@@ -274,6 +310,7 @@ export default function WorkbenchPage() {
 
   async function saveScript(script: StoredScriptRecordPayload) {
     const saved = apiConnected ? await saveHistory(script) : script;
+    historyRequest.current++;
     setHistoryScripts(previous => [saved, ...previous.filter(item => item.id !== saved.id)]);
     if (apiConnected) notify("已保存到本地历史库");
   }
@@ -309,6 +346,8 @@ export default function WorkbenchPage() {
       }
     }
     setActivePage(page);
+    if (page === "history") void refreshHistory();
+    if (page === "knowledge") void refreshKnowledge();
   }
 
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}

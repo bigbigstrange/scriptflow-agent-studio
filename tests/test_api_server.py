@@ -36,8 +36,14 @@ def history_path():
 
 @pytest.fixture
 def client(history_path):
-    with TestClient(create_app(history_path)) as http:
-        yield http
+    audit_path = history_path.with_suffix(".audit.json")
+    accounts_path = history_path.with_suffix(".accounts.json")
+    try:
+        with TestClient(create_app(history_path, audit_path=audit_path, accounts_path=accounts_path)) as http:
+            yield http
+    finally:
+        audit_path.unlink(missing_ok=True)
+        accounts_path.unlink(missing_ok=True)
 
 
 def post(client, url, payload):
@@ -156,7 +162,11 @@ def test_history_crud_and_version_increment_persistence(client, history_path):
     assert updated["currentVersion"] == 2
     assert [v["paragraphs"] for v in updated["versions"]] == [PARAGRAPHS, edited]
     assert post(client, url, updated)["versions"] == updated["versions"]
-    with TestClient(create_app(history_path)) as reopened:
+    with TestClient(create_app(
+        history_path,
+        audit_path=history_path.with_suffix(".audit.json"),
+        accounts_path=history_path.with_suffix(".accounts.json"),
+    )) as reopened:
         assert reopened.get(url).json()[0] == updated
         assert reopened.delete(f"{url}/sample").status_code == 200
     assert [s["id"] for s in client.get(url).json()] == [seed["id"]]

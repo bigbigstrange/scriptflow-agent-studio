@@ -31,6 +31,7 @@ export function AuditLogView({ onNotify }: { onNotify?: (message: string) => voi
   const [operator, setOperator] = useState("");
   const [action, setAction] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState("");
   const [data, setData] = useState<AuditLogsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -73,27 +74,48 @@ export function AuditLogView({ onNotify }: { onNotify?: (message: string) => voi
 
   useEffect(() => {
     let current = true;
-    setLoading(true);
-    setError("");
-    fetchAuditLogs({ ...dates, operator, action }).then(result => {
-      if (current) setData(result);
-    }).catch((reason: unknown) => {
-      if (!current) return;
-      setData(null);
-      const message = reason instanceof Error ? reason.message : "操作记录加载失败";
-      setError(message.includes("（403）") ? "当前账号无权查看操作记录。" : message);
-    }).finally(() => {
-      if (current) setLoading(false);
-    });
-    return () => { current = false; };
+    let pending = false;
+    async function loadLogs(silent: boolean) {
+      if (pending) return;
+      pending = true;
+      if (!silent) setLoading(true);
+      try {
+        const result = await fetchAuditLogs({ ...dates, operator, action });
+        if (!current) return;
+        setData(result);
+        setError("");
+        setLastUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+      } catch (reason) {
+        if (!current) return;
+        const message = reason instanceof Error ? reason.message : "操作记录加载失败";
+        setError(message.includes("（403）") ? "当前账号无权查看操作记录。" : message);
+      } finally {
+        pending = false;
+        if (current && !silent) setLoading(false);
+      }
+    }
+    function syncIfVisible() {
+      if (document.visibilityState === "visible") void loadLogs(true);
+    }
+    void loadLogs(false);
+    const timer = window.setInterval(syncIfVisible, 5000);
+    document.addEventListener("visibilitychange", syncIfVisible);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncIfVisible);
+    };
   }, [dates, operator, action, refresh]);
 
   return <section className="wb-history">
     <header className="wb-audit-head"><h1>操作记录与费用统计</h1>
-      <button className="wb-chip" disabled={loading} onClick={() => {
-        setRefresh(value => value + 1);
-        onNotify?.("正在刷新操作记录");
-      }}>刷新</button>
+      <div className="wb-chips">
+        <span className="wb-audit-sub">每 5 秒自动同步{lastUpdatedAt && " · " + lastUpdatedAt}</span>
+        <button className="wb-chip" disabled={loading} onClick={() => {
+          setRefresh(value => value + 1);
+          onNotify?.("正在刷新操作记录");
+        }}>刷新</button>
+      </div>
     </header>
     <div className="wb-audit-cards">
       {([["today", "今日总花费"], ["month", "本月总花费"], ["filtered", "当前筛选小计"]] as const).map(([key, label]) =>
