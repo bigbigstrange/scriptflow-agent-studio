@@ -564,6 +564,9 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
 .wb-nickname-modal h2 { margin: 0; }
 .wb-nickname-modal p { margin-block: 8px 18px; color: var(--text-secondary); }
 .wb-nickname-modal .wb-chips { justify-content: flex-end; margin-top: 18px; }
+.wb-switch-dialog { max-width: 420px; display: grid; gap: 14px; margin: auto; }
+.wb-switch-error { color: var(--status-error); font-size: 12.5px; margin: 0; }
+.wb-switch-form { display: grid; gap: 10px; }
 @media (max-width: 680px) {
   .wb-audit-cards { grid-template-columns: 1fr; }
 }

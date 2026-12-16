@@ -332,7 +332,7 @@ async function request(path: string, method = "GET", payload?: unknown) {
       body = JSON.stringify(payload);
     }
     response = await fetch(API_BASE.replace(/\/$/, "") + path, {
-      method, cache: "no-store", headers, body,
+      method, cache: "no-store", credentials: 'same-origin', headers, body,
     });
   } catch {
     throw new Error("无法连接本地引擎，请检查后端是否已启动。");
@@ -415,3 +415,6 @@ export function mapBackendCriticToRedlineReport(report: BackendCriticReport, tex
     })),
   };
 }
+
+export const loginAdmin = (passcode: string) => json<AuthMeResponse>('/api/auth/admin-login', 'POST', { passcode });
+export const switchToMember = () => json<AuthMeResponse>('/api/auth/switch-member', 'POST');

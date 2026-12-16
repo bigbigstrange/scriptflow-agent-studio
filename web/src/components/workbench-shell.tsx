@@ -20,6 +20,8 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  onOpenAccountSwitch?: () => void;
+  onSwitchToMember?: () => void | Promise<void>;
   isAdmin?: boolean;
   operatorName?: string;
   clientIp?: string;
@@ -149,7 +151,7 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
   apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories,
-  isAdmin = false, operatorName = "", clientIp, onChangeOperatorName }: WorkbenchShellProps) {
+  isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember }: WorkbenchShellProps) {
   const pages = isAdmin ? [...basePages, { id: "audit", name: "操作记录与费用", icon: Activity } as const] : basePages;
   const displayName = operatorName || (isAdmin ? "管理员" : "运营同事");
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
@@ -297,7 +299,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
               <span className="wb-avatar">{Array.from(displayName)[0]}</span><span className="wb-label">{displayName}</span><ChevronDown size={14} />
             </button>
             {account && <div className="wb-account-menu" aria-label="账号设置">
-              <strong>{displayName}</strong><div>{isAdmin ? "管理员 · 本机" : "成员账号 · " + (clientIp || "局域网")}</div>
+              <strong>{displayName}</strong><div>{isAdmin ? "管理员账号" : "成员账号 · " + (clientIp || "局域网")}</div>
               {onChangeOperatorName && <form className="wb-account-nick-form" onSubmit={event => {
                 event.preventDefault();
                 const name = String(new FormData(event.currentTarget).get("nickname") || "").trim();
@@ -306,6 +308,14 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
                 <input name="nickname" aria-label="免密昵称" placeholder="免密昵称" defaultValue={operatorName} maxLength={32} required />
                 <button className="wb-chip" type="submit">保存昵称</button>
               </form>}
+              {onOpenAccountSwitch && <button className="wb-nav-btn" onClick={() => {
+                setAccount(false);
+                onOpenAccountSwitch();
+              }}>切换账号</button>}
+              {isAdmin && onSwitchToMember && <button className="wb-nav-btn" onClick={() => {
+                setAccount(false);
+                void onSwitchToMember();
+              }}>切回成员账号</button>}
               <button className="wb-nav-btn" onClick={() => { setAccount(false); accountButton.current?.focus(); }}>收起菜单<ArrowRight size={14} /></button>
             </div>}
           </div>
