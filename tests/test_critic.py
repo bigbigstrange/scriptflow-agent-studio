@@ -193,3 +193,28 @@ def test_semantic_judgment_override_integrates_cleanly(kb, draft):
     assert evaluate_script(draft, kb, judgment).passed
     draft.body = "大家好。" + draft.body
     assert veto_codes(evaluate_script(draft, kb, judgment)) == {"WEAK_OPENING_GREETING"}
+
+
+@pytest.mark.parametrize("phrase", ["量化筛选", "定量分析背景", "后劲不足", "硬核高分", "直接硬撞"])
+def test_written_jargon_is_advisory(kb, draft, phrase):
+    draft.body += phrase
+    report = evaluate_script(draft, kb)
+    assert report.passed
+    assert "WRITTEN_JARGON_WARNING" in {v.code for v in report.violations if v.severity == "WARNING"}
+
+
+def test_short_draft_and_oral_transitions_are_advisory(kb, draft):
+    draft.body = "英国申请先看核心课成绩。" * 47
+    report = evaluate_script(draft, kb)
+    assert report.passed
+    expected = {"BODY_TOO_SHORT_WARNING", "ORAL_TRANSITION_TOO_FEW_WARNING"}
+    warnings = {v.code for v in report.violations if v.severity == "WARNING"}
+    assert expected <= warnings
+    assert "ORAL_TRANSITION_REPEATED_WARNING" not in warnings
+
+    draft.body += "讲实在的，这门课很关键。讲实在的，先修课不能漏。"
+    report = evaluate_script(draft, kb)
+    assert report.passed
+    assert expected | {"ORAL_TRANSITION_REPEATED_WARNING"} <= {
+        v.code for v in report.violations if v.severity == "WARNING"
+    }

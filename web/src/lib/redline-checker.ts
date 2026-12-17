@@ -32,7 +32,17 @@ const spokenAlternatives: Record<string, string> = {
   打分尺度: "给分松紧", 投入产出账: "划不划算的账", 表面波动: "表面风吹草动",
   政策口径: "官网规定", 成本压力: "多掏的钱", 内卷赛道: "扎堆竞争",
   暂豁免: "放开了限制", 成绩单结构: "成绩单里的课", 基础档位: "门槛线",
+  量化筛选: "按专业课难度筛人", 定量分析背景: "数学和统计基础", 后劲不足: "后面跟不上",
+  硬核高分: "实打实的专业高分", 直接硬撞: "硬着头皮直接申",
 };
+const oralTransitionSlots = [
+  ["讲实在的", "说句大实话", "说白了", "咱说点实际的", "我直说吧", "说句心里话"],
+  ["很多同学不知道", "有一点容易看漏", "这儿有个细节", "你可能没留意", "再往下看一行", "还有一层得看清"],
+  ["这里要划重点", "先看这一条", "这句话得留意", "咱们停一下", "重点看哪儿呢", "最要紧的是这点"],
+  ["你可能想问", "那你肯定要问了", "听到这儿你会想", "那问题来了", "你是不是也在想", "这么看就行了吗"],
+  ["咱们算笔账", "拿课表来看", "你想这么个场景", "打个比方", "咱拿一门课来说", "把这两项摆一块看"],
+  ["那就先做一件事", "我的建议很简单", "先从这步来", "这么选就清楚了", "落到你手上", "回去先看看"],
+];
 const oldScriptBanPhrases = ["关注李博士获得更多留学干货", "关注李颖博士获得更多留学干货"];
 const aiStageBanPhrases = [
   "案发现场", "案子破到这儿", "咱当回侦探", "用1.0到5.0搭积木", "搭积木",
@@ -85,6 +95,10 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
   const tooLong = charCount > 850;
+  const tooShort = charCount >= 520 && charCount < 650;
+  const matchedSlots = oralTransitionSlots.map(slot => slot.filter(phrase => text.includes(phrase)));
+  const tooFewTransitions = charCount >= 520 && matchedSlots.filter(slot => slot.length > 0).length < 2;
+  const repeatedTransitions = matchedSlots.flat().filter(phrase => text.includes(phrase, text.indexOf(phrase) + phrase.length));
   const titleChars = charLength(title);
   const titleTooLong = titleChars >= 20;
   const rhythmDetailParts = [
@@ -94,6 +108,9 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
   ];
   if (titleTooLong) rhythmDetailParts.push("标题偏长（" + titleChars + "字，须少于20字）");
   if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 720–820 字，硬上限 850 字）");
+  if (tooShort) rhythmDetailParts.push("篇幅偏短（低于 650 字），可展开核心判断");
+  if (tooFewTransitions) rhythmDetailParts.push("口头衔接偏少，命中的功能槽不足两类");
+  if (repeatedTransitions.length) rhythmDetailParts.push("重复使用同一口头禅：" + repeatedTransitions.join("、"));
 
   const items: RedlineCheckItem[] = [
     { id: "compliance", name: "小红书合规、立场与现货承诺", status: complianceHits.length ? "veto" : "pass",
@@ -104,7 +121,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
       detail: plainOpening ? "开头包含寒暄，建议删去直接切入问题。" : hasHook ? "开头直接切入重点。" : "可考虑在前 25 字增强人群或反差提示（仅参考）。", matches: [] },
     { id: "conclusion", name: "前三句判断（参考）", status: conclusions.length ? "pass" : "warn",
       detail: conclusions.length ? "开篇已亮明判断。" : "可考虑在前三句更早点出结论（仅参考）。", matches: conclusions },
-    { id: "rhythm", name: "标题、篇幅与口播气口（参考）", status: (tooLong || titleTooLong) ? "warn" : "pass",
+    { id: "rhythm", name: "标题、篇幅与口播气口（参考）", status: (tooLong || tooShort || titleTooLong || tooFewTransitions || repeatedTransitions.length) ? "warn" : "pass",
       detail: rhythmDetailParts.join("，") + "。",
       matches: [...new Set([...analogies, ...turns])] },
   ];

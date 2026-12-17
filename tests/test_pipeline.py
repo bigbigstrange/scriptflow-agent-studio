@@ -183,3 +183,31 @@ def test_writer_and_polish_prompt_builders_enforce_rules(kb, topic, admission):
         assert violation.evidence in polish and violation.severity in polish and violation.code in polish
     assert all(instruction in polish for instruction in result.critic_report.rewrite_instructions)
     assert "468000" in polish and admission.url in polish
+
+
+def test_writer_prompt_includes_rhythm_valves_and_rotates_oral_style_bank(kb, topic):
+    import json
+
+    from app.pipeline.providers import _compact_xiaolin_context, _select_oral_style_block
+
+    architecture_id = kb.xiaolin.architectures[0].id
+    context = json.loads(_compact_xiaolin_context(kb, architecture_id))
+    assert context["rhythm_valves"] == [
+        {"name": valve.name, "mechanism": valve.mechanism} for valve in kb.xiaolin.rhythm_valves[:4]
+    ]
+
+    researcher = LiveOfficialResearcher(kb, MockLiveSearchBackend())
+    candidates = []
+    for request in (topic, TopicRequest(topic="英国申请先修课怎么选")):
+        research = researcher.research(request)
+        block = _select_oral_style_block(kb, research.topic)
+        assert block in build_writer_system_prompt(kb, research, architecture_id)
+        sample = json.loads(block.split("\n", 1)[1])
+        assert len(sample["written_to_oral_pairs"]) == 4
+        assert all(pair["before"] and pair["after"] for pair in sample["written_to_oral_pairs"])
+        assert len(sample["xiaolin_cadence_moves"]) == 3
+        slots = sample["transition_slots"]
+        assert len(slots) == 6
+        assert all(len(set(slot["phrases"])) == 2 for slot in slots)
+        candidates.append(slots)
+    assert candidates[0] != candidates[1]
