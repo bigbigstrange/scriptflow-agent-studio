@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -93,21 +94,29 @@ class HistoryStore:
 
     def _write(self, records: list[StoredScriptRecord]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", dir=self.path.parent, encoding="utf-8",
-                                delete=False) as stream:
-            temp = Path(stream.name)
+        stream = NamedTemporaryFile(mode="w", dir=self.path.parent, encoding="utf-8", delete=False)
+        temp = Path(stream.name)
         try:
-            temp.write_text(json.dumps([r.model_dump() for r in records],
-                                       ensure_ascii=False, indent=2), encoding="utf-8")
-            temp.replace(self.path)
+            with stream:
+                json.dump([r.model_dump() for r in records], stream, ensure_ascii=False, indent=2)
+            for attempt in range(5):
+                try:
+                    temp.replace(self.path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
         finally:
             temp.unlink(missing_ok=True)
 
     def list_scripts(self) -> list[StoredScriptRecord]:
-        return sorted(self._read(), key=lambda r: r.updatedAt, reverse=True)
+        with self._lock:
+            return sorted(self._read(), key=lambda r: r.updatedAt, reverse=True)
 
     def get_script(self, script_id: str) -> StoredScriptRecord | None:
-        return next((r for r in self._read() if r.id == script_id), None)
+        with self._lock:
+            return next((r for r in self._read() if r.id == script_id), None)
 
     def upsert_script(self, record: StoredScriptRecord,
                       version_label: str | None = None) -> StoredScriptRecord:

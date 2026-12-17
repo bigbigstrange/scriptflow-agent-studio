@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -72,7 +73,14 @@ class AccountStore:
         try:
             with stream:
                 json.dump([record.model_dump() for record in records], stream, ensure_ascii=False)
-            temp.replace(self.path)
+            for attempt in range(5):
+                try:
+                    temp.replace(self.path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
         finally:
             temp.unlink(missing_ok=True)
 

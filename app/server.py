@@ -177,6 +177,11 @@ class BatchJobState:
     mode_used: str
     active_model: str
     items: list[BatchItemState] = field(default_factory=list)
+    created_at: float = field(default_factory=time.perf_counter)
+
+    @property
+    def is_finished(self) -> bool:
+        return bool(self.items) and all(item.status in {"done", "error"} for item in self.items)
 
     def to_dict(self) -> dict[str, Any]:
         statuses = {item.status for item in self.items}
@@ -198,6 +203,41 @@ class BatchJobState:
             "total_cost_usd": round(sum((usage["cost_usd"] for usage in completed_usage), 0.0), 6),
             "items": [item.to_dict() for item in self.items],
         }
+
+
+def _resolve_batch_max_workers() -> int:
+    raw = os.getenv("BATCH_MAX_WORKERS", "16").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return 16
+    return max(1, min(64, value))
+
+
+_BATCH_JOB_TTL_SECONDS = 7200.0
+_MAX_RETAINED_BATCH_JOBS = 200
+_MAX_RETAINED_SESSIONS = 200
+
+
+def _prune_batch_jobs(batch_jobs: dict[str, BatchJobState], now: float | None = None) -> None:
+    """清理超期或超量的已完成批量任务，防止长时间运行内存膨胀，绝不误删运行中任务。"""
+    current = time.perf_counter() if now is None else now
+    expired_ids = [
+        jid for jid, state in batch_jobs.items()
+        if state.is_finished and (current - state.created_at) > _BATCH_JOB_TTL_SECONDS
+    ]
+    for jid in expired_ids:
+        batch_jobs.pop(jid, None)
+    if len(batch_jobs) <= _MAX_RETAINED_BATCH_JOBS:
+        return
+    finished_ids = [
+        jid for jid, state in sorted(batch_jobs.items(), key=lambda pair: pair[1].created_at)
+        if state.is_finished
+    ]
+    for jid in finished_ids:
+        if len(batch_jobs) <= _MAX_RETAINED_BATCH_JOBS:
+            break
+        batch_jobs.pop(jid, None)
 
 
 def _live_credential():
@@ -428,7 +468,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     sessions: dict[str, Session] = {}
     batch_jobs: dict[str, BatchJobState] = {}
     batch_lock = Lock()
-    batch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="scriptgen-batch")
+    batch_max_workers = _resolve_batch_max_workers()
+    batch_pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=batch_max_workers, thread_name_prefix="scriptgen-batch"
+    )
 
     def log_action(actor: ActorContext, action: AuditAction, started: float, *,
                    architecture_id: str = "", usage: dict | None = None, **fields):
@@ -613,6 +656,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         items = [BatchItemState(architecture_id=aid, architecture_name=arch_names[aid]) for aid in unique_archs]
         job = BatchJobState(job_id=job_id, topic=inputs.topic, mode_used=mode, active_model=active_model, items=items)
         with batch_lock:
+            _prune_batch_jobs(batch_jobs)
             batch_jobs[job_id] = job
 
         shared_research_lock = Lock()
@@ -746,7 +790,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                    for letter, h in zip(("A", "B", "C"), ranked)]
         sid = str(uuid4())
         conv_id = getattr(engine.provider, "conversation_id", None)
-        session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
+        with batch_lock:
+            while len(sessions) >= _MAX_RETAINED_SESSIONS:
+                sessions.pop(next(iter(sessions)))
+            session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
                     cost_usage=tracker.summary().model_dump(),
                     kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
