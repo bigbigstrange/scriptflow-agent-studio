@@ -26,8 +26,11 @@ _MEMBER_SESSION_KEY = (os.getenv("ADMIN_SESSION_SECRET") or secrets.token_hex(32
 ROLE_OVERRIDE_COOKIE = "link_role_override"
 DEFAULT_ADMIN_PASSCODE = "link2026"
 
-AuditAction = Literal["generate_script", "revise_script", "save_script", "delete_script",
-                      "export_docx", "upload_kb"]
+AuditAction = Literal[
+    "generate_script", "revise_script", "save_script", "delete_script",
+    "export_docx", "upload_kb",
+    "extract_rule", "sandbox_rerun", "publish_rule", "rollback_rule", "save_personal_rule",
+]
 ACTION_LABELS = {
     "generate_script": "生成文稿",
     "revise_script": "修改此稿",
@@ -35,6 +38,11 @@ ACTION_LABELS = {
     "delete_script": "删除文稿",
     "export_docx": "导出 Word",
     "upload_kb": "上传知识库",
+    "extract_rule": "规则抽象",
+    "sandbox_rerun": "沙盒试跑",
+    "publish_rule": "发布规则",
+    "rollback_rule": "回滚规则",
+    "save_personal_rule": "保存个人偏好",
 }
 
 

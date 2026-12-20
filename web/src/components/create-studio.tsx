@@ -8,16 +8,25 @@ import {
   ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
   type Architecture, type Country, type HistoryScript, type OfficialFinding, type PresetTopic, type ScriptParagraph,
 } from "@/data/preview-data";
-import { analyzeScriptRedlines, autoCleanAiStyle } from "@/lib/redline-checker";
+import { analyzeScriptRedlines, autoCleanAiStyle, type DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
-  copyTextToClipboard, createClientId, exportDocxBlob, pollGenerateBatch, reviseScript, startGenerateBatch, triggerBlobDownload,
-  type ApiMode, type BatchItemState, type CostUsage, type StoredScriptRecordPayload,
+  copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, pollGenerateBatch, reviseScript,
+  startGenerateBatch, triggerBlobDownload,
+  type ApiMode, type BatchItemState, type CostUsage, type RuleExtractionResult, type ScriptAnnotation,
+  type StoredScriptRecordPayload, type StyleProfileMeta,
 } from "@/lib/api-client";
+import { RuleProposalModal } from "@/components/rule-proposal-modal";
+import { ScriptAnnotationWorkspace } from "@/components/script-annotation-workspace";
+import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-workspace";
 import "@/styles/workbench.css";
 
 interface CreateStudioProps {
   loadedScript?: StoredScriptRecordPayload | null;
   countries?: Country[];
+  styleProfiles?: StyleProfileMeta[];
+  dynamicRedlineConfig?: DynamicRedlineConfig | null;
+  isAdmin?: boolean;
+  operatorName?: string;
   apiConnected?: boolean;
   apiMode?: ApiMode;
   activeModel?: string;
@@ -27,6 +36,7 @@ interface CreateStudioProps {
   onOpenPage?: (page: "knowledge" | "history" | "checker") => void;
   onStepChange?: (step: number) => void;
   onSaveToHistory?: (script: StoredScriptRecordPayload) => void | Promise<void>;
+  onRulesChanged?: () => void | Promise<void>;
   onNotify?: (message: string) => void;
 }
 
@@ -215,9 +225,16 @@ export function CreateStudio(props: CreateStudioProps) {
   return <StudioSession key={session.serial} {...props} loadedScript={session.seed} />;
 }
 
+const DEFAULT_STYLE_PROFILES: StyleProfileMeta[] = [
+  { id: "standard_balanced", name: "标准均衡版", description: "犀利短评与资深顾问笃定语气自然交替", rule_count: 1 },
+  { id: "sharp_debunker", name: "犀利拆坑版", description: "戳破误区干脆有锋芒，适合避坑与反常识选题", rule_count: 2 },
+  { id: "warm_advisor", name: "温和顾问版", description: "娓娓道来算清账本，适合预算规划与家长决策选题", rule_count: 2 },
+];
+
 function StudioSession({
-  loadedScript, onSaveToHistory, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
-  countries: catalog = COUNTRIES_AND_SCHOOLS, apiConnected, apiMode = "auto", activeModel,
+  loadedScript, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+  countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES,
+  dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
   const [step, setStep] = useState(loadedScript ? 2 : 0);
@@ -226,8 +243,18 @@ function StudioSession({
   const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
   const [audience, setAudience] = useState<string[]>(initialPreset?.defaultAudienceIds || []);
   const [extra, setExtra] = useState(loadedScript?.audience || "");
-  const [filter, setFilter] = useState<"country" | "school" | "audience" | null>(null);
+  const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
+  const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
+
+  // V2.2 双模式规则进化状态（方式 A：Word 批注；方式 B：并排直改）
+  const [ruleWorkspaceMode, setRuleWorkspaceMode] = useState<"normal" | "annotations" | "direct_edit">("normal");
+  const [annotationsByArch, setAnnotationsByArch] = useState<Record<string, ScriptAnnotation[]>>({});
+  const [directEditTitle, setDirectEditTitle] = useState("");
+  const [directEditBody, setDirectEditBody] = useState("");
+  const [directEditNote, setDirectEditNote] = useState("");
+  const [extractingRule, setExtractingRule] = useState(false);
+  const [activeExtraction, setActiveExtraction] = useState<RuleExtractionResult | null>(null);
 
   const [selectedArchs, setSelectedArchs] = useState<string[]>(() =>
     loadedScript?.architectureId ? [loadedScript.architectureId] : [ARCHITECTURES[0].id]
@@ -418,6 +445,7 @@ function StudioSession({
         target_schools: schoolIds,
         target_audience: readership,
         architecture_ids: selectedArchs,
+        style_profile_id: styleProfileId,
         mode: apiMode,
       });
       setBatchItems(job.items);
@@ -431,8 +459,59 @@ function StudioSession({
   const activeDoc = docsByArch[activeArchId];
   const activeBatchItem = batchItems.find(item => item.architecture_id === activeArchId);
   const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
-  const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title) : null;
+  const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title, dynamicRedlineConfig) : null;
   const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
+  const availableStyles = styleProfiles.length ? styleProfiles : DEFAULT_STYLE_PROFILES;
+  const activeStyleMeta = availableStyles.find(s => s.id === styleProfileId) || availableStyles[0];
+  const maxTitleLimit = (dynamicRedlineConfig?.numeric_limits?.max_title_chars_exclusive ?? 20) - 1;
+  const activeAnnotations = annotationsByArch[activeArchId] || [];
+
+  function openAnnotationsMode() {
+    setReviseOpen(false);
+    setRuleWorkspaceMode(prev => prev === "annotations" ? "normal" : "annotations");
+  }
+
+  function openDirectEditMode() {
+    if (!activeDoc) return;
+    setReviseOpen(false);
+    if (ruleWorkspaceMode === "direct_edit") {
+      setRuleWorkspaceMode("normal");
+      return;
+    }
+    setDirectEditTitle(activeDoc.title);
+    setDirectEditBody(activeDoc.body);
+    setDirectEditNote("");
+    setRuleWorkspaceMode("direct_edit");
+  }
+
+  async function handleExtractFromMode(modeType: "annotations" | "direct_edit") {
+    if (!activeDoc || extractingRule) return;
+    if (!apiConnected) {
+      onNotify?.("本地离线演示模式下暂不支持连接规则抽象引擎，请先启动后端服务。");
+      return;
+    }
+    setExtractingRule(true);
+    try {
+      const result = await extractRuleProposal({
+        source_mode: modeType,
+        topic: topic.trim() || activeDoc.title,
+        original_title: activeDoc.title,
+        original_body: activeDoc.body,
+        annotations: modeType === "annotations" ? activeAnnotations : [],
+        revised_title: modeType === "direct_edit" ? directEditTitle : "",
+        revised_body: modeType === "direct_edit" ? directEditBody : "",
+        user_note: modeType === "direct_edit" ? directEditNote.trim() : "",
+        architecture_id: activeDoc.architectureId,
+        style_profile_id: styleProfileId,
+        mode: apiMode,
+      });
+      setActiveExtraction(result);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "规则抽象失败，请重试");
+    } finally {
+      setExtractingRule(false);
+    }
+  }
 
   function updateActiveDoc(patch: Partial<EditableDoc>) {
     setDocsByArch(prev => {
@@ -460,6 +539,7 @@ function StudioSession({
         body: activeDoc.body,
         instruction,
         architecture_id: activeDoc.architectureId,
+        style_profile_id: styleProfileId,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
       });
@@ -505,7 +585,7 @@ function StudioSession({
     if (!activeDoc || !onSaveToHistory || saving) return;
     setSaving(true);
     try {
-      const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title);
+      const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title, dynamicRedlineConfig);
       const record: StoredScriptRecordPayload = {
         id: activeDoc.id,
         title: activeDoc.title.trim() || topic.trim() || "未命名口播稿",
@@ -592,6 +672,8 @@ function StudioSession({
             <span>{selectedSchools.map(s => s.name).join("、") || "目标院校"}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择目标受众" aria-expanded={filter === "audience"} onClick={() => setFilter(filter === "audience" ? null : "audience")}>
             <span>{audience.length || extra.trim() ? readership : "目标受众"}</span><ChevronDown size={14} /></button>
+          <button className="wb-chip" aria-label="选择语气风格" aria-expanded={filter === "style"} onClick={() => setFilter(filter === "style" ? null : "style")}>
+            <span>语气：{activeStyleMeta?.name || "标准均衡版"}</span><ChevronDown size={14} /></button>
         </div>
         {filter && <div className="wb-intake-options">
           {(filter === "country" || (filter === "school" && !countries.length)) &&
@@ -605,6 +687,18 @@ function StudioSession({
             <button className="wb-rewrite" aria-expanded={customAudienceOpen} onClick={() => setCustomAudienceOpen(!customAudienceOpen)}>+ 自定义人群</button>
             {customAudienceOpen && <input autoFocus className="wb-field" aria-label="自定义人群" placeholder="输入自定义人群" value={extra} onChange={e => setExtra(e.target.value)} />}
           </>}
+          {filter === "style" && <section>
+            <h3>语气风格包</h3>
+            <div className="wb-chips">
+              {availableStyles.map(style => (
+                <button key={style.id} className="wb-chip" aria-pressed={styleProfileId === style.id}
+                  title={style.description}
+                  onClick={() => { setStyleProfileId(style.id); setFilter(null); }}>
+                  {style.name}
+                </button>
+              ))}
+            </div>
+          </section>}
         </div>}
         <div className="wb-intake-actions">
           <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
@@ -674,7 +768,7 @@ function StudioSession({
             const label = item?.architecture_name || doc?.architectureName || ARCHITECTURES.find(a => a.id === aid)?.name || aid;
             const status = item?.status || (doc ? "done" : "running");
             return <button key={aid} role="tab" className="wb-batch-tab" aria-selected={activeArchId === aid}
-              onClick={() => { setActiveArchId(aid); setReviseOpen(false); }}>
+              onClick={() => { setActiveArchId(aid); setReviseOpen(false); setRuleWorkspaceMode("normal"); }}>
               <span>{label}</span>
               {status === "running" || status === "queued"
                 ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} />
@@ -763,17 +857,56 @@ function StudioSession({
               <strong>{activeDoc.architectureName}</strong>
             </span>
             <div className="wb-script-head-actions">
+              <button type="button" className="wb-script-outline-btn"
+                data-active={ruleWorkspaceMode === "annotations"}
+                onClick={openAnnotationsMode}>
+                批注模式{activeAnnotations.length ? ` (${activeAnnotations.length})` : ""}
+              </button>
+              <button type="button" className="wb-script-outline-btn"
+                data-active={ruleWorkspaceMode === "direct_edit"}
+                onClick={openDirectEditMode}>
+                微调稿子
+              </button>
               <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>
                 {exporting ? "导出中…" : "导出 Word"}
               </button>
               <button type="button" className="wb-script-soft-btn" disabled={revising}
-                onClick={() => setReviseOpen(prev => !prev)}>
+                onClick={() => { setRuleWorkspaceMode("normal"); setReviseOpen(prev => !prev); }}>
                 {revising ? "修改中…" : "修改此稿"}
               </button>
             </div>
           </header>
 
-          {reviseOpen && <div className="wb-script-revise-bar">
+          {ruleWorkspaceMode === "annotations" && (
+            <ScriptAnnotationWorkspace
+              title={activeDoc.title}
+              body={activeDoc.body}
+              authorName={operatorName || (isAdmin ? "管理员" : "运营同事")}
+              annotations={activeAnnotations}
+              extracting={extractingRule}
+              onChangeAnnotations={next => setAnnotationsByArch(prev => ({ ...prev, [activeArchId]: next }))}
+              onExtractRules={() => void handleExtractFromMode("annotations")}
+              onClose={() => setRuleWorkspaceMode("normal")}
+            />
+          )}
+
+          {ruleWorkspaceMode === "direct_edit" && (
+            <ScriptDirectEditWorkspace
+              originalTitle={activeDoc.title}
+              originalBody={activeDoc.body}
+              revisedTitle={directEditTitle}
+              revisedBody={directEditBody}
+              userNote={directEditNote}
+              extracting={extractingRule}
+              onChangeRevisedTitle={setDirectEditTitle}
+              onChangeRevisedBody={setDirectEditBody}
+              onChangeUserNote={setDirectEditNote}
+              onExtractRules={() => void handleExtractFromMode("direct_edit")}
+              onClose={() => setRuleWorkspaceMode("normal")}
+            />
+          )}
+
+          {ruleWorkspaceMode === "normal" && reviseOpen && <div className="wb-script-revise-bar">
             <div className="wb-quick-revise-chips">
               <span>快捷精修：</span>
               {QUICK_REVISE_PRESETS.map(preset => (
@@ -795,13 +928,13 @@ function StudioSession({
             </div>
           </div>}
 
-          <div className="wb-script-card-body">
+          {ruleWorkspaceMode === "normal" && <div className="wb-script-card-body">
             <div className="wb-script-meta-row">
               <div className="wb-meta-stats">
                 <span>{report.stats.charCount} 字</span>
                 <span>·</span>
-                <span className="wb-title-counter" data-over={report.stats.titleCharCount >= 20}>
-                  标题 {report.stats.titleCharCount} / 19 字
+                <span className="wb-title-counter" data-over={report.stats.titleCharCount > maxTitleLimit}>
+                  标题 {report.stats.titleCharCount} / {maxTitleLimit} 字
                 </span>
                 <span>·</span>
                 <span>约 {report.stats.estimatedSeconds} 秒</span>
@@ -825,9 +958,9 @@ function StudioSession({
               onChange={e => updateActiveDoc({ body: e.target.value, saved: false })} />
 
             <div className="wb-script-duration">参考时长约 {report.stats.estimatedSeconds} 秒</div>
-          </div>
+          </div>}
 
-          <footer className="wb-script-card-foot">
+          {ruleWorkspaceMode === "normal" && <footer className="wb-script-card-foot">
             <div className="wb-script-foot-left">
               <button type="button" className="wb-script-ghost-btn" onClick={handleCopyFull}>
                 <Copy size={15} />复制全文
@@ -843,7 +976,7 @@ function StudioSession({
               onClick={handleSave}>
               {saving ? "保存中…" : "保存口播稿"}
             </button>
-          </footer>
+          </footer>}
         </article>
       </>}
     </>}
@@ -853,5 +986,31 @@ function StudioSession({
         setSelectedArchs(prev => prev.includes(drawer.id) ? prev : [...prev, drawer.id]);
         setDrawer(null);
       }} />}
+    {activeExtraction && activeDoc && (
+      <RuleProposalModal
+        extraction={activeExtraction}
+        topic={topic || activeDoc.title}
+        originalTitle={activeDoc.title}
+        originalBody={activeDoc.body}
+        annotations={activeAnnotations}
+        revisedTitle={directEditTitle}
+        revisedBody={directEditBody}
+        userNote={directEditNote}
+        architectureId={activeDoc.architectureId}
+        styleProfileId={styleProfileId}
+        targetCountries={countries}
+        targetSchools={schoolIds}
+        targetAudience={readership}
+        apiMode={apiMode}
+        isAdmin={isAdmin}
+        onUpdateExtraction={setActiveExtraction}
+        onClose={() => setActiveExtraction(null)}
+        onSubmitted={async () => {
+          setRuleWorkspaceMode("normal");
+          await onRulesChanged?.();
+        }}
+        onNotify={onNotify}
+      />
+    )}
   </section>;
 }
