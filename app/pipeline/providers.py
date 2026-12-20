@@ -1,5 +1,6 @@
 """小Lin说口播的结构化生成接口：Antigravity 官方 CLI（Gemini 4 Neon）、Gemini SDK 与离线确定性实现。"""
 
+import hashlib
 import json
 import os
 import re
@@ -125,12 +126,37 @@ def _compact_xiaolin_context(kb: KnowledgeBase, architecture_id: str) -> str:
         "architecture": arch.model_dump(include={"id", "name", "best_for_study_abroad", "stages"}),
         "hooks": [hook.name for hook in patterns.hooks],
         "bridges": [bridge.name for bridge in patterns.bridges],
+        "rhythm_valves": [
+            valve.model_dump(include={"name", "mechanism"}) for valve in patterns.rhythm_valves[:4]
+        ],
         "de_ai_oral_dictionary": {
             "banned_written_connectors": dictionary.banned_written_connectors,
             "connector_replacements": dictionary.connector_replacements,
             "dialog_particles": dictionary.dialog_particles,
             "roleplay_rules": dictionary.roleplay_rules[:2],
         },
+    }, ensure_ascii=False, separators=(",", ":"))
+
+
+def _select_oral_style_block(kb: KnowledgeBase, seed_text: str) -> str:
+    bank = kb.oral_style_bank
+    digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
+
+    def rotate(items, count: int, offset: int):
+        start = offset % len(items)
+        return (items[start:] + items[:start])[:min(count, len(items))]
+
+    slots = [
+        {"name": slot.name, "phrases": rotate(slot.phrases, 2, digest[i % len(digest)])}
+        for i, slot in enumerate(bank.transition_slots)
+    ]
+    moves = rotate(bank.xiaolin_cadence_moves, 3, digest[-2])
+    pairs = rotate(bank.written_to_oral_pairs, 4, digest[-1])
+    return "【口语衔接候选、小Lin节奏与书面转口语对照】\n" + json.dumps({
+        "usage_rules": bank.usage_rules,
+        "transition_slots": slots,
+        "xiaolin_cadence_moves": [move.model_dump(exclude={"id"}) for move in moves],
+        "written_to_oral_pairs": [pair.model_dump() for pair in pairs],
     }, ensure_ascii=False, separators=(",", ":"))
 
 
@@ -158,6 +184,7 @@ def build_writer_system_prompt(
         "小Lin说是唯一底层叙事方法论。吸收其7钩子、6承接桥、5架构、呼吸阀与去AI词表的逻辑，但严禁把框架术语念进正文。",
         _compact_xiaolin_context(kb, selected_architecture_id) if selected_architecture_id
         else kb.xiaolin.model_dump_json(),
+        _select_oral_style_block(kb, research.topic),
         "【标题生成逻辑（严格少于 20 字 + 严格对齐正文）】title 字段（含标点）必须严格少于 20 字（最多 19 字）！保持强冲突、强数据反差或强悬念疑问，抓眼球、一眼扫完，不要把“XX同学注意”塞进标题，更不要写成 20 字以上的长标题。若标题包含数字或分层概念（如“3笔账/4个细节”），正文必须严丝合缝对应。",
         "【正文开头规则（约70%圈人群 + 100%说清语境）】攻略、选校、门槛、避坑类选题（约70%稿件）正文前 1-2 句直接点明受众群体（如学历背景、目标地区或阶段）；热点反差类可灵活切入，但必须交代清楚具体留学语境（绝不抛无上下文术语）。首句 25 字内给痛点、数字或反差，第 2-3 句亮明判断，严禁寒暄铺垫。",
         "【去废话、防原地复读、段间咬合不跳戏】开头 3 句说完后第 2 段直接进第一个新事实、严禁回头复述开头，结尾前严禁另起一段复读前文要点，全程大白话杜绝书面分析词。结构藏在推进节奏里，严禁出现“案发现场、案子破到这儿、咱当回侦探、搭积木、重头戏来了、第一层/第二层、交叉验真、底层逻辑”等 AI 报幕词；严禁使用家长听不懂的圈内谐音黑话（如“全聚德”，直接说“全被拒了”）；同一观点讲透就推进，严禁先正经解释五六句再另起一段用比喻把同一件事复读一遍；全篇最多引用 1～2 个最贴题真实案例，严禁堆到 3 个案例，严禁报菜名式连念一大串学校全称；**段与段之间必须首尾咬合、钩链衔接**——每段第 1 句必须接住上一段末尾的关键词或痛点自然推进，严禁各讲各的、空降新话题或只用“说到这儿/反过来”硬切；中后段必须保持高互动感与代入感，严禁退化成干巴巴的操作清单。",
@@ -599,6 +626,7 @@ class AgyScriptProvider:
             + "\n".join(f"   - {rule}" for rule in build_v14_python_writing_rules())
             + "\n4. 严禁引入书面抽象词、AI 报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "）、书面 AI 连接词、小红书违禁硬广词、油腻口癖（我跟你说哈/没关系哈）或未落地资料表承诺。\n"
             "5. 直接返回修改后的 title 和 body（逐句断行的纯口播文本）。",
+            "结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}"),
             f"【原标题】\n{title}\n\n【原正文】\n{body}\n\n【本次修改意见】\n{instruction}",
         ])
         return self._run(
@@ -650,6 +678,7 @@ class GeminiScriptProvider:
             "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修全文，保持 V3.1 逐句断行节奏、"
             "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
             + "\n".join(f"- {rule}" for rule in build_v14_python_writing_rules())
+            + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
         )
         return RevisedScriptOutput(title=title, body=self._generate_text(prompt, system_instruction, 90000))
 

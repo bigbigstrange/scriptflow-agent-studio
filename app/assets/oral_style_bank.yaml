@@ -1,0 +1,72 @@
+meta:
+  version: '1.0.0'
+  updated_at: '2026-12-17'
+  description: 李颖博士留学口播的衔接词、讲解节奏和书面词改写示例。
+usage_rules:
+  - 全篇自然选 3–5 处口头衔接词，按眼前这句话的功能选。
+  - 同一衔接词全篇最多出现 1 次，不同功能槽轮换使用。
+  - 保持李颖博士和学生商量申请选择时的自然顾问口吻。
+  - 顺着选题决定在哪里停、在哪里问，严禁生硬堆砌或套固定模板。
+transition_slots:
+  - slot_id: icebreak_truth
+    name: 破冰降维大实话
+    purpose: 把听众最关心的现实问题摆到桌面上。
+    phrases: [讲实在的, 说句大实话, 说白了, 咱说点实际的, 我直说吧, 说句心里话]
+  - slot_id: info_gap
+    name: 制造信息差
+    purpose: 从大家熟悉的说法转到容易漏看的条件。
+    phrases: [很多同学不知道, 有一点容易看漏, 这儿有个细节, 你可能没留意, 再往下看一行, 还有一层得看清]
+  - slot_id: highlight_key
+    name: 划重点拉回注意力
+    purpose: 在较长解释里点出影响决定的那一项。
+    phrases: [这里要划重点, 先看这一条, 这句话得留意, 咱们停一下, 重点看哪儿呢, 最要紧的是这点]
+  - slot_id: audience_voice
+    name: 替观众接话轻反问
+    purpose: 说出听众紧接着会问的问题，给下一句回答留位置。
+    phrases: [你可能想问, 那你肯定要问了, 听到这儿你会想, 那问题来了, 你是不是也在想, 这么看就行了吗]
+  - slot_id: vivid_example
+    name: 举具体画面算账
+    purpose: 让听众拿自己的成绩单、课表或预算跟着算。
+    phrases: [咱们算笔账, 拿课表来看, 你想这么个场景, 打个比方, 咱拿一门课来说, 把这两项摆一块看]
+  - slot_id: crisp_decision
+    name: 干脆收束落决策
+    purpose: 结束解释，落到今天就能做的一步。
+    phrases: [那就先做一件事, 我的建议很简单, 先从这步来, 这么选就清楚了, 落到你手上, 回去先看看]
+xiaolin_cadence_moves:
+  - id: name_after_example
+    name: 先说人话再给名词
+    technique: 先说学校会翻成绩单看哪几行，再点出术语。
+    example: 老师先看你学没学过统计。这就是先修课要求。
+  - id: voice_the_doubt
+    name: 替观众接话吐槽
+    technique: 说出听众会犯的嘀咕，再顺着疑问解释。
+    example: 等等，我总分够了怎么还得翻课表？因为这门课单独有要求。
+  - id: set_the_scene
+    name: 具体场景代入
+    technique: 给听众一件拿在手上的东西，带着做一步。
+    example: 打开你的成绩单，把带实验的课圈出来，看看还剩几门。
+  - id: pause_after_detail
+    name: 长解释后接短句喘气
+    technique: 一口气交代完条件后，用一句短话让结论落地。
+    example: 学费算了，房租算了，回家的机票还没放进去。再算一遍。
+  - id: two_voices
+    name: 一人分饰两角
+    technique: 让学生问一个具体问题，顾问只答眼下这一步。
+    example: “我现在就交申请？”“先等等，你那门统计课的成绩出来了吗？”
+written_to_oral_pairs:
+  - before: 量化筛选
+    after: 按专业课难度筛人
+  - before: 定量分析背景
+    after: 数学和统计基础
+  - before: 后劲不足
+    after: 后面跟不上
+  - before: 硬核高分
+    after: 实打实的专业高分
+  - before: 直接硬撞
+    after: 硬着头皮直接申
+  - before: 一开始…可后来…于是…
+    after: 你原本想直接申，对吧？翻开课表一看，统计还差一门。那就先补这门。
+  - before: 综合评估适配度
+    after: 把课表摊开，看看哪几门你真想上
+  - before: 优化预算配置
+    after: 房租先留够，看看还剩多少钱交学费

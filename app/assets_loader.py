@@ -49,6 +49,37 @@ class GoldenBenchmarksAsset(AssetModel):
     ending_anti_copy_rule: str
 
 
+class OralStyleMeta(DatedMeta):
+    description: str
+
+
+class OralTransitionSlot(AssetModel):
+    slot_id: str
+    name: str
+    purpose: str
+    phrases: NonEmptyTexts
+
+
+class OralCadenceMove(AssetModel):
+    id: str
+    name: str
+    technique: str
+    example: str
+
+
+class OralRewritePair(AssetModel):
+    before: str
+    after: str
+
+
+class OralStyleBankAsset(AssetModel):
+    meta: OralStyleMeta
+    usage_rules: NonEmptyTexts
+    transition_slots: list[OralTransitionSlot] = Field(min_length=6)
+    xiaolin_cadence_moves: list[OralCadenceMove] = Field(min_length=5)
+    written_to_oral_pairs: list[OralRewritePair] = Field(min_length=6)
+
+
 class OfficialVerificationPolicy(AssetModel):
     require_live_official_fetch: Literal[True]
     conflict_resolution_rule: OfficialRule
@@ -395,6 +426,12 @@ class KnowledgeBase(AssetModel):
     persona_and_cases: PersonaAndCasesAsset
     style_and_redlines: StyleAndRedlinesAsset
     golden_benchmarks: GoldenBenchmarksAsset
+    oral_style_bank: OralStyleBankAsset
+
+    def get_all_oral_transition_phrases(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            phrase for slot in self.oral_style_bank.transition_slots for phrase in slot.phrases
+        ))
 
     def get_country(self, country_code: str) -> CountryKnowledge | None:
         code = _lookup_key(country_code)
@@ -498,10 +535,13 @@ def load_knowledge_base(assets_dir: Path | None = None) -> KnowledgeBase:
 
     benchmark_name = "golden_benchmarks.yaml"
     benchmark_dir = directory if (directory / benchmark_name).exists() else DEFAULT_ASSETS_DIR
+    oral_name = "oral_style_bank.yaml"
+    oral_dir = directory if (directory / oral_name).exists() else DEFAULT_ASSETS_DIR
     return KnowledgeBase.model_validate({
         "xiaolin": read_asset("xiaolin_patterns.yaml"),
         "facts": read_asset("study_abroad_facts.yaml"),
         "persona_and_cases": read_asset("persona_and_cases.yaml"),
         "style_and_redlines": read_asset("style_and_redlines.yaml"),
         "golden_benchmarks": read_asset(benchmark_name, benchmark_dir),
+        "oral_style_bank": read_asset(oral_name, oral_dir),
     })

@@ -168,3 +168,12 @@ def test_invalid_verification_policy_rejected(kb: KnowledgeBase, override: dict[
     policy = kb.facts.verification_policy.model_dump()
     with pytest.raises(ValidationError):
         OfficialVerificationPolicy.model_validate(policy | override)
+
+
+def test_oral_style_bank_loaded_with_six_slots_and_required_phrases() -> None:
+    kb = load_knowledge_base()
+    bank = kb.oral_style_bank
+    assert len(bank.transition_slots) == 6
+    assert len(bank.xiaolin_cadence_moves) == 5
+    assert len(bank.written_to_oral_pairs) >= 6
+    assert {"讲实在的", "很多同学不知道", "这里要划重点"} <= set(kb.get_all_oral_transition_phrases())

@@ -2,11 +2,43 @@ import type { Country, HistoryScript, OfficialFinding, School, ScriptParagraph }
 import type { RedlineReport } from "@/lib/redline-checker";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
+export const OPERATOR_NAME_STORAGE_KEY = "study_abroad_operator_name";
+export const OPERATOR_SKIPPED_STORAGE_KEY = "study_abroad_operator_skipped";
+
+function readStorage(key: string): string {
+  try {
+    return typeof window === "undefined" ? "" : window.localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+function writeStorage(key: string, value: string): void {
+  if (typeof window !== "undefined") window.localStorage.setItem(key, value);
+}
+export function getStoredOperatorName(): string {
+  return readStorage(OPERATOR_NAME_STORAGE_KEY);
+}
+export function setStoredOperatorName(name: string): void {
+  writeStorage(OPERATOR_NAME_STORAGE_KEY, name.trim().slice(0, 32));
+}
+export function hasDismissedOperatorPrompt(): boolean {
+  return readStorage(OPERATOR_SKIPPED_STORAGE_KEY) === "1";
+}
+export function markDismissedOperatorPrompt(): void {
+  writeStorage(OPERATOR_SKIPPED_STORAGE_KEY, "1");
+}
 export type ApiMode = "auto" | "live" | "mock";
 type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
 export interface HealthResponse {
+  member_login_required?: boolean;
+  username?: string;
+  authenticated_member?: boolean;
+  role?: "admin" | "member";
+  is_admin?: boolean;
+  client_ip?: string;
+  operator_name?: string;
   status: string;
   has_gemini_key: boolean;
   default_mode: EngineMode;
@@ -15,6 +47,80 @@ export interface HealthResponse {
   countries_count: number;
   schools_count: number;
   cases_count: number;
+}
+export interface AuthMeResponse {
+  member_login_required?: boolean;
+  username?: string;
+  authenticated_member?: boolean;
+  role: "admin" | "member";
+  is_admin: boolean;
+  client_ip: string;
+  operator_name: string;
+}
+export interface MemberAccount {
+  role: "admin" | "member";
+  id: string;
+  username: string;
+  display_name: string;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+export interface MemberCreatePayload {
+  role?: "admin" | "member";
+  username: string;
+  display_name?: string;
+  password: string;
+  enabled?: boolean;
+}
+export interface MemberUpdatePayload {
+  role?: "admin" | "member";
+  username?: string;
+  display_name?: string;
+  password?: string;
+  enabled?: boolean;
+}
+export type AuditAction = "generate_script" | "revise_script" | "save_script" | "delete_script" | "export_docx" | "upload_kb";
+export interface AuditLogRecord {
+  id: string;
+  has_content?: boolean;
+  topic?: string;
+  script_body?: string;
+  timestamp: string;
+  date: string;
+  month: string;
+  role: AuthMeResponse["role"];
+  client_ip: string;
+  operator_name: string;
+  action: AuditAction;
+  action_label: string;
+  title: string;
+  architecture_id: string;
+  architecture_name: string;
+  elapsed_seconds: number;
+  cost_cny: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  thoughts_tokens: number;
+  status: string;
+  detail: string;
+}
+export interface AuditSummary {
+  today_count: number;
+  today_cost_cny: number;
+  today_cost_usd: number;
+  month_count: number;
+  month_cost_cny: number;
+  month_cost_usd: number;
+  filtered_count: number;
+  filtered_cost_cny: number;
+  filtered_cost_usd: number;
+}
+export interface AuditLogsResponse {
+  summary: AuditSummary;
+  operators: string[];
+  records: AuditLogRecord[];
 }
 export interface MetaResponse {
   countries: (Omit<Country, "schools"> & { schools: (School & { admissions_urls: string[] })[] })[];
@@ -247,10 +353,18 @@ interface ExportPayload {
 async function request(path: string, method = "GET", payload?: unknown) {
   let response: Response;
   try {
+    const operatorName = getStoredOperatorName();
+    const headers = new Headers();
+    if (operatorName) headers.set("X-Operator-Name", encodeURIComponent(operatorName));
+    let body: BodyInit | undefined;
+    if (payload instanceof FormData) {
+      body = payload;
+    } else if (payload !== undefined) {
+      headers.set("Content-Type", "application/json");
+      body = JSON.stringify(payload);
+    }
     response = await fetch(API_BASE.replace(/\/$/, "") + path, {
-      method, cache: "no-store",
-      ...(payload instanceof FormData ? { body: payload } :
-        payload === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+      method, cache: "no-store", credentials: 'same-origin', headers, body,
     });
   } catch {
     throw new Error("无法连接本地引擎，请检查后端是否已启动。");
@@ -268,6 +382,18 @@ async function json<T>(path: string, method?: string, payload?: unknown): Promis
   return (await request(path, method, payload)).json();
 }
 export const fetchHealth = () => json<HealthResponse>("/api/health");
+export const fetchAuthMe = () => json<AuthMeResponse>("/api/auth/me");
+export function fetchAuditLogs(filters: {
+  date_from?: string; date_to?: string; operator?: string; action?: string; limit?: number;
+} = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  return json<AuditLogsResponse>("/api/audit/logs" + (params.size ? "?" + params : ""));
+}
+export const fetchAuditLogDetail = (recordId: string) =>
+  json<AuditLogRecord>("/api/audit/logs/" + encodeURIComponent(recordId));
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
 export const fetchKbCategories = () => json<KBOverview>("/api/kb/categories");
 export const syncKb = () => json<KBOverview>("/api/kb/sync", "POST");
@@ -308,6 +434,45 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function createClientId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return uuid;
+
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  }
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // The browser may deny clipboard access even when the API is present.
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.readOnly = true;
+  textarea.style.cssText = "position: fixed; opacity: 0; left: -9999px";
+  try {
+    document.body.appendChild(textarea);
+    textarea.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
 export function mapBackendCriticToRedlineReport(report: BackendCriticReport, text: string, title = ""): RedlineReport {
   const charCount = report.metrics.total_chars ?? Array.from(text.replace(/\s/g, "")).length;
   const titleCharCount = Array.from(title.replace(/\s/g, "")).length;
@@ -323,3 +488,15 @@ export function mapBackendCriticToRedlineReport(report: BackendCriticReport, tex
     })),
   };
 }
+
+export const loginAdmin = (passcode: string) => json<AuthMeResponse>('/api/auth/admin-login', 'POST', { passcode });
+export const switchToMember = () => json<AuthMeResponse>('/api/auth/switch-member', 'POST');
+export const loginMember = (username: string, password: string) =>
+  json<AuthMeResponse>("/api/auth/member-login", "POST", { username, password });
+export const fetchAdminMembers = () => json<{ members: MemberAccount[] }>("/api/admin/members");
+export const createAdminMember = (payload: MemberCreatePayload) =>
+  json<MemberAccount>("/api/admin/members", "POST", payload);
+export const updateAdminMember = (accountId: string, payload: MemberUpdatePayload) =>
+  json<MemberAccount>("/api/admin/members/" + encodeURIComponent(accountId), "PUT", payload);
+export const deleteAdminMember = (accountId: string) =>
+  json<{ deleted: boolean; id: string }>("/api/admin/members/" + encodeURIComponent(accountId), "DELETE");

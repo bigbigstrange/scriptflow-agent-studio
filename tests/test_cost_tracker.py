@@ -1,6 +1,8 @@
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -75,7 +77,24 @@ def test_gemini_provider_pins_hydrogen_medium_and_never_downgrades_to_flash_lite
     assert (summary.call_count, summary.total_tokens, summary.thoughts_tokens) == (1, 1200, 60)
 
 
-def test_batch_and_revise_endpoints_return_cost_usage():
+@pytest.fixture
+def cost_app():
+    root = Path(".bridge_runs/test_cost_tracker")
+    existed = root.exists()
+    root.mkdir(parents=True, exist_ok=True)
+    run_id = uuid4().hex
+    audit_path = root / f"{run_id}.audit.json"
+    accounts_path = root / f"{run_id}.accounts.json"
+    try:
+        yield create_app(audit_path=audit_path, accounts_path=accounts_path)
+    finally:
+        audit_path.unlink(missing_ok=True)
+        accounts_path.unlink(missing_ok=True)
+        if not existed and not any(root.iterdir()):
+            root.rmdir()
+
+
+def test_batch_and_revise_endpoints_return_cost_usage(cost_app):
     topic = {"topic": "英国留学申请", "mode": "mock"}
     architectures = ["onion_four_layers", "detective_flashback"]
 
@@ -88,7 +107,7 @@ def test_batch_and_revise_endpoints_return_cost_usage():
         usage = result["cost_usage"]
         assert (usage["cost_cny"], usage["cost_usd"], usage["total_tokens"]) == (0.0, 0.0, 0)
 
-    with TestClient(create_app()) as client:
+    with TestClient(cost_app) as client:
         job = post("/api/generate-batch", {**topic, "architecture_ids": architectures})
         deadline = time.monotonic() + 15
         while job["status"] == "running" and time.monotonic() < deadline:

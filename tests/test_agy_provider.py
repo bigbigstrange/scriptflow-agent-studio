@@ -243,3 +243,57 @@ def test_python_writing_rules_enforce_title_echo_jargon_and_case_limit(example):
     assert "PROMPT_EXAMPLE_ECHO_WARNING" in warning_codes
     assert "UNEXPLAINED_JARGON_WARNING" in warning_codes
     assert "TOO_MANY_CASES_WARNING" in warning_codes
+
+
+def test_concurrency_workers_history_lock_and_batch_pruning(tmp_path, monkeypatch):
+    import concurrent.futures
+    from app.history_store import HistoryStore, StoredParagraph, StoredScriptRecord
+
+    monkeypatch.delenv("BATCH_MAX_WORKERS", raising=False)
+    assert server._resolve_batch_max_workers() == 16
+    monkeypatch.setenv("BATCH_MAX_WORKERS", "24")
+    assert server._resolve_batch_max_workers() == 24
+    monkeypatch.setenv("BATCH_MAX_WORKERS", "999")
+    assert server._resolve_batch_max_workers() == 64
+
+    store = HistoryStore(path=tmp_path / "history.json", seed_if_empty=False)
+
+    def worker(idx: int) -> None:
+        rec = StoredScriptRecord(
+            id=f"script-{idx}",
+            title=f"并发稿件-{idx}",
+            paragraphs=[StoredParagraph(id="p1", label="开头", text=f"正文内容 {idx}")],
+        )
+        store.upsert_script(rec)
+        listed = store.list_scripts()
+        assert any(item.id == f"script-{idx}" for item in listed)
+        assert store.get_script(f"script-{idx}") is not None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        futs = [pool.submit(worker, i) for i in range(24)]
+        for fut in futs:
+            fut.result()
+
+    assert len(store.list_scripts()) == 24
+
+    jobs = {
+        "expired-done": server.BatchJobState(
+            job_id="expired-done", topic="t1", mode_used="mock", active_model="mock",
+            items=[server.BatchItemState(architecture_id="a", architecture_name="A", status="done")],
+            created_at=100.0,
+        ),
+        "expired-running": server.BatchJobState(
+            job_id="expired-running", topic="t2", mode_used="mock", active_model="mock",
+            items=[server.BatchItemState(architecture_id="a", architecture_name="A", status="running")],
+            created_at=100.0,
+        ),
+        "fresh-done": server.BatchJobState(
+            job_id="fresh-done", topic="t3", mode_used="mock", active_model="mock",
+            items=[server.BatchItemState(architecture_id="a", architecture_name="A", status="done")],
+            created_at=9900.0,
+        ),
+    }
+    server._prune_batch_jobs(jobs, now=10000.0)
+    assert "expired-done" not in jobs
+    assert "expired-running" in jobs
+    assert "fresh-done" in jobs

@@ -7,9 +7,12 @@ import re
 MAX_TITLE_CHARS_EXCLUSIVE: int = 20
 MAX_REAL_CASES_PER_SCRIPT: int = 2
 MAX_BODY_CHARS: int = 850
+MIN_BODY_CHARS: int = 650
+FULL_DRAFT_CHECK_THRESHOLD: int = 520
 WRITTEN_JARGON_BAN_PHRASES: tuple[str, ...] = (
     "学术含金量", "立体评估", "学术画像", "打分尺度", "投入产出账", "表面波动",
     "政策口径", "成本压力", "内卷赛道", "暂豁免", "成绩单结构", "基础档位",
+    "量化筛选", "定量分析背景", "后劲不足", "硬核高分", "直接硬撞",
 )
 
 UNEXPLAINED_JARGON_BAN_PHRASES: tuple[str, ...] = ("全聚德",)
@@ -28,9 +31,11 @@ INTERACTIVE_QUESTION_RULE: str = (
 def build_v14_python_writing_rules() -> list[str]:
     """返回固化在 Python 中的 V1.4 全套口播写作规则。"""
     return [
-        f"字数硬红线：正文严格控制在 720–820 字左右（硬上限不超过 {MAX_BODY_CHARS} 字），全文 4–5 个自然段，绝不拉长凑字。",
+        f"字数硬红线：正文严格控制在 720–820 字左右（硬上限不超过 {MAX_BODY_CHARS} 字），低于 {MIN_BODY_CHARS} 字易缩成干瘪提纲。全文 4–5 个自然段，绝不拉长凑字。",
         "直给绝不绕弯：开头 3 句抛完矛盾与判断后，第 2 段直接上第一个硬事实/原因，严禁回头换词复述开头；每个观点只讲 1 遍、讲透就切下一层，结尾前严禁另起一段把前面讲过的要点再复述总结一遍（干掉“总—分—总”作文腔）。",
-        "活人聊天去书面腔：全程像真人顾问面对面大白话聊天，把抽象词直接翻成人话（如“成本压力→学校多掏钱”“学术含金量→分数到底硬不硬”“暂豁免→读书期间能合法打工”），自然穿插“说白了、啥意思、记不住没关系、听着挺划算对吧、咱普通家庭就抓两条实在的”等功能性口语，严禁出现“学术含金量、立体评估、学术画像、打分尺度、投入产出账、政策口径、成本压力、表面波动、内卷赛道、暂豁免、成绩单结构、基础档位”等书面分析词。",
+        "活人聊天去书面腔：全程像真人顾问面对面大白话聊天，把抽象词直接翻成人话（如“成本压力→学校多掏钱”“学术含金量→分数到底硬不硬”“暂豁免→读书期间能合法打工”），"
+        "自然穿插 3–5 处不同功能槽的口头衔接词（如讲实在的、很多同学不知道、这里要划重点），同一衔接词全篇最多用 1 次。结合小Lin节奏微动作，比如抛个短问题，停一拍再揭答案。"
+        f"严禁出现“{'、'.join(WRITTEN_JARGON_BAN_PHRASES)}”等书面分析词。",
         f"标题硬红线：所有稿件标题（含标点）必须严格少于 {MAX_TITLE_CHARS_EXCLUSIVE} 字（最多 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字），一眼扫完直击痛点或反差。",
         "严禁未解释圈内黑话/谐音梗（如“全聚德”），一律说家长和学生一听就懂的大白话（如“全被拒了”）。",
         f"案例硬上限与真实性红线：整篇口播最多引用 1～{MAX_REAL_CASES_PER_SCRIPT} 个最贴题的真实学生案例，严禁塞第 3 个，严禁临时编造不在真实案例库里的“去年有个XX同学”虚构个案（若未提供匹配案例，只能用“假设有两位同学/打个比方”举例）；严禁报菜名式连念一大串学校全称。",
@@ -51,6 +56,7 @@ def check_python_writing_rules(
     title: str,
     body: str,
     referenced_case_ids: list[str] | None = None,
+    oral_transition_slots: list[tuple[str, list[str]]] | None = None,
 ) -> list[tuple[str, str, str, str]]:
     """对标题与正文执行 Python 级确定性规则检查，返回 (code, message, evidence, fix) 列表。"""
     issues: list[tuple[str, str, str, str]] = []
@@ -71,6 +77,39 @@ def check_python_writing_rules(
             f"{body_len} 字",
             "删去重复观点和结尾复述，将正文收紧至 720–820 字。",
         ))
+
+    if FULL_DRAFT_CHECK_THRESHOLD <= body_len < MIN_BODY_CHARS:
+        issues.append((
+            "BODY_TOO_SHORT_WARNING",
+            f"正文共 {body_len} 字，低于 {MIN_BODY_CHARS} 字。",
+            f"{body_len} 字",
+            "展开最关键的判断，讲清原因和具体做法。",
+        ))
+
+    if oral_transition_slots is not None:
+        hit_slots: set[str] = set()
+        repeated: list[str] = []
+        for name, phrases in oral_transition_slots:
+            for phrase in phrases:
+                count = body.count(phrase) if phrase else 0
+                if count:
+                    hit_slots.add(name)
+                if count >= 2 and phrase not in repeated:
+                    repeated.append(phrase)
+        if body_len >= FULL_DRAFT_CHECK_THRESHOLD and len(hit_slots) < 2:
+            issues.append((
+                "ORAL_TRANSITION_TOO_FEW_WARNING",
+                "正文口头衔接偏少。",
+                f"命中 {len(hit_slots)} 个功能槽",
+                "在转折、解释或提醒处选用不同功能的衔接词。",
+            ))
+        if repeated:
+            issues.append((
+                "ORAL_TRANSITION_REPEATED_WARNING",
+                "正文重复使用同一口头禅。",
+                "、".join(repeated),
+                "同一衔接词全篇最多用 1 次。",
+            ))
 
     combined = f"{title}\n{body}"
     written_hits = [term for term in WRITTEN_JARGON_BAN_PHRASES if term in combined]
