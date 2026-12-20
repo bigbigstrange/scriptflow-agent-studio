@@ -6,6 +6,7 @@ import os
 import re
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
@@ -41,6 +42,12 @@ from app.pipeline.providers import (
     resolve_agy_binary, resolve_llm_provider_name,
 )
 from app.pipeline.researcher import GeminiGroundedSearchBackend, LiveOfficialResearcher, MockLiveSearchBackend
+from app.pipeline.rule_agent import RuleEvolutionAgent, compute_script_diff_hunks
+from app.rule_store import (
+    AgentTraceStep, BanListName, ConflictReport, DiffHunk, DynamicRuleBundle, DynamicRuleStore,
+    ProposalStatus, RuleOperation, RuleProposal, RuleProposalStore, SandboxComparisonResult,
+    ScriptAnnotation, SourceMode, compute_budget_summary,
+)
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
@@ -98,10 +105,12 @@ class Generate(TopicFields):
     selected_hook_option_id: HookOptionId
     locked_opening_text: str | None = None
     lock_opening: bool = True
+    style_profile_id: str | None = None
 
 
 class GenerateBatch(TopicFields):
     architecture_ids: list[ArchitectureId] = Field(min_length=1)
+    style_profile_id: str | None = None
 
 
 class ReviseScript(BaseModel):
@@ -109,8 +118,67 @@ class ReviseScript(BaseModel):
     body: str = Field(min_length=1)
     instruction: str = Field(min_length=1)
     architecture_id: ArchitectureId | None = None
+    style_profile_id: str | None = None
     conversation_id: str | None = None
     mode: Mode = "auto"
+
+
+class RuleExtractPayload(BaseModel):
+    source_mode: SourceMode
+    topic: str = ""
+    original_title: str = ""
+    original_body: str = Field(min_length=1)
+    annotations: list[ScriptAnnotation] = Field(default_factory=list)
+    revised_title: str = ""
+    revised_body: str = ""
+    user_note: str = ""
+    refinement_note: str = ""
+    previous_sandbox_result: SandboxComparisonResult | None = None
+    architecture_id: ArchitectureId | None = None
+    style_profile_id: str | None = None
+    mode: Mode = "auto"
+
+
+class RuleSandboxRerunPayload(BaseModel):
+    topic: str = Field(min_length=2)
+    target_countries: list[str] = Field(default_factory=list)
+    target_schools: list[str] = Field(default_factory=list)
+    target_audience: str = "留学申请学生及家长"
+    architecture_id: ArchitectureId = "onion_four_layers"
+    style_profile_id: str | None = None
+    operations: list[RuleOperation] = Field(min_length=1)
+    mode: Mode = "auto"
+
+
+class RuleProposalCreatePayload(BaseModel):
+    source_mode: SourceMode = "annotations"
+    source_topic: str = ""
+    original_title: str = ""
+    original_body: str = ""
+    annotations: list[ScriptAnnotation] = Field(default_factory=list)
+    revised_title: str = ""
+    revised_body: str = ""
+    diff_hunks: list[DiffHunk] = Field(default_factory=list)
+    user_note: str = ""
+    summary: str = ""
+    operations: list[RuleOperation] = Field(min_length=1)
+    conflict_report: ConflictReport = Field(default_factory=ConflictReport)
+    agent_trace: list[AgentTraceStep] = Field(default_factory=list)
+    sandbox_result: SandboxComparisonResult | None = None
+    publish_immediately: bool = False
+
+
+class RuleProposalReviewPayload(BaseModel):
+    note: str = ""
+
+
+class L1RuleTogglePayload(BaseModel):
+    enabled: bool
+
+
+class BanWordRemovePayload(BaseModel):
+    list_name: BanListName
+    word: str = Field(min_length=1)
 
 
 class Rewrite(BaseModel):
@@ -264,22 +332,42 @@ def _mode(mode: Mode) -> str:
     return ("live" if _live_credential() else "mock") if mode == "auto" else mode
 
 
+def _operator_key(actor: ActorContext) -> str:
+    return (actor.username or actor.operator_name or actor.client_ip or "default").strip()
+
+
+_CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str]] = ContextVar(
+    "current_rule_context", default=(None, "")
+)
+
+
 def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None,
-            usage_tracker: UsageTracker | None = None):
+            usage_tracker: UsageTracker | None = None, rule_bundle: DynamicRuleBundle | None = None,
+            style_profile_id: str | None = None, operator_key: str = ""):
     provider_name = resolve_llm_provider_name()
     if mode == "live" and provider_name == "agy":
         backend = MockLiveSearchBackend()
-        provider = AgyScriptProvider(conversation_id=conversation_id)
+        provider = AgyScriptProvider(
+            conversation_id=conversation_id,
+            rule_bundle=rule_bundle,
+            style_profile_id=style_profile_id,
+            operator_key=operator_key,
+        )
     elif mode == "live" and provider_name == "gemini":
         tracker = usage_tracker or UsageTracker()
         backend = GeminiGroundedSearchBackend(usage_tracker=tracker)
-        provider = GeminiScriptProvider(usage_tracker=tracker)
+        provider = GeminiScriptProvider(
+            usage_tracker=tracker,
+            rule_bundle=rule_bundle,
+            style_profile_id=style_profile_id,
+            operator_key=operator_key,
+        )
     else:
         backend = MockLiveSearchBackend()
         provider = DeterministicMockScriptProvider()
     return ScriptPipelineEngine(
         kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
-        provider, max_polish_rounds=0,
+        provider, critic=ScriptCritic(kb, rule_bundle=rule_bundle), max_polish_rounds=0,
     )
 
 
@@ -401,6 +489,7 @@ def _rewrite_text(item, inputs, kb, mode):
 
 
 def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
+    rule_bundle, operator_key = _CURRENT_RULE_CONTEXT.get()
     if mode == "mock":
         revised_body = _mock_rewrite(inputs.body, inputs.instruction, kb)
         if revised_body == inputs.body:
@@ -409,11 +498,20 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
         return inputs.title.strip() or "口播稿", revised_body, inputs.conversation_id, usage
     provider_name = resolve_llm_provider_name()
     if provider_name == "agy":
-        provider = AgyScriptProvider(conversation_id=inputs.conversation_id)
+        provider = AgyScriptProvider(
+            conversation_id=inputs.conversation_id,
+            rule_bundle=rule_bundle,
+            style_profile_id=inputs.style_profile_id,
+            operator_key=operator_key,
+        )
         out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
         usage = UsageTracker(default_model=_active_model(provider_name)).summary().model_dump()
         return out.title.strip() or inputs.title, out.body.strip(), provider.conversation_id, usage
-    provider = GeminiScriptProvider()
+    provider = GeminiScriptProvider(
+        rule_bundle=rule_bundle,
+        style_profile_id=inputs.style_profile_id,
+        operator_key=operator_key,
+    )
     out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
     if not out.body:
         raise HTTPException(502, "Gemini 未返回修改后的文稿")
@@ -451,10 +549,13 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
 
 
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
-               audit_path: Path | None = None, accounts_path: Path | None = None) -> FastAPI:
+               audit_path: Path | None = None, accounts_path: Path | None = None,
+               rules_path: Path | None = None, proposals_path: Path | None = None) -> FastAPI:
     api = FastAPI()
     audit = AuditStore(audit_path)
     accounts = AccountStore(accounts_path)
+    rule_store = DynamicRuleStore(rules_path)
+    proposal_store = RuleProposalStore(proposals_path)
     api.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
@@ -628,6 +729,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.get("/api/meta")
     def meta():
+        active_rules = rule_store.load()
         return dict(
             countries=[dict(id=c.country_code, name=c.name_zh, schools=[
                 dict(id=u.school_id, name=u.name_zh, official_domains=u.official_domains,
@@ -638,12 +740,396 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                            for a in kb.xiaolin.architectures],
             hooks=kb.xiaolin.hooks, bridges=kb.xiaolin.bridges, cases_count=len(kb.get_cases()),
             lead_magnets=[dict(id=m.magnet_id, title=m.title) for m in kb.style_and_redlines.lead_magnet_catalog],
+            style_profiles=[
+                dict(id=p.id, name=p.name, description=p.description, rule_count=len([r for r in p.rules if r.enabled]))
+                for p in active_rules.l2_style_profiles
+            ],
+            rules_version=active_rules.active_version,
+            numeric_limits=active_rules.numeric_limits.model_dump(),
+            dynamic_ban_words=active_rules.ban_word_lists.model_dump(),
             redline_banned_words=list(dict.fromkeys([
                 *kb.xiaolin.de_ai_oral_dictionary.banned_written_connectors, "总而言之",
                 *kb.style_and_redlines.ai_stage_direction_ban_phrases,
                 *kb.style_and_redlines.xiaohongshu_compliance.hard_ban_words,
+                *active_rules.ban_word_lists.written_jargon,
+                *active_rules.ban_word_lists.unexplained_jargon,
+                *active_rules.ban_word_lists.prompt_example_echo,
             ])),
         )
+
+    def require_rule_admin(request: Request) -> ActorContext:
+        actor = extract_actor(request, accounts)
+        if not actor.is_admin:
+            raise HTTPException(403, "仅管理员可执行规则发布、审批或版本回滚操作")
+        return actor
+
+    @api.get("/api/rules/active")
+    def get_active_rules(request: Request):
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        bundle = rule_store.load()
+        return {
+            "active_version": bundle.active_version,
+            "updated_at": bundle.updated_at,
+            "updated_by": bundle.updated_by,
+            "numeric_limits": bundle.numeric_limits.model_dump(),
+            "ban_word_lists": bundle.ban_word_lists.model_dump(),
+            "l1_global_rules": [r.model_dump() for r in bundle.l1_global_rules],
+            "l2_style_profiles": [p.model_dump() for p in bundle.l2_style_profiles],
+            "l3_personal_rules": [r.model_dump() for r in bundle.l3_personal_rules.get(op_key, [])],
+            "budget": compute_budget_summary(bundle, operator_key=op_key),
+            "pending_proposals_count": len(proposal_store.list(status="pending_approval")),
+        }
+
+    @api.post("/api/rule-agent/extract")
+    def extract_rule_proposal(inputs: RuleExtractPayload, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        mode = _mode(inputs.mode)
+        if inputs.source_mode == "annotations":
+            if not inputs.annotations:
+                raise HTTPException(400, "方式 A（Word 批注）至少需要添加 1 条批注后再抽象规则")
+        else:
+            diff_check = compute_script_diff_hunks(
+                inputs.original_title, inputs.original_body,
+                inputs.revised_title or inputs.original_title,
+                inputs.revised_body or inputs.original_body,
+            )
+            if not diff_check and not inputs.user_note.strip():
+                raise HTTPException(400, "方式 B（并排微调直改）请先在右侧编辑框修改内容后再沉淀规则")
+
+        bundle = rule_store.load()
+        agent = RuleEvolutionAgent()
+        with _model_errors(mode):
+            result = agent.extract(
+                source_mode=inputs.source_mode,
+                topic=inputs.topic or inputs.original_title,
+                original_title=inputs.original_title,
+                original_body=inputs.original_body,
+                bundle=bundle,
+                annotations=inputs.annotations,
+                revised_title=inputs.revised_title or inputs.original_title,
+                revised_body=inputs.revised_body or inputs.original_body,
+                user_note=inputs.user_note,
+                refinement_note=inputs.refinement_note,
+                previous_sandbox_result=inputs.previous_sandbox_result,
+                architecture_id=inputs.architecture_id,
+                style_profile_id=inputs.style_profile_id,
+                operator_key=op_key,
+                local_kb_repo=repo,
+                mode=mode,  # type: ignore[arg-type]
+            )
+        log_action(
+            actor, "extract_rule", started,
+            title=inputs.original_title or inputs.topic,
+            topic=inputs.topic,
+            architecture_id=inputs.architecture_id or "",
+            usage=result.cost_usage,
+            detail=f"{inputs.source_mode} | {result.recommended_scope} | steps={len(result.agent_trace)} | {result.summary[:120]}",
+        )
+        return result.model_dump()
+
+    @api.post("/api/rule-agent/sandbox-rerun")
+    def sandbox_rerun_rule_agent(inputs: RuleSandboxRerunPayload, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        mode = _mode(inputs.mode)
+        try:
+            preview_bundle = rule_store.preview_operations(inputs.operations, operator_key=op_key)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        effective_style = inputs.style_profile_id
+        if not effective_style:
+            effective_style = next(
+                (op.target_profile_id for op in inputs.operations if op.target_scope == "l2" and op.target_profile_id),
+                None,
+            )
+
+        tracker = UsageTracker()
+        with _model_errors(mode):
+            engine = _engine(
+                kb, mode, repo, usage_tracker=tracker,
+                rule_bundle=preview_bundle,
+                style_profile_id=effective_style,
+                operator_key=op_key,
+            )
+            topic_req = TopicRequest(
+                topic=inputs.topic,
+                target_countries=inputs.target_countries,
+                target_schools=inputs.target_schools,
+                target_audience=inputs.target_audience,
+                preferred_architecture=inputs.architecture_id,
+                style_profile_id=effective_style,
+            )
+            result = engine.run_direct(topic_req)
+
+        cost_usage = tracker.summary().model_dump()
+        draft_title = result.final_draft.title.strip() or inputs.topic.strip()
+        draft_body = result.final_draft.body.strip()
+        report = result.critic_report
+        sandbox_result = SandboxComparisonResult(
+            title=draft_title,
+            body=draft_body,
+            critic_passed=report.passed,
+            critic_score=report.overall_score,
+            veto_count=report.veto_count,
+            warning_count=report.warning_count,
+            violations=[f"{v.message}（{v.evidence}）" if v.evidence else v.message for v in report.violations],
+            cost_cny=float(cost_usage.get("cost_cny", 0.0)),
+            cost_usage=cost_usage,
+        )
+        log_action(
+            actor, "sandbox_rerun", started,
+            title=draft_title, topic=inputs.topic, script_body=draft_body,
+            architecture_id=inputs.architecture_id,
+            usage=cost_usage,
+            detail=f"方式A沙盒对比（{len(inputs.operations)} 项候选规则）",
+        )
+        return {
+            "sandbox_result": sandbox_result.model_dump(),
+            "budget_preview": compute_budget_summary(preview_bundle, operator_key=op_key),
+            "mode_used": mode,
+        }
+
+    @api.post("/api/rule-agent/proposals")
+    def submit_rule_proposal(inputs: RuleProposalCreatePayload, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            rule_store.preview_operations(inputs.operations, operator_key=op_key)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        all_l3 = all(op.target_scope == "l3" for op in inputs.operations)
+        if all_l3:
+            updated = rule_store.save_personal_rules(op_key, inputs.operations)
+            log_action(
+                actor, "save_personal_rule", started,
+                title=inputs.summary or "更新个人写作偏好",
+                topic=inputs.source_topic,
+                detail=inputs.user_note[:200],
+            )
+            return {
+                "applied_directly": True,
+                "scope": "l3",
+                "active_version": updated.active_version,
+                "budget": compute_budget_summary(updated, operator_key=op_key),
+            }
+
+        # V2.2 强门禁：方式 A（Word 批注）非 L3 提案必须先完成沙盒同题重跑对比！
+        if inputs.source_mode == "annotations" and inputs.sandbox_result is None:
+            raise HTTPException(400, "方式 A（Word 批注）必须先完成「沙盒试跑对比」确认效果后，才可提交审批或发布")
+
+        diff_hunks = inputs.diff_hunks
+        if inputs.source_mode == "direct_edit" and not diff_hunks and inputs.revised_body:
+            diff_hunks = compute_script_diff_hunks(
+                inputs.original_title, inputs.original_body,
+                inputs.revised_title or inputs.original_title, inputs.revised_body,
+            )
+
+        if inputs.publish_immediately and actor.is_admin:
+            updated = rule_store.apply_and_publish(
+                inputs.operations,
+                operator_name=actor.operator_name or "管理员",
+                summary=inputs.summary or inputs.user_note[:60],
+                operator_key=op_key,
+            )
+            proposal = proposal_store.create(RuleProposal(
+                status="approved",
+                source_mode=inputs.source_mode,
+                proposer_name=actor.operator_name or "管理员",
+                proposer_username=actor.username,
+                proposer_key=op_key,
+                reviewed_by=actor.operator_name or "管理员",
+                review_note="管理员确认后直接发布生效",
+                source_topic=inputs.source_topic,
+                original_title=inputs.original_title,
+                original_body=inputs.original_body,
+                annotations=inputs.annotations,
+                revised_title=inputs.revised_title,
+                revised_body=inputs.revised_body,
+                diff_hunks=diff_hunks,
+                user_note=inputs.user_note,
+                summary=inputs.summary,
+                operations=inputs.operations,
+                conflict_report=inputs.conflict_report,
+                agent_trace=inputs.agent_trace,
+                sandbox_result=inputs.sandbox_result,
+            ))
+            log_action(
+                actor, "publish_rule", started,
+                title=inputs.summary or f"发布规则 v{updated.active_version}",
+                topic=inputs.source_topic,
+                detail=f"v{updated.active_version} | {inputs.source_mode} | 直接发布",
+            )
+            return {
+                "applied_directly": True,
+                "scope": "global",
+                "active_version": updated.active_version,
+                "proposal": proposal.model_dump(),
+                "budget": compute_budget_summary(updated, operator_key=op_key),
+            }
+
+        proposal = proposal_store.create(RuleProposal(
+            status="pending_approval",
+            source_mode=inputs.source_mode,
+            proposer_name=actor.operator_name or actor.client_ip or "成员",
+            proposer_username=actor.username,
+            proposer_key=op_key,
+            source_topic=inputs.source_topic,
+            original_title=inputs.original_title,
+            original_body=inputs.original_body,
+            annotations=inputs.annotations,
+            revised_title=inputs.revised_title,
+            revised_body=inputs.revised_body,
+            diff_hunks=diff_hunks,
+            user_note=inputs.user_note,
+            summary=inputs.summary or inputs.user_note[:60],
+            operations=inputs.operations,
+            conflict_report=inputs.conflict_report,
+            agent_trace=inputs.agent_trace,
+            sandbox_result=inputs.sandbox_result,
+        ))
+        return {
+            "applied_directly": False,
+            "proposal": proposal.model_dump(),
+        }
+
+    @api.get("/api/rules/proposals")
+    def list_rule_proposals(request: Request, status: ProposalStatus | None = None):
+        require_rule_admin(request)
+        return {"proposals": [p.model_dump() for p in proposal_store.list(status=status)]}
+
+    @api.post("/api/rules/proposals/{proposal_id}/approve")
+    def approve_rule_proposal(proposal_id: str, request: Request, inputs: RuleProposalReviewPayload | None = None):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        proposal = proposal_store.get(proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "找不到该规则提案")
+        if proposal.status != "pending_approval":
+            raise HTTPException(400, f"该提案当前状态为 {proposal.status}，无法重复审批")
+        try:
+            updated = rule_store.apply_and_publish(
+                proposal.operations,
+                operator_name=actor.operator_name or "管理员",
+                summary=proposal.summary or f"批准提案 {proposal_id}",
+                operator_key=proposal.proposer_key,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        reviewed = proposal_store.update_status(
+            proposal_id,
+            "approved",
+            reviewed_by=actor.operator_name or "管理员",
+            review_note=(inputs.note.strip() if inputs else ""),
+        )
+        log_action(
+            actor, "publish_rule", started,
+            title=proposal.summary or f"批准提案 v{updated.active_version}",
+            topic=proposal.source_topic,
+            detail=f"v{updated.active_version} | {proposal.source_mode} | 提案人：{proposal.proposer_name}",
+        )
+        return {
+            "proposal": reviewed.model_dump(),
+            "active_version": updated.active_version,
+            "budget": compute_budget_summary(updated, operator_key=_operator_key(actor)),
+        }
+
+    @api.post("/api/rules/proposals/{proposal_id}/reject")
+    def reject_rule_proposal(proposal_id: str, request: Request, inputs: RuleProposalReviewPayload | None = None):
+        actor = require_rule_admin(request)
+        proposal = proposal_store.get(proposal_id)
+        if proposal is None:
+            raise HTTPException(404, "找不到该规则提案")
+        reviewed = proposal_store.update_status(
+            proposal_id,
+            "rejected",
+            reviewed_by=actor.operator_name or "管理员",
+            review_note=(inputs.note.strip() if inputs else "管理员已驳回"),
+        )
+        return {"proposal": reviewed.model_dump()}
+
+    @api.get("/api/rules/versions")
+    def list_rule_versions(request: Request):
+        require_rule_admin(request)
+        bundle = rule_store.load()
+        versions = [
+            {
+                "version": v.version,
+                "created_at": v.created_at,
+                "operator_name": v.operator_name,
+                "summary": v.summary,
+                "l1_count": len([r for r in v.snapshot.l1_global_rules if r.enabled]),
+                "ban_words_count": (
+                    len(v.snapshot.ban_word_lists.written_jargon)
+                    + len(v.snapshot.ban_word_lists.unexplained_jargon)
+                    + len(v.snapshot.ban_word_lists.prompt_example_echo)
+                ),
+            }
+            for v in reversed(bundle.version_history)
+        ]
+        return {"active_version": bundle.active_version, "versions": versions}
+
+    @api.post("/api/rules/rollback/{version}")
+    def rollback_rule_version(version: int, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            restored = rule_store.rollback(version, operator_name=actor.operator_name or "管理员")
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(
+            actor, "rollback_rule", started,
+            title=f"回滚写稿规则至 v{version}",
+            detail=f"新生效版本 v{restored.active_version}",
+        )
+        return {
+            "active_version": restored.active_version,
+            "rolled_back_to": version,
+            "budget": compute_budget_summary(restored, operator_key=_operator_key(actor)),
+        }
+
+    @api.patch("/api/rules/l1/{rule_id}")
+    def toggle_l1_rule(rule_id: str, inputs: L1RuleTogglePayload, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            updated = rule_store.toggle_l1_rule(rule_id, inputs.enabled, operator_name=actor.operator_name or "管理员")
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(
+            actor, "publish_rule", started,
+            title=f"{'启用' if inputs.enabled else '停用'}全局规则 {rule_id}",
+            detail=f"v{updated.active_version}",
+        )
+        return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
+
+    @api.delete("/api/rules/l1/{rule_id}")
+    def delete_l1_rule(rule_id: str, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        updated = rule_store.delete_l1_rule(rule_id, operator_name=actor.operator_name or "管理员")
+        log_action(actor, "publish_rule", started, title=f"删除全局规则 {rule_id}", detail=f"v{updated.active_version}")
+        return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
+
+    @api.delete("/api/rules/ban-words")
+    def delete_ban_word(inputs: BanWordRemovePayload, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        updated = rule_store.remove_ban_word(inputs.list_name, inputs.word, operator_name=actor.operator_name or "管理员")
+        log_action(
+            actor, "publish_rule", started,
+            title=f"移除 0-Token 词表词条：{inputs.word}",
+            detail=f"v{updated.active_version}",
+        )
+        return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
 
     @api.post("/api/generate-batch")
     def start_generate_batch(inputs: GenerateBatch, request: Request):
@@ -662,17 +1148,25 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         shared_research_lock = Lock()
         research_tracker = UsageTracker()
         shared_research_box: dict[str, Any] = {"bundle": None, "tracker": research_tracker}
+        active_rule_bundle = rule_store.load()
+        op_key = _operator_key(actor)
 
         def get_shared_research() -> Any:
             with shared_research_lock:
                 if shared_research_box["bundle"] is None:
-                    base_engine = _engine(kb, mode, repo, usage_tracker=research_tracker)
+                    base_engine = _engine(
+                        kb, mode, repo, usage_tracker=research_tracker,
+                        rule_bundle=active_rule_bundle,
+                        style_profile_id=inputs.style_profile_id,
+                        operator_key=op_key,
+                    )
                     base_req = TopicRequest(
                         topic=inputs.topic,
                         target_countries=inputs.target_countries,
                         target_schools=inputs.target_schools,
                         target_audience=inputs.target_audience,
                         preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
+                        style_profile_id=inputs.style_profile_id,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
@@ -691,13 +1185,19 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             try:
                 shared_research = get_shared_research()
                 item_tracker.merge(shared_research_box["tracker"], divisor=len(unique_archs))
-                engine = _engine(kb, mode, repo, usage_tracker=item_tracker)
+                engine = _engine(
+                    kb, mode, repo, usage_tracker=item_tracker,
+                    rule_bundle=active_rule_bundle,
+                    style_profile_id=inputs.style_profile_id,
+                    operator_key=op_key,
+                )
                 request = TopicRequest(
                     topic=inputs.topic,
                     target_countries=inputs.target_countries,
                     target_schools=inputs.target_schools,
                     target_audience=inputs.target_audience,
                     preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
+                    style_profile_id=inputs.style_profile_id,
                 )
                 result = engine.run_direct(
                     request,
@@ -756,12 +1256,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/revise-script")
     def revise_script(inputs: ReviseScript, request: Request):
         started = time.perf_counter()
+        actor = extract_actor(request, accounts)
         mode = _mode(inputs.mode)
+        active_rules = rule_store.load()
         with _model_errors(mode):
-            new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
+            token = _CURRENT_RULE_CONTEXT.set((active_rules, _operator_key(actor)))
+            try:
+                new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
+            finally:
+                _CURRENT_RULE_CONTEXT.reset(token)
         paragraphs = _body_to_paragraphs(new_body)
-        report = ScriptCritic(kb).evaluate(ScriptDraftInput(title=new_title, body=new_body))
-        log_action(extract_actor(request, accounts), "revise_script", started, title=new_title,
+        report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(ScriptDraftInput(title=new_title, body=new_body))
+        log_action(actor, "revise_script", started, title=new_title,
                    script_body=new_body,
                    architecture_id=inputs.architecture_id or "", usage=cost_usage, detail=inputs.instruction[:200])
         return {
@@ -808,15 +1314,22 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         mode = _mode(inputs.mode)
         session = sessions.get(inputs.session_id or "")
+        actor = extract_actor(request, accounts)
+        active_rules = rule_store.load()
         with _model_errors(mode):
             conv_id = session.conversation_id if session else None
             tracker = UsageTracker()
-            engine = _engine(kb, mode, repo, conversation_id=conv_id, usage_tracker=tracker)
+            engine = _engine(
+                kb, mode, repo, conversation_id=conv_id, usage_tracker=tracker,
+                rule_bundle=active_rules, style_profile_id=inputs.style_profile_id,
+                operator_key=_operator_key(actor),
+            )
             if (session is None or mode != session.mode
                     or inputs.architecture_id not in (None, session.router.architecture_id)):
                 topic_request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
                                        target_schools=inputs.target_schools, target_audience=inputs.target_audience,
-                                       preferred_architecture=inputs.architecture_id)
+                                       preferred_architecture=inputs.architecture_id,
+                                       style_profile_id=inputs.style_profile_id)
                 research, router = engine.prepare_hooks(topic_request)
                 session = Session(mode, topic_request, research, router,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
@@ -825,14 +1338,15 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         cost_usage = tracker.summary().model_dump()
-        log_action(extract_actor(request, accounts), "generate_script", started, title=final.title or inputs.topic,
+        log_action(actor, "generate_script", started, title=final.title or inputs.topic,
                    topic=inputs.topic, script_body=final.body,
                    architecture_id=session.router.architecture_id, usage=cost_usage)
         return dict(title=final.title, architecture_id=session.router.architecture_id,
                     cost_usage=cost_usage,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
-                    official_findings=_findings(session), critic_report=ScriptCritic(kb).evaluate(final))
+                    official_findings=_findings(session),
+                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(final))
 
     @api.post("/api/rewrite-paragraph")
     def rewrite(inputs: Rewrite, request: Request):
@@ -853,7 +1367,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/check-redlines")
     def check(inputs: Check) -> CriticReport:
-        return evaluate_script(ScriptDraftInput(title=inputs.title or "未命名口播稿", body=inputs.body), kb)
+        return evaluate_script(
+            ScriptDraftInput(title=inputs.title or "未命名口播稿", body=inputs.body),
+            kb,
+            rule_bundle=rule_store.load(),
+        )
 
     @api.post("/api/export/docx")
     def export(inputs: Export, request: Request):

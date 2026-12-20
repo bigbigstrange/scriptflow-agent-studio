@@ -19,7 +19,9 @@ from app.pipeline.critic_models import CriticReport, FactCitation, ScriptDraftIn
 from app.pipeline.models import (
     HookOption, MergedResearchBundle, OutlineSection, RouterOutput, ScriptOutline, TopicRequest,
 )
-from app.pipeline.writing_rules import INTERACTIVE_QUESTION_RULE, build_v14_python_writing_rules
+from app.pipeline.writing_rules import (
+    INTERACTIVE_QUESTION_RULE, build_v14_python_writing_rules, select_prompt_rules,
+)
 
 DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium"
 DEFAULT_GEMINI_WRITER_MODEL = "gemini-4-hydrogen"
@@ -170,8 +172,43 @@ def _compact_research_for_writer(research: MergedResearchBundle) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+def _format_dynamic_rules_block(
+    rule_bundle,
+    *,
+    country_codes: list[str] | None = None,
+    architecture_id: str | None = None,
+    style_profile_id: str | None = None,
+    operator_key: str = "",
+) -> str:
+    selected = select_prompt_rules(
+        rule_bundle,
+        country_codes=country_codes,
+        architecture_id=architecture_id,
+        style_profile_id=style_profile_id,
+        operator_key=operator_key,
+    )
+    sections = [
+        "【V1.4 Python 固化写稿硬规则（全部严格执行）】\n" + "\n".join(
+            f"- {rule}" for rule in selected["l1_lines"]
+        )
+    ]
+    if selected["l2_lines"]:
+        profile_label = selected["style_profile_name"] or "选定风格包"
+        sections.append(
+            f"【当前选用语气风格包：{profile_label}（仅按本风格包定调，不混用其他风格）】\n"
+            + "\n".join(f"- {rule}" for rule in selected["l2_lines"])
+        )
+    if selected["l3_lines"]:
+        sections.append(
+            "【操作者个人写作偏好（L3，仅在不与全局底线冲突时优先贴合）】\n"
+            + "\n".join(f"- {rule}" for rule in selected["l3_lines"])
+        )
+    return "\n".join(sections)
+
+
 def build_writer_system_prompt(
     kb: KnowledgeBase, research: MergedResearchBundle, selected_architecture_id: str | None = None,
+    *, rule_bundle=None, style_profile_id: str | None = None, operator_key: str = "",
 ) -> str:
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
@@ -206,8 +243,12 @@ def build_writer_system_prompt(
             _local_kb_facts(research),
         ])
     lines.extend([
-        "【V1.4 Python 固化写稿硬规则（全部严格执行）】\n" + "\n".join(
-            f"- {rule}" for rule in build_v14_python_writing_rules()
+        _format_dynamic_rules_block(
+            rule_bundle,
+            country_codes=research.country_codes,
+            architecture_id=selected_architecture_id,
+            style_profile_id=style_profile_id,
+            operator_key=operator_key,
         ),
         "4+1 出厂红线：" + "\n".join(r.pass_criteria for r in style.four_plus_one_redlines),
         "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
@@ -420,11 +461,17 @@ class AgyScriptProvider:
         agy_bin: str | None = None,
         conversation_id: str | None = None,
         timeout_s: int = 360,
+        rule_bundle=None,
+        style_profile_id: str | None = None,
+        operator_key: str = "",
     ):
         self.model = model or os.getenv("AGY_MODEL") or DEFAULT_AGY_MODEL
         self.agy_bin = agy_bin
         self.conversation_id: str | None = conversation_id
         self.timeout_s = timeout_s
+        self.rule_bundle = rule_bundle
+        self.style_profile_id = style_profile_id
+        self.operator_key = operator_key
 
     def _run(
         self, prompt: str, schema_cls: type[_Output], *, continue_conversation: bool, stage_tag: str = "task"
@@ -592,6 +639,16 @@ class AgyScriptProvider:
                 "【已验证的 V3.1 终版黄金语感样本（只学逐句断行节奏、12–22字大白话短句、具体画面感与犀利/笃定交替，严禁照抄其中具体案例或内容！）】\n"
                 + "\n\n---\n\n".join(v31_anchors)
             )
+        if self.rule_bundle is not None:
+            prompt_parts.append(
+                _format_dynamic_rules_block(
+                    self.rule_bundle,
+                    country_codes=research.country_codes,
+                    architecture_id=outline.architecture_id,
+                    style_profile_id=request.style_profile_id or self.style_profile_id,
+                    operator_key=self.operator_key,
+                )
+            )
         prompt_parts.append(f"【本篇完整单线大纲参考（防止上下文遗忘，严格据此写终稿）】\n{outline.model_dump_json()}")
         prompt_parts.extend(_golden_benchmark_lines(kb))
         prompt = "\n\n".join(prompt_parts)
@@ -623,7 +680,11 @@ class AgyScriptProvider:
             "1. 精准落实修改意见，未要求改动的好句子、真实案例、核验数据尽量保留，不要无故大改结构或变回书面评论文腔。\n"
             "2. 严格保持 V3.1 逐句断行节奏（每句独立成行、12–22 字大白话为主、自然分段空行）、犀利评判句与顾问笃定语气交叉；固定以“老师/李颖博士”称谓出镜，不自称“学姐/学长”。\n"
             "3. 严格遵守以下 Python 固化写作规则：\n"
-            + "\n".join(f"   - {rule}" for rule in build_v14_python_writing_rules())
+            + _format_dynamic_rules_block(
+                self.rule_bundle,
+                style_profile_id=self.style_profile_id,
+                operator_key=self.operator_key,
+            )
             + "\n4. 严禁引入书面抽象词、AI 报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "）、书面 AI 连接词、小红书违禁硬广词、油腻口癖（我跟你说哈/没关系哈）或未落地资料表承诺。\n"
             "5. 直接返回修改后的 title 和 body（逐句断行的纯口播文本）。",
             "结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}"),
@@ -649,11 +710,15 @@ class AgyScriptProvider:
 
 class GeminiScriptProvider:
     def __init__(self, api_key: str | None = None, model: str | None = None,
-                 thinking_level: str | None = None, usage_tracker: UsageTracker | None = None):
+                 thinking_level: str | None = None, usage_tracker: UsageTracker | None = None,
+                 rule_bundle=None, style_profile_id: str | None = None, operator_key: str = ""):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
         self.model = model or os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_WRITER_MODEL
         self.thinking_level = (thinking_level or os.getenv("GEMINI_THINKING_LEVEL") or DEFAULT_GEMINI_THINKING_LEVEL).strip().upper()
         self.usage_tracker = usage_tracker or UsageTracker(default_model=self.model, default_thinking_level=self.thinking_level)
+        self.rule_bundle = rule_bundle
+        self.style_profile_id = style_profile_id
+        self.operator_key = operator_key
         self._client = None
 
     def _thinking_config(self, types_mod):
@@ -677,7 +742,11 @@ class GeminiScriptProvider:
         system_instruction = (
             "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修全文，保持 V3.1 逐句断行节奏、"
             "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
-            + "\n".join(f"- {rule}" for rule in build_v14_python_writing_rules())
+            + _format_dynamic_rules_block(
+                self.rule_bundle,
+                style_profile_id=self.style_profile_id,
+                operator_key=self.operator_key,
+            )
             + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
         )
         return RevisedScriptOutput(title=title, body=self._generate_text(prompt, system_instruction, 90000))
@@ -710,7 +779,13 @@ class GeminiScriptProvider:
             contents="\n".join([instruction, request.model_dump_json(), _compact_research_for_writer(research),
                                 *(i.model_dump_json() for i in inputs)]),
             config=types.GenerateContentConfig(
-                system_instruction=build_writer_system_prompt(kb, research, selected_architecture_id=selected_architecture_id),
+                system_instruction=build_writer_system_prompt(
+                    kb, research,
+                    selected_architecture_id=selected_architecture_id,
+                    rule_bundle=self.rule_bundle,
+                    style_profile_id=request.style_profile_id or self.style_profile_id,
+                    operator_key=self.operator_key,
+                ),
                 thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
             ),

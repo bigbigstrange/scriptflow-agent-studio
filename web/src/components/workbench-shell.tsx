@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
   FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
-  Search, Settings, ShieldCheck, Sparkles, Users, X,
+  Search, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Users, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit" | "members";
+export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit" | "members" | "rules";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -154,6 +154,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
   isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember }: WorkbenchShellProps) {
   const pages = isAdmin === true ? [
     ...basePages,
+    { id: "rules", name: "写稿规则库", icon: SlidersHorizontal },
     { id: "audit", name: "操作记录与费用", icon: Activity },
     { id: "members", name: "成员账号管理", icon: Users },
   ] as const : basePages;

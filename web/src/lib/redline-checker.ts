@@ -65,7 +65,30 @@ function charLength(value: string) {
   return Array.from(value.replace(/\s/gu, "")).length;
 }
 
-export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
+export interface DynamicRedlineConfig {
+  numeric_limits?: {
+    max_title_chars_exclusive?: number;
+    min_body_chars?: number;
+    max_body_chars?: number;
+    max_real_cases?: number;
+  };
+  ban_word_lists?: {
+    written_jargon?: string[];
+    unexplained_jargon?: string[];
+    prompt_example_echo?: string[];
+  };
+}
+
+export function analyzeScriptRedlines(text: string, title = "", dynamicConfig?: DynamicRedlineConfig | null): RedlineReport {
+  const maxTitleExclusive = dynamicConfig?.numeric_limits?.max_title_chars_exclusive ?? 20;
+  const minBodyChars = dynamicConfig?.numeric_limits?.min_body_chars ?? 650;
+  const maxBodyChars = dynamicConfig?.numeric_limits?.max_body_chars ?? 850;
+  const dynamicBanWords = Array.from(new Set([
+    ...(dynamicConfig?.ban_word_lists?.written_jargon ?? []),
+    ...(dynamicConfig?.ban_word_lists?.unexplained_jargon ?? []),
+    ...(dynamicConfig?.ban_word_lists?.prompt_example_echo ?? []),
+  ].filter(Boolean)));
+  const mergedStyleWords = Array.from(new Set([...styleWords, ...dynamicBanWords]));
   const compact = text.replace(/\s/gu, "");
   const charCount = Array.from(compact).length;
   const opening = Array.from(compact).slice(0, 25).join("");
@@ -83,7 +106,7 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
   const scannedCompactAll = scannedAll.replace(/\s/gu, "");
   const bodyCompact = compact.normalize("NFKC").toLowerCase();
   const styleHits = [
-    ...styleWords.filter(word => scannedAll.includes(word.toLowerCase())),
+    ...mergedStyleWords.filter(word => scannedAll.includes(word.toLowerCase())),
     ...oldScriptBanPhrases.filter(word => scannedAll.includes(word.toLowerCase())),
     ...aiStageBanPhrases.filter(word => bodyCompact.includes(word.toLowerCase())),
   ];
@@ -94,21 +117,21 @@ export function analyzeScriptRedlines(text: string, title = ""): RedlineReport {
     ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
-  const tooLong = charCount > 850;
-  const tooShort = charCount >= 520 && charCount < 650;
+  const tooLong = charCount > maxBodyChars;
+  const tooShort = charCount >= 520 && charCount < minBodyChars;
   const matchedSlots = oralTransitionSlots.map(slot => slot.filter(phrase => text.includes(phrase)));
   const tooFewTransitions = charCount >= 520 && matchedSlots.filter(slot => slot.length > 0).length < 2;
   const repeatedTransitions = matchedSlots.flat().filter(phrase => text.includes(phrase, text.indexOf(phrase) + phrase.length));
   const titleChars = charLength(title);
-  const titleTooLong = titleChars >= 20;
+  const titleTooLong = titleChars >= maxTitleExclusive;
   const rhythmDetailParts = [
     "自然停顿气口超 28 字占 " + Math.round(longSentenceRatio * 100) + "%",
     "正文 " + charCount + " 字",
     analogies.length ? "含自然比喻" : "直给口语",
   ];
-  if (titleTooLong) rhythmDetailParts.push("标题偏长（" + titleChars + "字，须少于20字）");
-  if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 720–820 字，硬上限 850 字）");
-  if (tooShort) rhythmDetailParts.push("篇幅偏短（低于 650 字），可展开核心判断");
+  if (titleTooLong) rhythmDetailParts.push("标题偏长（" + titleChars + "字，须少于" + maxTitleExclusive + "字）");
+  if (tooLong) rhythmDetailParts.push("篇幅偏长（建议 " + minBodyChars + "–" + maxBodyChars + " 字，硬上限 " + maxBodyChars + " 字）");
+  if (tooShort) rhythmDetailParts.push("篇幅偏短（低于 " + minBodyChars + " 字），可展开核心判断");
   if (tooFewTransitions) rhythmDetailParts.push("口头衔接偏少，命中的功能槽不足两类");
   if (repeatedTransitions.length) rhythmDetailParts.push("重复使用同一口头禅：" + repeatedTransitions.join("、"));
 

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.rule_store import DynamicRuleBundle
 
 MAX_TITLE_CHARS_EXCLUSIVE: int = 20
 MAX_REAL_CASES_PER_SCRIPT: int = 2
@@ -48,6 +52,71 @@ def build_v14_python_writing_rules() -> list[str]:
     ]
 
 
+def _tag_matches(tags: list[str], country_codes: list[str], architecture_id: str | None) -> bool:
+    normalized = {t.strip().casefold() for t in tags if t and t.strip()}
+    if not normalized or "all" in normalized:
+        return True
+    active_tags = {c.strip().casefold() for c in country_codes if c and c.strip()}
+    if architecture_id:
+        active_tags.add(architecture_id.strip().casefold())
+    return bool(normalized & active_tags)
+
+
+def select_prompt_rules(
+    rule_bundle: DynamicRuleBundle | None,
+    *,
+    country_codes: list[str] | None = None,
+    architecture_id: str | None = None,
+    style_profile_id: str | None = None,
+    operator_key: str = "",
+) -> dict[str, Any]:
+    """按国家/架构标签、选中 L2 风格包与个人 L3 偏好精准筛选注入写稿 Prompt 的规则。"""
+    if rule_bundle is None:
+        return {
+            "l1_lines": build_v14_python_writing_rules(),
+            "style_profile_name": "",
+            "l2_lines": [],
+            "l3_lines": [],
+            "numeric_summary": "",
+        }
+    limits = rule_bundle.numeric_limits
+    bans = rule_bundle.ban_word_lists
+    sample_written = "、".join(bans.written_jargon[:18])
+    sample_jargon = "、".join(bans.unexplained_jargon[:8])
+    numeric_summary = (
+        f"字数与标题红线：标题严格少于 {limits.max_title_chars_exclusive} 字（最多 {limits.max_title_chars_exclusive - 1} 字）；"
+        f"正文 {limits.min_body_chars}-{limits.max_body_chars} 字（硬上限 {limits.max_body_chars} 字，4-5 个自然段）；"
+        f"真实学生案例最多 {limits.max_real_cases} 个。"
+        + (f"严禁使用书面词（如：{sample_written}等）" if sample_written else "")
+        + (f"及未解释圈内黑话（如：{sample_jargon}）。" if sample_jargon else "。")
+    )
+    countries = list(country_codes or [])
+    l1_lines = [numeric_summary] + [
+        rule.text.strip()
+        for rule in rule_bundle.l1_global_rules
+        if rule.enabled and _tag_matches(rule.tags, countries, architecture_id)
+    ]
+
+    chosen_profile = None
+    if style_profile_id:
+        chosen_profile = next((p for p in rule_bundle.l2_style_profiles if p.id == style_profile_id), None)
+    if chosen_profile is None and rule_bundle.l2_style_profiles:
+        chosen_profile = next(
+            (p for p in rule_bundle.l2_style_profiles if p.id == "standard_balanced"),
+            rule_bundle.l2_style_profiles[0],
+        )
+    l2_lines = [r.text.strip() for r in chosen_profile.rules if r.enabled] if chosen_profile else []
+    l3_rules = rule_bundle.l3_personal_rules.get(operator_key, []) if operator_key else []
+    l3_lines = [r.text.strip() for r in l3_rules if r.enabled]
+    return {
+        "l1_lines": l1_lines,
+        "style_profile_name": chosen_profile.name if chosen_profile else "",
+        "l2_lines": l2_lines,
+        "l3_lines": l3_lines,
+        "numeric_summary": numeric_summary,
+    }
+
+
 def _compact_len(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
@@ -57,31 +126,52 @@ def check_python_writing_rules(
     body: str,
     referenced_case_ids: list[str] | None = None,
     oral_transition_slots: list[tuple[str, list[str]]] | None = None,
+    rule_bundle: DynamicRuleBundle | None = None,
 ) -> list[tuple[str, str, str, str]]:
     """对标题与正文执行 Python 级确定性规则检查，返回 (code, message, evidence, fix) 列表。"""
+    max_title = (
+        rule_bundle.numeric_limits.max_title_chars_exclusive
+        if rule_bundle is not None else MAX_TITLE_CHARS_EXCLUSIVE
+    )
+    min_body = rule_bundle.numeric_limits.min_body_chars if rule_bundle is not None else MIN_BODY_CHARS
+    max_body = rule_bundle.numeric_limits.max_body_chars if rule_bundle is not None else MAX_BODY_CHARS
+    max_cases = rule_bundle.numeric_limits.max_real_cases if rule_bundle is not None else MAX_REAL_CASES_PER_SCRIPT
+    written_ban = (
+        tuple(rule_bundle.ban_word_lists.written_jargon)
+        if rule_bundle is not None else WRITTEN_JARGON_BAN_PHRASES
+    )
+    jargon_ban = (
+        tuple(rule_bundle.ban_word_lists.unexplained_jargon)
+        if rule_bundle is not None else UNEXPLAINED_JARGON_BAN_PHRASES
+    )
+    echo_ban = (
+        tuple(rule_bundle.ban_word_lists.prompt_example_echo)
+        if rule_bundle is not None else PROMPT_EXAMPLE_ECHO_BAN_PHRASES
+    )
+
     issues: list[tuple[str, str, str, str]] = []
     title_len = _compact_len(title)
-    if title_len >= MAX_TITLE_CHARS_EXCLUSIVE:
+    if title_len >= max_title:
         issues.append((
             "TITLE_TOO_LONG_WARNING",
-            f"标题共 {title_len} 字，须严格少于 {MAX_TITLE_CHARS_EXCLUSIVE} 字（不超过 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字）。",
+            f"标题共 {title_len} 字，须严格少于 {max_title} 字（不超过 {max_title - 1} 字）。",
             title.strip(),
-            f"把标题精简到 {MAX_TITLE_CHARS_EXCLUSIVE - 1} 字以内，保留最核心的反差或痛点。",
+            f"把标题精简到 {max_title - 1} 字以内，保留最核心的反差或痛点。",
         ))
 
     body_len = _compact_len(body)
-    if body_len > MAX_BODY_CHARS:
+    if body_len > max_body:
         issues.append((
             "BODY_TOO_LONG_WARNING",
-            f"正文共 {body_len} 字，超过硬上限 {MAX_BODY_CHARS} 字。",
+            f"正文共 {body_len} 字，超过硬上限 {max_body} 字。",
             f"{body_len} 字",
-            "删去重复观点和结尾复述，将正文收紧至 720–820 字。",
+            f"删去重复观点和结尾复述，将正文收紧至 {min_body}–{max_body} 字。",
         ))
 
-    if FULL_DRAFT_CHECK_THRESHOLD <= body_len < MIN_BODY_CHARS:
+    if FULL_DRAFT_CHECK_THRESHOLD <= body_len < min_body:
         issues.append((
             "BODY_TOO_SHORT_WARNING",
-            f"正文共 {body_len} 字，低于 {MIN_BODY_CHARS} 字。",
+            f"正文共 {body_len} 字，低于 {min_body} 字。",
             f"{body_len} 字",
             "展开最关键的判断，讲清原因和具体做法。",
         ))
@@ -112,7 +202,7 @@ def check_python_writing_rules(
             ))
 
     combined = f"{title}\n{body}"
-    written_hits = [term for term in WRITTEN_JARGON_BAN_PHRASES if term in combined]
+    written_hits = [term for term in written_ban if term and term in combined]
     if written_hits:
         issues.append((
             "WRITTEN_JARGON_WARNING",
@@ -121,7 +211,7 @@ def check_python_writing_rules(
             "用面对面聊天时会说的话讲清具体意思。",
         ))
 
-    jargon_hits = [term for term in UNEXPLAINED_JARGON_BAN_PHRASES if term in combined]
+    jargon_hits = [term for term in jargon_ban if term and term in combined]
     if jargon_hits:
         issues.append((
             "UNEXPLAINED_JARGON_WARNING",
@@ -130,7 +220,7 @@ def check_python_writing_rules(
             "删去生僻圈内黑话，改为大白话（如“全被拒了”）。",
         ))
 
-    echo_hits = [term for term in PROMPT_EXAMPLE_ECHO_BAN_PHRASES if term in body]
+    echo_hits = [term for term in echo_ban if term and term in body]
     if echo_hits:
         issues.append((
             "PROMPT_EXAMPLE_ECHO_WARNING",
@@ -140,12 +230,12 @@ def check_python_writing_rules(
         ))
 
     unique_cases = list(dict.fromkeys(referenced_case_ids or []))
-    if len(unique_cases) > MAX_REAL_CASES_PER_SCRIPT:
+    if len(unique_cases) > max_cases:
         issues.append((
             "TOO_MANY_CASES_WARNING",
-            f"单篇引用了 {len(unique_cases)} 个真实案例，超过上限 {MAX_REAL_CASES_PER_SCRIPT} 个。",
+            f"单篇引用了 {len(unique_cases)} 个真实案例，超过上限 {max_cases} 个。",
             "、".join(unique_cases),
-            f"精选最贴题的 1～{MAX_REAL_CASES_PER_SCRIPT} 个案例讲透，删去多余案例避免啰嗦。",
+            f"精选最贴题的 1～{max_cases} 个案例讲透，删去多余案例避免啰嗦。",
         ))
 
     return issues

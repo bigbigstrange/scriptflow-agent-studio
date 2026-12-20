@@ -8,10 +8,12 @@ import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
 import { RedlineCheckerView } from "@/components/redline-checker-view";
+import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
 import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, getStoredOperatorName,
   hasDismissedOperatorPrompt, loginAdmin, loginMember, markDismissedOperatorPrompt, saveHistory, setStoredOperatorName, switchToMember, type ApiMode, type HealthResponse, type KBOverview,
-  type StoredScriptRecordPayload } from "@/lib/api-client";
+  type StoredScriptRecordPayload, type StyleProfileMeta } from "@/lib/api-client";
+import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
@@ -43,6 +45,8 @@ export default function WorkbenchPage() {
   const [activeModel, setActiveModel] = useState<string>("gemini-4-hydrogen-medium");
   const [apiMode, setApiMode] = useState<ApiMode>("auto");
   const [countries, setCountries] = useState<Country[]>();
+  const [styleProfiles, setStyleProfiles] = useState<StyleProfileMeta[]>();
+  const [dynamicRedlineConfig, setDynamicRedlineConfig] = useState<DynamicRedlineConfig | null>(null);
   const [schoolsCount, setSchoolsCount] = useState(0);
   const [activePage, setActivePage] = useState<NavPageId>("create");
   const currentPage = useRef(activePage);
@@ -76,6 +80,18 @@ export default function WorkbenchPage() {
       const overview = await fetchKbCategories();
       if (request === knowledgeRequest.current) setKbOverview(overview);
     } catch { /* 下次同步时重试，保留当前知识库。 */ }
+  }, []);
+
+  const refreshMeta = useCallback(async () => {
+    try {
+      const meta = await fetchMeta();
+      setCountries(meta.countries);
+      if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
+      setDynamicRedlineConfig({
+        numeric_limits: meta.numeric_limits,
+        ban_word_lists: meta.dynamic_ban_words,
+      });
+    } catch { /* 下次同步时重试 */ }
   }, []);
 
   useEffect(() => {
@@ -117,6 +133,11 @@ export default function WorkbenchPage() {
           if (!active) return;
           health = initialHealth;
           setCountries(meta.countries);
+          if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
+          setDynamicRedlineConfig({
+            numeric_limits: meta.numeric_limits,
+            ban_word_lists: meta.dynamic_ban_words,
+          });
           setSchoolsCount(health.schools_count);
           setApiMode(health.default_mode);
           setHistoryScripts(history);
@@ -135,14 +156,14 @@ export default function WorkbenchPage() {
         setClientIp(health.client_ip || "");
         setNicknameModalOpen(!health.member_login_required && !health.is_admin && !getStoredOperatorName()
           && !dismissedThisVisit.current && !hasDismissedOperatorPrompt());
-        if (!health.is_admin) setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+        if (!health.is_admin) setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
       } catch {
         if (!active) return;
         connected = false;
         historyRequest.current++;
         knowledgeRequest.current++;
         setIsAdmin(false);
-        setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+        setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
         setApiConnected(false);
         setKbOverview(null);
       } finally {
@@ -194,7 +215,7 @@ export default function WorkbenchPage() {
       setMemberLoginRequired(requiresPassword);
       setIsAdmin(false);
       setAuthenticatedMember(false);
-      setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+      setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
       if (requiresPassword) {
         setOperatorName("");
         openAccountSwitch();
@@ -227,7 +248,7 @@ export default function WorkbenchPage() {
       setAuthenticatedMember(true);
       setOperatorName(label);
       if (!nextIsAdmin) {
-        setActivePage(page => page === "audit" || page === "members" ? "create" : page);
+        setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
       }
       setMemberLoginPass("");
       setAdminPasscodeInput("");
@@ -363,16 +384,20 @@ export default function WorkbenchPage() {
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries} apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
+      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries}
+        styleProfiles={styleProfiles} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
+        operatorName={mounted ? operatorName : ""}
+        apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
         recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
-        onSaveToHistory={saveScript} onNotify={notify} />
+        onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
     {activePage === "knowledge" && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
     {activePage === "history" && <HistoryView scripts={historyScripts}
       onEdit={openScript} onNew={newScript} onNotify={notify} onDelete={handleDeleteScript} />}
+    {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}
     {activePage === "checker" && <RedlineCheckerView onNotify={notify} apiConnected={apiConnected} />}

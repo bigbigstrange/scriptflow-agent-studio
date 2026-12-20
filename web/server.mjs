@@ -49,6 +49,9 @@ http.createServer((req, res) => {
   if (req.url.startsWith("/api/")) {
     proxy(req, res);
   } else {
+    if (!req.url.startsWith("/_next/static/")) {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    }
     handle(req, res);
   }
 }).listen(port, host, () => {

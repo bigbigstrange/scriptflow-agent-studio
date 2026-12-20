@@ -80,7 +80,18 @@ export interface MemberUpdatePayload {
   password?: string;
   enabled?: boolean;
 }
-export type AuditAction = "generate_script" | "revise_script" | "save_script" | "delete_script" | "export_docx" | "upload_kb";
+export type AuditAction =
+  | "generate_script"
+  | "revise_script"
+  | "save_script"
+  | "delete_script"
+  | "export_docx"
+  | "upload_kb"
+  | "extract_rule"
+  | "sandbox_rerun"
+  | "publish_rule"
+  | "rollback_rule"
+  | "save_personal_rule";
 export interface AuditLogRecord {
   id: string;
   has_content?: boolean;
@@ -122,6 +133,23 @@ export interface AuditLogsResponse {
   operators: string[];
   records: AuditLogRecord[];
 }
+export interface StyleProfileMeta {
+  id: string;
+  name: string;
+  description: string;
+  rule_count: number;
+}
+export interface DynamicNumericLimits {
+  max_title_chars_exclusive: number;
+  min_body_chars: number;
+  max_body_chars: number;
+  max_real_cases: number;
+}
+export interface DynamicBanWordLists {
+  written_jargon: string[];
+  unexplained_jargon: string[];
+  prompt_example_echo: string[];
+}
 export interface MetaResponse {
   countries: (Omit<Country, "schools"> & { schools: (School & { admissions_urls: string[] })[] })[];
   architectures: { id: string; name: string; best_for: string; stages: string[]; xiaolin_examples: string[] }[];
@@ -129,6 +157,10 @@ export interface MetaResponse {
   bridges: { id: string; name: string; solves_flaw: string; logic: string; examples: string[] }[];
   cases_count: number;
   lead_magnets: { id: string; title: string }[];
+  style_profiles?: StyleProfileMeta[];
+  rules_version?: number;
+  numeric_limits?: DynamicNumericLimits;
+  dynamic_ban_words?: DynamicBanWordLists;
   redline_banned_words: string[];
 }
 interface TopicFields {
@@ -223,6 +255,7 @@ export interface PrepareHooksResponse {
 }
 export interface GenerateBatchPayload extends TopicFields {
   architecture_ids: string[];
+  style_profile_id?: string | null;
 }
 export interface BatchGeneratedScript {
   cost_usage?: CostUsage;
@@ -261,6 +294,7 @@ export interface ReviseScriptPayload {
   body: string;
   instruction: string;
   architecture_id?: string;
+  style_profile_id?: string | null;
   conversation_id?: string | null;
   mode?: ApiMode;
 }
@@ -489,6 +523,220 @@ export function mapBackendCriticToRedlineReport(report: BackendCriticReport, tex
   };
 }
 
+export type RuleOpType =
+  | "add_ban_words"
+  | "remove_ban_words"
+  | "update_limit"
+  | "upsert_l1_rule"
+  | "merge_l1_rules"
+  | "delete_l1_rule"
+  | "upsert_l2_rule"
+  | "delete_l2_rule"
+  | "upsert_l3_rule"
+  | "delete_l3_rule";
+export type RuleScope = "zero_token" | "l1" | "l2" | "l3";
+export type BanListName = "written_jargon" | "unexplained_jargon" | "prompt_example_echo";
+export type RuleSourceMode = "annotations" | "direct_edit";
+
+export interface ScriptAnnotation {
+  id: string;
+  target_scope: "title" | "body";
+  start_offset: number;
+  end_offset: number;
+  selected_text: string;
+  comment: string;
+  author_name: string;
+  created_at: string;
+}
+export interface DiffHunk {
+  scope: "title" | "body";
+  change_type: "replace" | "delete" | "insert";
+  before: string;
+  after: string;
+}
+export interface AgentTraceStep {
+  step: number;
+  tool_name: string;
+  valid?: boolean | null;
+  summary: string;
+  overflow_rules: number;
+  overflow_chars: number;
+  elapsed_seconds: number;
+}
+export interface RuleOperation {
+  op_type: RuleOpType;
+  target_scope: RuleScope;
+  ban_list_name?: BanListName | null;
+  limit_key?: keyof DynamicNumericLimits | null;
+  target_profile_id?: string | null;
+  target_rule_ids?: string[];
+  tags?: string[];
+  category?: string;
+  new_text?: string;
+  new_words?: string[];
+  new_limit_value?: number | null;
+  rationale?: string;
+}
+export interface RuleConflictReport {
+  has_conflict: boolean;
+  conflicting_rule_ids: string[];
+  conflict_explanation: string;
+  resolution_note: string;
+  projected_l1_count: number;
+  projected_l1_chars: number;
+  exceeds_l1_budget: boolean;
+}
+export interface RuleBudgetSummary {
+  active_version: number;
+  l1_count: number;
+  l1_total_stored: number;
+  l1_max_count: number;
+  l1_chars: number;
+  l1_max_chars: number;
+  zero_token_ban_words_count: number;
+  l2_profiles_count: number;
+  l3_count: number;
+  l3_max_count: number;
+  l3_chars: number;
+  l3_max_chars: number;
+}
+export interface L1GlobalRule {
+  id: string;
+  category: string;
+  text: string;
+  tags: string[];
+  enabled: boolean;
+  updated_at: string;
+}
+export interface L2StyleProfile {
+  id: string;
+  name: string;
+  description: string;
+  rules: { id: string; text: string; enabled: boolean }[];
+}
+export interface L3PersonalRule {
+  id: string;
+  text: string;
+  enabled: boolean;
+  updated_at: string;
+}
+export interface ActiveRulesResponse {
+  active_version: number;
+  updated_at: string;
+  updated_by: string;
+  numeric_limits: DynamicNumericLimits;
+  ban_word_lists: DynamicBanWordLists;
+  l1_global_rules: L1GlobalRule[];
+  l2_style_profiles: L2StyleProfile[];
+  l3_personal_rules: L3PersonalRule[];
+  budget: RuleBudgetSummary;
+  pending_proposals_count: number;
+}
+export interface SandboxComparisonResult {
+  title: string;
+  body: string;
+  critic_passed: boolean;
+  critic_score: number;
+  veto_count: number;
+  warning_count: number;
+  violations: string[];
+  cost_cny: number;
+  cost_usage?: CostUsage;
+}
+export interface RuleExtractPayload {
+  source_mode: RuleSourceMode;
+  topic: string;
+  original_title: string;
+  original_body: string;
+  annotations?: ScriptAnnotation[];
+  revised_title?: string;
+  revised_body?: string;
+  user_note?: string;
+  refinement_note?: string;
+  previous_sandbox_result?: SandboxComparisonResult | null;
+  architecture_id?: string;
+  style_profile_id?: string | null;
+  mode?: ApiMode;
+}
+export interface RuleExtractionResult {
+  source_mode: RuleSourceMode;
+  assistant_reply: string;
+  diagnosis_points: string[];
+  summary: string;
+  recommended_scope: RuleScope | "single_edit_only";
+  operations: RuleOperation[];
+  conflict_report: RuleConflictReport;
+  diff_hunks: DiffHunk[];
+  agent_trace: AgentTraceStep[];
+  self_healed: boolean;
+  needs_sandbox_verification: boolean;
+  budget_before: RuleBudgetSummary;
+  budget_after: RuleBudgetSummary;
+  can_auto_apply_preview: boolean;
+  preview_error: string;
+  cost_usage?: CostUsage;
+  model_used: string;
+}
+export interface RuleSandboxRerunPayload {
+  topic: string;
+  target_countries?: string[];
+  target_schools?: string[];
+  target_audience?: string;
+  architecture_id?: string;
+  style_profile_id?: string | null;
+  operations: RuleOperation[];
+  mode?: ApiMode;
+}
+export interface RuleProposalRecord {
+  proposal_id: string;
+  status: "draft" | "pending_approval" | "approved" | "rejected";
+  source_mode: RuleSourceMode;
+  proposer_name: string;
+  proposer_username: string;
+  created_at: string;
+  updated_at: string;
+  reviewed_by: string;
+  review_note: string;
+  source_topic: string;
+  original_title: string;
+  original_body: string;
+  annotations: ScriptAnnotation[];
+  revised_title: string;
+  revised_body: string;
+  diff_hunks: DiffHunk[];
+  user_note: string;
+  summary: string;
+  operations: RuleOperation[];
+  conflict_report: RuleConflictReport;
+  agent_trace: AgentTraceStep[];
+  sandbox_result?: SandboxComparisonResult | null;
+}
+export interface RuleProposalSubmitPayload {
+  source_mode: RuleSourceMode;
+  source_topic: string;
+  original_title: string;
+  original_body: string;
+  annotations?: ScriptAnnotation[];
+  revised_title?: string;
+  revised_body?: string;
+  diff_hunks?: DiffHunk[];
+  user_note?: string;
+  summary: string;
+  operations: RuleOperation[];
+  conflict_report: RuleConflictReport;
+  agent_trace?: AgentTraceStep[];
+  sandbox_result?: SandboxComparisonResult | null;
+  publish_immediately?: boolean;
+}
+export interface RuleVersionItem {
+  version: number;
+  created_at: string;
+  operator_name: string;
+  summary: string;
+  l1_count: number;
+  ban_words_count: number;
+}
+
 export const loginAdmin = (passcode: string) => json<AuthMeResponse>('/api/auth/admin-login', 'POST', { passcode });
 export const switchToMember = () => json<AuthMeResponse>('/api/auth/switch-member', 'POST');
 export const loginMember = (username: string, password: string) =>
@@ -500,3 +748,41 @@ export const updateAdminMember = (accountId: string, payload: MemberUpdatePayloa
   json<MemberAccount>("/api/admin/members/" + encodeURIComponent(accountId), "PUT", payload);
 export const deleteAdminMember = (accountId: string) =>
   json<{ deleted: boolean; id: string }>("/api/admin/members/" + encodeURIComponent(accountId), "DELETE");
+
+export const fetchActiveRules = () => json<ActiveRulesResponse>("/api/rules/active");
+export const extractRuleProposal = (payload: RuleExtractPayload) =>
+  json<RuleExtractionResult>("/api/rule-agent/extract", "POST", payload);
+export const sandboxRerunRuleAgent = (payload: RuleSandboxRerunPayload) =>
+  json<{ sandbox_result: SandboxComparisonResult; budget_preview: RuleBudgetSummary; mode_used: EngineMode }>(
+    "/api/rule-agent/sandbox-rerun", "POST", payload
+  );
+export const submitRuleProposal = (payload: RuleProposalSubmitPayload) =>
+  json<{ applied_directly: boolean; scope?: string; active_version?: number; proposal?: RuleProposalRecord; budget?: RuleBudgetSummary }>(
+    "/api/rule-agent/proposals", "POST", payload
+  );
+export const fetchRuleProposals = (status?: string) =>
+  json<{ proposals: RuleProposalRecord[] }>("/api/rules/proposals" + (status ? "?status=" + encodeURIComponent(status) : ""));
+export const approveRuleProposal = (proposalId: string, note = "") =>
+  json<{ proposal: RuleProposalRecord; active_version: number; budget: RuleBudgetSummary }>(
+    "/api/rules/proposals/" + encodeURIComponent(proposalId) + "/approve", "POST", { note }
+  );
+export const rejectRuleProposal = (proposalId: string, note = "") =>
+  json<{ proposal: RuleProposalRecord }>(
+    "/api/rules/proposals/" + encodeURIComponent(proposalId) + "/reject", "POST", { note }
+  );
+export const fetchRuleVersions = () =>
+  json<{ active_version: number; versions: RuleVersionItem[] }>("/api/rules/versions");
+export const rollbackRuleVersion = (version: number) =>
+  json<{ active_version: number; rolled_back_to: number; budget: RuleBudgetSummary }>(
+    "/api/rules/rollback/" + version, "POST"
+  );
+export const toggleL1Rule = (ruleId: string, enabled: boolean) =>
+  json<{ active_version: number; budget: RuleBudgetSummary }>(
+    "/api/rules/l1/" + encodeURIComponent(ruleId), "PATCH", { enabled }
+  );
+export const deleteL1Rule = (ruleId: string) =>
+  json<{ active_version: number; budget: RuleBudgetSummary }>(
+    "/api/rules/l1/" + encodeURIComponent(ruleId), "DELETE"
+  );
+export const removeBanWord = (list_name: BanListName, word: string) =>
+  json<{ active_version: number; budget: RuleBudgetSummary }>("/api/rules/ban-words", "DELETE", { list_name, word });

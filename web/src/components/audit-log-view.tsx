@@ -9,6 +9,8 @@ import {
 const actions: Record<AuditAction, string> = {
   generate_script: "生成文稿", revise_script: "修改此稿", save_script: "保存文稿",
   delete_script: "删除文稿", export_docx: "导出 Word", upload_kb: "上传知识库",
+  extract_rule: "规则抽象", sandbox_rerun: "沙盒试跑", publish_rule: "发布规则",
+  rollback_rule: "回滚规则", save_personal_rule: "保存个人偏好",
 };
 const ranges = ["今日", "近 7 天", "本月", "全部"] as const;
 function localDate(date: Date) {

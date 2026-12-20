@@ -130,7 +130,8 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
 
 def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
                  replacements: dict[str, list[str]], stage_ban_phrases: list[str],
-                 oral_transition_slots: list[tuple[str, list[str]]] | None = None) -> None:
+                 oral_transition_slots: list[tuple[str, list[str]]] | None = None,
+                 rule_bundle=None) -> None:
     text = draft.body
     if metrics.ai_banned_hits:
         suggestions = [choice for key, choices in replacements.items()
@@ -162,7 +163,8 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
     elif metrics.long_sentence_ratio > 0.15:
         check.add("LONG_SENTENCE_WARNING", "较长句占比超过 15%（仅参考）。", evidence, fix, "WARNING")
     for code, msg, ev, suggestion in check_python_writing_rules(
-        draft.title, draft.body, draft.referenced_case_ids, oral_transition_slots=oral_transition_slots
+        draft.title, draft.body, draft.referenced_case_ids,
+        oral_transition_slots=oral_transition_slots, rule_bundle=rule_bundle,
     ):
         check.add(code, msg, ev, suggestion, "WARNING")
 
@@ -221,10 +223,13 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
 
 
 class ScriptCritic:
-    def __init__(self, kb: KnowledgeBase | None = None):
+    def __init__(self, kb: KnowledgeBase | None = None, rule_bundle=None):
         self.kb = load_knowledge_base() if kb is None else kb
+        self.rule_bundle = rule_bundle
 
-    def evaluate(self, draft: ScriptDraftInput, semantic_judgment: SemanticJudgment | None = None) -> CriticReport:
+    def evaluate(self, draft: ScriptDraftInput, semantic_judgment: SemanticJudgment | None = None,
+                 rule_bundle=None) -> CriticReport:
+        active_bundle = rule_bundle if rule_bundle is not None else self.rule_bundle
         style = self.kb.style_and_redlines
         dictionary = self.kb.xiaolin.de_ai_oral_dictionary
         checks = {rule.id: _Check(rule) for rule in style.four_plus_one_redlines}
@@ -257,7 +262,8 @@ class ScriptCritic:
         _check_emotion(checks["emotion_and_metaphor"], sentences, metrics, semantic_judgment)
         _check_style(conciseness, draft, metrics, dictionary.connector_replacements,
                      style.ai_stage_direction_ban_phrases,
-                     [(slot.name, list(slot.phrases)) for slot in self.kb.oral_style_bank.transition_slots])
+                     [(slot.name, list(slot.phrases)) for slot in self.kb.oral_style_bank.transition_slots],
+                     rule_bundle=active_bundle)
         _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb)
 
         cards = [check.scorecard() for check in checks.values()]
@@ -272,5 +278,5 @@ class ScriptCritic:
 
 
 def evaluate_script(draft: ScriptDraftInput, kb: KnowledgeBase | None = None,
-                    semantic_judgment: SemanticJudgment | None = None) -> CriticReport:
-    return ScriptCritic(kb).evaluate(draft, semantic_judgment)
+                    semantic_judgment: SemanticJudgment | None = None, rule_bundle=None) -> CriticReport:
+    return ScriptCritic(kb, rule_bundle=rule_bundle).evaluate(draft, semantic_judgment)

@@ -35,6 +35,7 @@ class TopicRequest(_PipelineModel):
     target_duration_minutes: int = Field(default=4, ge=1, le=15)
     include_lead_magnet: bool = True
     preferred_architecture: ArchitectureId | None = None
+    style_profile_id: str | None = None
 
 
 class LiveOfficialEvidence(_PipelineModel):
