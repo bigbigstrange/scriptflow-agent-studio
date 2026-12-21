@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
 import { AuditLogView } from "@/components/audit-log-view";
+import { AuthLoginCard } from "@/components/auth-login-card";
 import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
@@ -34,6 +34,7 @@ export default function WorkbenchPage() {
   const [memberLoginUser, setMemberLoginUser] = useState("");
   const [memberLoginPass, setMemberLoginPass] = useState("");
   const [memberLoginError, setMemberLoginError] = useState("");
+  const [authChecked, setAuthChecked] = useState(false);
   const mustLogIn = !isAdmin && memberLoginRequired && !authenticatedMember;
   const [adminPasscodeInput, setAdminPasscodeInput] = useState("");
   const [adminLoginError, setAdminLoginError] = useState("");
@@ -94,7 +95,9 @@ export default function WorkbenchPage() {
   }, []);
 
   useEffect(() => {
-    if (nicknameModalOpen) nicknameDialog.current?.showModal();
+    if (nicknameModalOpen && nicknameDialog.current && !nicknameDialog.current.open) {
+      nicknameDialog.current.showModal();
+    }
   }, [nicknameModalOpen]);
 
   useEffect(() => {
@@ -106,8 +109,10 @@ export default function WorkbenchPage() {
   }, [mustLogIn]);
 
   useEffect(() => {
-    if (accountSwitchOpen) accountDialog.current?.showModal();
-  }, [accountSwitchOpen]);
+    if (accountSwitchOpen && !mustLogIn && accountDialog.current && !accountDialog.current.open) {
+      accountDialog.current.showModal();
+    }
+  }, [accountSwitchOpen, mustLogIn]);
 
   useEffect(() => {
     setMounted(true);
@@ -167,6 +172,7 @@ export default function WorkbenchPage() {
         setKbOverview(null);
       } finally {
         syncing = false;
+        if (active) setAuthChecked(true);
       }
     }
     void syncConnection();
@@ -252,6 +258,8 @@ export default function WorkbenchPage() {
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
+      void refreshHistory();
+      void refreshKnowledge();
       notify(nextIsAdmin ? "已登录管理员账号 · " + label : "已登录成员账号 · " + label);
     } catch (reason) {
       setMemberLoginError(reason instanceof Error ? reason.message : "成员账号登录失败");
@@ -272,6 +280,8 @@ export default function WorkbenchPage() {
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
+      void refreshHistory();
+      void refreshKnowledge();
       notify("已切换为管理员账号");
     } catch (reason) {
       setAdminLoginError(reason instanceof Error ? reason.message : "管理员口令错误");
@@ -374,6 +384,61 @@ export default function WorkbenchPage() {
     if (page === "knowledge") void refreshKnowledge();
   }
 
+  const authCardSharedProps = {
+    switchTab,
+    memberLoginRequired,
+    memberLoginUser,
+    memberLoginPass,
+    memberLoginError,
+    memberNameInput,
+    adminPasscodeInput,
+    adminLoginError,
+    switchingAccount,
+    onChangeTab: (tab: "member" | "admin") => {
+      setSwitchTab(tab);
+      setMemberLoginError("");
+      setAdminLoginError("");
+    },
+    onChangeMemberUser: (value: string) => {
+      setMemberLoginUser(value);
+      if (memberLoginError) setMemberLoginError("");
+    },
+    onChangeMemberPass: (value: string) => {
+      setMemberLoginPass(value);
+      if (memberLoginError) setMemberLoginError("");
+    },
+    onChangeMemberName: setMemberNameInput,
+    onChangeAdminPasscode: (value: string) => {
+      setAdminPasscodeInput(value);
+      if (adminLoginError) setAdminLoginError("");
+    },
+    onSubmitMember: () => {
+      if (memberLoginRequired) void handleMemberPasswordLogin();
+      else void handleSwitchToMember(memberNameInput);
+    },
+    onSubmitAdmin: () => void handleAdminLogin(),
+  };
+
+  if (!authChecked) {
+    return (
+      <main className="wb-auth-screen" aria-busy="true">
+        <div className="wb-auth-screen-bg" aria-hidden="true" />
+      </main>
+    );
+  }
+
+  if (mustLogIn) {
+    return (
+      <main className="wb-auth-screen" aria-label="登录工作台">
+        <div className="wb-auth-screen-bg" aria-hidden="true" />
+        <div className="wb-auth-screen-inner">
+          <AuthLoginCard mode="fullscreen" canClose={false} {...authCardSharedProps} />
+        </div>
+        {toast && <div className="wb-toast" role="status">{toast.message}</div>}
+      </main>
+    );
+  }
+
   return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     isAdmin={isAdmin} operatorName={mounted ? operatorName : ""} clientIp={clientIp}
     onChangeOperatorName={memberLoginRequired ? undefined : handleSaveOperatorName}
@@ -400,50 +465,16 @@ export default function WorkbenchPage() {
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}
     {architecture && <ArchitectureDrawer architecture={architecture} onClose={() => setArchitecture(null)} />}
-    {accountSwitchOpen && <dialog ref={accountDialog} className="wb-dialog wb-import-dialog wb-switch-dialog" aria-label="切换账号"
-      onCancel={event => { event.preventDefault(); if (!switchingAccount && !mustLogIn) setAccountSwitchOpen(false); }}>
-      <div className="wb-audit-head">
-        <h2>切换账号</h2>
-        {!mustLogIn && <button className="wb-icon-btn" aria-label="关闭切换账号" disabled={switchingAccount}
-          onClick={() => setAccountSwitchOpen(false)}><X size={18} /></button>}
-      </div>
-      <div className="wb-tabs" role="tablist" aria-label="账号类型">
-        <button id="wb-member-tab" role="tab" aria-selected={switchTab === "member"} disabled={switchingAccount}
-          onClick={() => setSwitchTab("member")}>成员账号</button>
-        <button id="wb-admin-tab" role="tab" aria-selected={switchTab === "admin"} disabled={switchingAccount}
-          onClick={() => setSwitchTab("admin")}>管理员登录</button>
-      </div>
-      {switchTab === "member" ? <form key="member" className="wb-switch-form" role="tabpanel" aria-labelledby="wb-member-tab"
-        onSubmit={event => {
-          event.preventDefault();
-          if (memberLoginRequired) void handleMemberPasswordLogin();
-          else void handleSwitchToMember(memberNameInput);
-        }}>
-        {memberLoginRequired ? <>
-          <input aria-label="成员账号" placeholder="登录账号" autoComplete="username" required
-            value={memberLoginUser} disabled={switchingAccount} onChange={event => setMemberLoginUser(event.target.value)} />
-          <input type="password" aria-label="成员密码" placeholder="登录密码" autoComplete="current-password" required
-            value={memberLoginPass} disabled={switchingAccount} onChange={event => setMemberLoginPass(event.target.value)} />
-          {memberLoginError && <p className="wb-switch-error" role="alert">{memberLoginError}</p>}
-          <button type="submit" className="wb-primary" disabled={switchingAccount || !memberLoginUser.trim() || !memberLoginPass}>登录成员账号</button>
-        </> : <>
-          <input aria-label="免密昵称" placeholder="免密昵称" maxLength={32} value={memberNameInput} disabled={switchingAccount}
-            onChange={event => setMemberNameInput(event.target.value)} />
-          <button type="submit" className="wb-primary" disabled={switchingAccount}>切换为成员账号</button>
-        </>}
-      </form> : <form key="admin" className="wb-switch-form" role="tabpanel" aria-labelledby="wb-admin-tab"
-        onSubmit={event => { event.preventDefault(); void handleAdminLogin(); }}>
-        <input type="password" aria-label="管理员口令" placeholder="管理员口令" autoComplete="current-password"
-          value={adminPasscodeInput} disabled={switchingAccount} onChange={event => setAdminPasscodeInput(event.target.value)} />
-        {adminLoginError && <p className="wb-switch-error" role="alert">{adminLoginError}</p>}
-        <button type="submit" className="wb-primary" disabled={switchingAccount || !adminPasscodeInput.trim()}>验证并切换为管理员</button>
-      </form>}
+    {accountSwitchOpen && <dialog ref={accountDialog} className="wb-dialog wb-auth-dialog" aria-label="切换账号"
+      onCancel={event => { event.preventDefault(); if (!switchingAccount) setAccountSwitchOpen(false); }}
+      onClick={event => { if (event.target === event.currentTarget && !switchingAccount) setAccountSwitchOpen(false); }}>
+      <AuthLoginCard mode="modal" canClose={true} onClose={() => setAccountSwitchOpen(false)} {...authCardSharedProps} />
     </dialog>}
     {nicknameModalOpen && <dialog ref={nicknameDialog} className="wb-dialog wb-nickname-modal"
       aria-labelledby="wb-nickname-title" aria-describedby="wb-nickname-description"
       onCancel={event => { event.preventDefault(); dismissNicknamePrompt(); }}>
-      <h2 id="wb-nickname-title">欢迎使用留学文稿工作台</h2>
-      <p id="wb-nickname-description">填一下你的名字，方便团队区分文稿（免密码，下次自动带入）</p>
+      <h2 id="wb-nickname-title">欢迎使用 Link AI</h2>
+      <p id="wb-nickname-description">填一下你的名字，方便区分文稿记录</p>
       <form onSubmit={event => { event.preventDefault(); handleSaveOperatorName(nicknameDraft); }}>
         <input autoFocus aria-label="免密昵称" placeholder="你的名字" maxLength={32} required value={nicknameDraft}
           onChange={event => setNicknameDraft(event.target.value)} />

@@ -408,7 +408,7 @@ async function request(path: string, method = "GET", payload?: unknown) {
     const detail = Array.isArray(error?.detail)
       ? error.detail.map((item: { loc: string[]; msg: string }) => item.loc.join(".") + " " + item.msg).join("，")
       : error?.detail;
-    throw new Error("引擎请求失败（" + response.status + "）" + (detail || response.statusText));
+    throw new Error(detail ? String(detail) : "请求失败（" + response.status + "）");
   }
   return response;
 }
