@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
   FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
-  Search, Settings, ShieldCheck, SlidersHorizontal, Sparkles, Users, X,
+  Search, Settings, SlidersHorizontal, Sparkles, Users, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "checker" | "audit" | "members" | "rules";
+export type NavPageId = "create" | "knowledge" | "history" | "audit" | "members" | "rules";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -44,7 +44,6 @@ const basePages = [
   { id: "create", name: "创作文稿", icon: PenLine },
   { id: "knowledge", name: "知识库", icon: BookOpen },
   { id: "history", name: "历史文稿", icon: FileClock },
-  { id: "checker", name: "文稿红线体检", icon: ShieldCheck },
 ] as const;
 
 interface SearchEntry {

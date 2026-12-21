@@ -25,6 +25,12 @@ MEMBER_SESSION_COOKIE = "link_member_session"
 _MEMBER_SESSION_KEY = (os.getenv("ADMIN_SESSION_SECRET") or secrets.token_hex(32)).encode()
 ROLE_OVERRIDE_COOKIE = "link_role_override"
 DEFAULT_ADMIN_PASSCODE = "link2026"
+LOCAL_ADMIN_OPERATOR_NAME = "管理员（本机）"
+HIDDEN_AUDIT_OPERATORS = frozenset({LOCAL_ADMIN_OPERATOR_NAME, "管理员(本机)"})
+
+
+def is_hidden_audit_operator(operator_name: str | None) -> bool:
+    return (operator_name or "").strip() in HIDDEN_AUDIT_OPERATORS
 
 AuditAction = Literal[
     "generate_script", "revise_script", "save_script", "delete_script",
@@ -210,7 +216,7 @@ class AuditStore:
 
     def query(self, date_from: str | None = None, date_to: str | None = None,
               operator: str | None = None, action: str | None = None, limit: int = 200) -> dict:
-        records = self.list_records()
+        records = [r for r in self.list_records() if not is_hidden_audit_operator(r.operator_name)]
         today = datetime.now().date().isoformat()
         filtered = [r for r in records if (not date_from or r.date >= date_from)
                     and (not date_to or r.date <= date_to)

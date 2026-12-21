@@ -7,7 +7,6 @@ import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
-import { RedlineCheckerView } from "@/components/redline-checker-view";
 import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
 import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, getStoredOperatorName,
@@ -400,7 +399,6 @@ export default function WorkbenchPage() {
     {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}
-    {activePage === "checker" && <RedlineCheckerView onNotify={notify} apiConnected={apiConnected} />}
     {architecture && <ArchitectureDrawer architecture={architecture} onClose={() => setArchitecture(null)} />}
     {accountSwitchOpen && <dialog ref={accountDialog} className="wb-dialog wb-import-dialog wb-switch-dialog" aria-label="切换账号"
       onCancel={event => { event.preventDefault(); if (!switchingAccount && !mustLogIn) setAccountSwitchOpen(false); }}>
