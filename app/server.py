@@ -27,7 +27,7 @@ from app.account_store import AccountStore
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.audit_store import (
     ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
-    extract_actor, issue_admin_token, issue_member_token, verify_admin_passcode,
+    extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
@@ -716,7 +716,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         if not extract_actor(request, accounts).is_admin:
             raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
         record = audit.get_record(record_id)
-        if record is None:
+        if record is None or is_hidden_audit_operator(record.operator_name):
             raise HTTPException(404, "找不到该条操作记录")
         detail = record.model_dump()
         if not record.script_body.strip() and record.title:

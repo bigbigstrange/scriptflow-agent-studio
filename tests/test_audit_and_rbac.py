@@ -165,3 +165,33 @@ def test_audit_log_detail_returns_script_body_and_blocks_member(client):
     assert detail["has_content"] is True
     assert client.get(path, headers=MEMBER).status_code == 403
     assert client.get("/api/audit/logs/missing").status_code == 404
+
+
+def test_local_admin_records_are_always_hidden_from_audit_logs(client):
+    # 本机管理员（未传昵称 -> 管理员（本机））执行一次操作
+    save_local = client.post("/api/history", json={
+        "id": "local-admin-script",
+        "title": "本机测试稿",
+        "architectureId": "onion_four_layers",
+        "paragraphs": [{"id": "p1", "label": "开头", "text": "正文", "locked": False}],
+    })
+    assert save_local.status_code == 200
+    # 成员执行一次操作
+    save_member = client.post("/api/history", headers=MEMBER, json={
+        "id": "member-script",
+        "title": "同事正式稿",
+        "architectureId": "onion_four_layers",
+        "paragraphs": [{"id": "p1", "label": "开头", "text": "正文", "locked": False}],
+    })
+    assert save_member.status_code == 200
+
+    logs = client.get("/api/audit/logs").json()
+    assert logs["operators"] == [NAME]
+    assert all(r["operator_name"] != "管理员（本机）" for r in logs["records"])
+    assert len(logs["records"]) == 1
+    assert logs["records"][0]["title"] == "同事正式稿"
+    assert logs["summary"]["today_count"] == 1
+    assert logs["summary"]["filtered_count"] == 1
+    # 按操作人筛选「管理员（本机）」也必须为空
+    filtered = client.get("/api/audit/logs", params={"operator": "管理员（本机）"}).json()
+    assert filtered["records"] == []

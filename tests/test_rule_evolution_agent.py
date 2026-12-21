@@ -310,20 +310,22 @@ def test_p2_rbac_approval_publish_rollback_and_audit(tmp_path: Path):
     assert l3_res.json()["applied_directly"] is True
     assert l3_res.json()["scope"] == "l3"
 
-    # 管理员一键批准发布 -> 免重启热生效
-    approved = client.post(f"/api/rules/proposals/{proposal_id}/approve", headers=ADMIN).json()
+    # 管理员（具名非本机）一键批准发布 -> 免重启热生效
+    named_admin = {**ADMIN, "X-Operator-Name": "%E7%AE%A1%E7%90%86%E5%91%98"}
+    approved = client.post(f"/api/rules/proposals/{proposal_id}/approve", headers=named_admin).json()
     assert approved["active_version"] == 2
     assert "维度穿透力" in client.get("/api/meta", headers=MEMBER).json()["dynamic_ban_words"]["written_jargon"]
 
-    # 管理员一键回滚至 v1 -> 立即恢复
-    rolled = client.post("/api/rules/rollback/1", headers=ADMIN).json()
+    # 管理员（具名非本机）一键回滚至 v1 -> 立即恢复
+    rolled = client.post("/api/rules/rollback/1", headers=named_admin).json()
     assert rolled["active_version"] == 3
     assert "维度穿透力" not in client.get("/api/meta", headers=MEMBER).json()["dynamic_ban_words"]["written_jargon"]
 
-    # 审计日志完整留痕
+    # 审计日志完整留痕（且不显示「管理员（本机）」记录）
     logs = client.get("/api/audit/logs", headers=ADMIN).json()["records"]
     logged_actions = {r["action"] for r in logs}
     assert {"extract_rule", "save_personal_rule", "publish_rule", "rollback_rule"} <= logged_actions
+    assert all(r["operator_name"] != "管理员（本机）" for r in logs)
 
 
 def test_dynamic_rule_store_concurrent_reads_and_writes(tmp_path: Path):

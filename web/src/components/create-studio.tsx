@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  AudioLines, Check, ChevronDown, Copy, FileText, Loader2, RotateCcw, ShieldCheck, Sparkles,
+  Check, ChevronDown, Copy, FileText, Loader2, RotateCcw, Sparkles,
 } from "lucide-react";
 import {
   ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
@@ -33,7 +33,7 @@ interface CreateStudioProps {
   resetSignal?: number;
   recentScripts?: HistoryScript[];
   onOpenHistoryScript?: (script: HistoryScript) => void;
-  onOpenPage?: (page: "knowledge" | "history" | "checker") => void;
+  onOpenPage?: (page: "knowledge" | "history") => void;
   onStepChange?: (step: number) => void;
   onSaveToHistory?: (script: StoredScriptRecordPayload) => void | Promise<void>;
   onRulesChanged?: () => void | Promise<void>;
@@ -657,10 +657,6 @@ function StudioSession({
         <h1>今天，想创作什么？</h1>
         <p>输入留学选题，选择架构，一键生成可编辑口播稿</p>
       </header>
-      <div className="wb-format-switch" role="group" aria-label="创作方式">
-        <button aria-pressed="true" onClick={() => topicInput.current?.focus()}><AudioLines size={18} />口播文稿创作</button>
-        <button aria-pressed="false" disabled={!onOpenPage} onClick={() => onOpenPage?.("checker")}><ShieldCheck size={18} />已有稿件体检</button>
-      </div>
       <div className="wb-fusion-intake">
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
           placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
