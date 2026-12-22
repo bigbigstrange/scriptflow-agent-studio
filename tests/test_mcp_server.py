@@ -148,7 +148,17 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         assert r_hist.status_code == 200
         assert r_hist.json()["result"]["structuredContent"]["id"] == gen_data["history_id"]
 
-        # 6. 验证管理员权限：查审计日志能看到刚才企微AI员工的写稿记录 + 规则库版本操作
+        # 6. 验证管理员权限：查写稿规则库 + 查审计日志能看到刚才企微AI员工的写稿记录
+        r_rules = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_writing_rules_overview", "arguments": {}},
+            headers=auth_headers,
+        )
+        assert r_rules.status_code == 200
+        assert r_rules.json()["result"]["isError"] is False
+        assert r_rules.json()["result"]["structuredContent"]["active_version"] >= 1
+
         r_audit = _rpc(
             client,
             "tools/call",

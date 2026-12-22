@@ -541,7 +541,7 @@ def build_mcp_server(
     @mcp.tool(description="查看当前写稿规则库总览：生效版本、全局规则(L1)、语气风格包(L2)、禁用词库、预算余量、历史版本与待审批提案。")
     def get_writing_rules_overview() -> dict[str, Any]:
         bundle = rule_store.load()
-        proposals = proposal_store.list_proposals()
+        proposals = proposal_store.list()
         return {
             "active_version": bundle.active_version,
             "updated_at": bundle.updated_at,
