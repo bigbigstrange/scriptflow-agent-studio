@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  Check, ChevronDown, Copy, FileText, Loader2, RotateCcw, Sparkles,
+  Check, ChevronDown, Copy, FileText, Flame, Loader2, RotateCcw, Sparkles, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
@@ -12,9 +12,10 @@ import { analyzeScriptRedlines, autoCleanAiStyle, type DynamicRedlineConfig } fr
 import {
   copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, pollGenerateBatch, reviseScript,
   startGenerateBatch, triggerBlobDownload,
-  type ApiMode, type BatchItemState, type CostUsage, type RuleExtractionResult, type ScriptAnnotation,
+  type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type RuleExtractionResult, type ScriptAnnotation,
   type StoredScriptRecordPayload, type StyleProfileMeta,
 } from "@/lib/api-client";
+import { HotNewsStrip } from "@/components/hot-news-strip";
 import { RuleProposalModal } from "@/components/rule-proposal-modal";
 import { ScriptAnnotationWorkspace } from "@/components/script-annotation-workspace";
 import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-workspace";
@@ -244,6 +245,7 @@ function StudioSession({
   const [audience, setAudience] = useState<string[]>(initialPreset?.defaultAudienceIds || []);
   const [extra, setExtra] = useState(loadedScript?.audience || "");
   const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
+  const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
   const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
 
@@ -389,12 +391,27 @@ function StudioSession({
   function selectPreset(p: PresetTopic) {
     setFilter(null);
     setCustomAudienceOpen(false);
+    setSelectedHotNews(null);
     setTopic(p.title);
     setCountries(p.defaultCountries);
     setSchools(p.defaultSchools);
     setAudience(p.defaultAudienceIds);
     setExtra("");
     setSelectedArchs([p.recommendedArchId]);
+  }
+
+  function selectHotNews(item: HotNewsItem) {
+    setFilter(null);
+    setCustomAudienceOpen(false);
+    setSelectedHotNews(item);
+    setTopic(item.suggested_topic);
+    setCountries(item.target_countries.filter(code => catalog.some(c => c.id === code)));
+    setSchools([]);
+    if (ARCHITECTURES.some(a => a.id === item.recommended_architecture)) {
+      setSelectedArchs([item.recommended_architecture]);
+    }
+    topicInput.current?.focus();
+    onNotify?.("已带入热点选题：" + item.headline);
   }
 
   async function startBatchGeneration() {
@@ -447,6 +464,15 @@ function StudioSession({
         architecture_ids: selectedArchs,
         style_profile_id: styleProfileId,
         mode: apiMode,
+        hot_news_context: selectedHotNews ? {
+          news_id: selectedHotNews.id,
+          category: selectedHotNews.category,
+          date: selectedHotNews.date,
+          headline: selectedHotNews.headline,
+          source: selectedHotNews.source,
+          summary: selectedHotNews.summary,
+          bridge_angle: selectedHotNews.bridge_angle,
+        } : null,
       });
       setBatchItems(job.items);
       setStep(2);
@@ -696,6 +722,20 @@ function StudioSession({
             </div>
           </section>}
         </div>}
+        {selectedHotNews && (
+          <div className="wb-hot-news-selected">
+            <Flame size={14} aria-hidden="true" />
+            <span>已关联热点：{selectedHotNews.headline}</span>
+            <button
+              type="button"
+              className="wb-hot-news-clear"
+              aria-label="取消关联热点"
+              onClick={() => setSelectedHotNews(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
         <div className="wb-intake-actions">
           <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
         </div>
@@ -704,6 +744,12 @@ function StudioSession({
         {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
         <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>
       </div>
+      <HotNewsStrip
+        apiConnected={Boolean(apiConnected)}
+        selectedNewsId={selectedHotNews?.id}
+        onSelectNews={selectHotNews}
+        onNotify={onNotify}
+      />
       <section className="wb-home-recent">
         <header><h2>接着上次的灵感</h2><button disabled={!onOpenPage} onClick={() => onOpenPage?.("history")}>查看全部 →</button></header>
         {recentScripts.length ? <ul>{recentScripts.slice(0, 3).map(script => <li key={script.id}>

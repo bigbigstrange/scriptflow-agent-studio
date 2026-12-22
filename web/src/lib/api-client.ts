@@ -253,9 +253,42 @@ export interface PrepareHooksResponse {
   hook_options: { option_id: HookId; hook_type_id: string; bridge_type_id: string; opening_3s_text: string;
     bridge_sentence: string; core_conclusion_sentence: string; rationale: string; full_opening_text: string }[];
 }
+export type HotNewsCategory = "finance_jobs" | "ai_tech" | "study_policy";
+export interface HotNewsItem {
+  id: string;
+  category: HotNewsCategory;
+  category_label: string;
+  date: string;
+  headline: string;
+  source: string;
+  summary: string;
+  bridge_angle: string;
+  suggested_topic: string;
+  target_countries: string[];
+  recommended_architecture: string;
+}
+export interface HotNewsFeed {
+  date: string;
+  updated_at: string;
+  items: HotNewsItem[];
+  cached: boolean;
+  cost_cny: number;
+  source_mode: "live" | "cache" | "empty";
+  notice: string;
+}
+export interface HotNewsContext {
+  news_id?: string;
+  category?: string;
+  date?: string;
+  headline: string;
+  source?: string;
+  summary?: string;
+  bridge_angle?: string;
+}
 export interface GenerateBatchPayload extends TopicFields {
   architecture_ids: string[];
   style_profile_id?: string | null;
+  hot_news_context?: HotNewsContext | null;
 }
 export interface BatchGeneratedScript {
   cost_usage?: CostUsage;
@@ -429,6 +462,9 @@ export function fetchAuditLogs(filters: {
 export const fetchAuditLogDetail = (recordId: string) =>
   json<AuditLogRecord>("/api/audit/logs/" + encodeURIComponent(recordId));
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
+export const fetchHotNews = (autoFetch = true) =>
+  json<HotNewsFeed>("/api/hot-news?auto_fetch=" + (autoFetch ? "true" : "false"));
+export const refreshHotNews = () => json<HotNewsFeed>("/api/hot-news/refresh", "POST");
 export const fetchKbCategories = () => json<KBOverview>("/api/kb/categories");
 export const syncKb = () => json<KBOverview>("/api/kb/sync", "POST");
 export function fetchKbDocument(categoryId: string, relativePath: string) {
