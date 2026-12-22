@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.assets_loader import (
     ArchitectureId, FactConflictRecord, OfficialResearchTargets, ResolvedFactResult,
 )
+from app.hot_news import HotNewsContext
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 
 __all__ = [
@@ -36,6 +37,7 @@ class TopicRequest(_PipelineModel):
     include_lead_magnet: bool = True
     preferred_architecture: ArchitectureId | None = None
     style_profile_id: str | None = None
+    hot_news_context: HotNewsContext | None = None
 
 
 class LiveOfficialEvidence(_PipelineModel):

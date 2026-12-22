@@ -31,6 +31,7 @@ from app.audit_store import (
 )
 from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
+from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
@@ -106,11 +107,13 @@ class Generate(TopicFields):
     locked_opening_text: str | None = None
     lock_opening: bool = True
     style_profile_id: str | None = None
+    hot_news_context: HotNewsContext | None = None
 
 
 class GenerateBatch(TopicFields):
     architecture_ids: list[ArchitectureId] = Field(min_length=1)
     style_profile_id: str | None = None
+    hot_news_context: HotNewsContext | None = None
 
 
 class ReviseScript(BaseModel):
@@ -550,12 +553,15 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
 
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                audit_path: Path | None = None, accounts_path: Path | None = None,
-               rules_path: Path | None = None, proposals_path: Path | None = None) -> FastAPI:
+               rules_path: Path | None = None, proposals_path: Path | None = None,
+               hot_news_path: Path | None = None,
+               hot_news_fetcher: HotNewsFetcher | None = None) -> FastAPI:
     api = FastAPI()
     audit = AuditStore(audit_path)
     accounts = AccountStore(accounts_path)
     rule_store = DynamicRuleStore(rules_path)
     proposal_store = RuleProposalStore(proposals_path)
+    hot_news_store = HotNewsStore(hot_news_path, fetcher=hot_news_fetcher)
     api.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
@@ -726,6 +732,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 detail["script_body"] = _body(latest.paragraphs)
         detail["has_content"] = bool(detail["script_body"].strip())
         return detail
+
+    @api.get("/api/hot-news")
+    def get_hot_news(auto_fetch: bool = True):
+        return hot_news_store.get_today_feed(auto_fetch=auto_fetch).model_dump()
+
+    @api.post("/api/hot-news/refresh")
+    def refresh_hot_news():
+        return hot_news_store.refresh_today_feed().model_dump()
 
     @api.get("/api/meta")
     def meta():
@@ -1167,6 +1181,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         target_audience=inputs.target_audience,
                         preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
                         style_profile_id=inputs.style_profile_id,
+                        hot_news_context=inputs.hot_news_context,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
@@ -1198,6 +1213,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     target_audience=inputs.target_audience,
                     preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
                     style_profile_id=inputs.style_profile_id,
+                    hot_news_context=inputs.hot_news_context,
                 )
                 result = engine.run_direct(
                     request,

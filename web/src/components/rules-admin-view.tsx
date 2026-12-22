@@ -43,6 +43,7 @@ export function RulesAdminView({
   onRulesChanged?: () => void | Promise<void>;
 }) {
   const [tab, setTab] = useState<"proposals" | "active" | "versions">("proposals");
+  const [proposalFilter, setProposalFilter] = useState<"pending" | "processed">("pending");
   const [activeRules, setActiveRules] = useState<ActiveRulesResponse | null>(null);
   const [proposals, setProposals] = useState<RuleProposalRecord[]>([]);
   const [versions, setVersions] = useState<RuleVersionItem[]>([]);
@@ -89,7 +90,10 @@ export function RulesAdminView({
   }
 
   const budget = activeRules?.budget;
-  const pendingCount = proposals.filter(p => p.status === "pending_approval").length;
+  const pendingProposals = proposals.filter(p => p.status === "pending_approval");
+  const processedProposals = proposals.filter(p => p.status !== "pending_approval");
+  const pendingCount = pendingProposals.length;
+  const visibleProposals = proposalFilter === "pending" ? pendingProposals : processedProposals;
 
   return (
     <section className="wb-history">
@@ -144,10 +148,30 @@ export function RulesAdminView({
 
       {tab === "proposals" && (
         <div className="wb-rules-stack">
-          {!proposals.length && !loading && (
-            <div className="wb-empty">暂无待审批记录</div>
+          <div className="wb-chips" role="group" aria-label="提案状态筛选">
+            <button
+              type="button"
+              className="wb-chip"
+              aria-pressed={proposalFilter === "pending"}
+              onClick={() => setProposalFilter("pending")}
+            >
+              待审批 ({pendingProposals.length})
+            </button>
+            <button
+              type="button"
+              className="wb-chip"
+              aria-pressed={proposalFilter === "processed"}
+              onClick={() => setProposalFilter("processed")}
+            >
+              已处理 ({processedProposals.length})
+            </button>
+          </div>
+          {!visibleProposals.length && !loading && (
+            <div className="wb-empty">
+              {proposalFilter === "pending" ? "暂无待审批提案" : "暂无已处理提案"}
+            </div>
           )}
-          {proposals.map(prop => (
+          {visibleProposals.map(prop => (
             <article key={prop.proposal_id} className="wb-panel" style={{ display: "grid", gap: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

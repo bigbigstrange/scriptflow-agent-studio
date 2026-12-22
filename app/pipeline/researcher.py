@@ -215,10 +215,15 @@ class LiveOfficialResearcher:
             sites = list(dict.fromkeys(d for ds in targets.university_domains.values() for d in ds))
             context = " ".join([request.topic, *countries, *schools])
             fields = ", ".join(local)
+            news_intent = (
+                f"{request.hot_news_context.headline} 最新权威报道及对留学影响"
+                if request.hot_news_context is not None
+                else "最新留学政策与新闻"
+            )
             searches = (
                 (_ADMISSIONS, sites, "最新院校招生要求及费用"),
                 (_POLICY, targets.policy_domains, "最新政府移民与教育政策"),
-                (_NEWS, None, "最新留学政策与新闻"),
+                (_NEWS, None, news_intent),
             )
 
             def search_one(search):

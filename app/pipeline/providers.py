@@ -14,6 +14,7 @@ from typing import Literal, Protocol, TypeVar
 from pydantic import BaseModel
 
 from app.assets_loader import KnowledgeBase
+from app.hot_news import format_hot_news_bridge_prompt
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic_models import CriticReport, FactCitation, ScriptDraftInput
 from app.pipeline.models import (
@@ -838,6 +839,7 @@ class GeminiScriptProvider:
 
     def write_draft(self, request: TopicRequest, research: MergedResearchBundle,
                     outline: ScriptOutline, kb: KnowledgeBase) -> ScriptDraftInput:
+        hot_news_block = format_hot_news_bridge_prompt(request.hot_news_context)
         v31_anchors = load_v31_style_anchors(request.topic)
         anchor_block = (
             "\n\n【V3.1 终版黄金语感样本（只学逐句断行节奏、12–22字大白话短句、具体画面感与犀利/笃定交替，严禁照抄其中具体案例或内容）】\n"
@@ -852,6 +854,7 @@ class GeminiScriptProvider:
             "3) 同一观点讲透就往下推、严禁两段原地复读或先解释再另起一段用比喻重演一遍；全篇最多 1～2 个真实案例（绝不塞第 3 个），严禁报菜名式连念一大串学校全称；"
             "4) 开头人设与破题必须多样化（严禁每篇固定用“别再以为……”+“我做高端留学规划9年”模板，经验自然融进语境或案例里），犀利短评与顾问笃定语气交叉，穿插 1～2 句咨询室真实提问，严禁自称学姐/学长及油腻口癖；"
             "5) 前三句沿用选定短句钩子与判断，全文 650–850 字，一题一收尾不承诺未落地资料表，严禁念出任何框架报幕词。"
+            + (f"\n\n{hot_news_block}" if hot_news_block else "")
             + anchor_block,
             request, research, kb, outline, selected_architecture_id=outline.architecture_id,
         )
@@ -859,6 +862,7 @@ class GeminiScriptProvider:
     def write_direct_draft(self, request: TopicRequest, research: MergedResearchBundle,
                            kb: KnowledgeBase) -> ScriptDraftInput:
         arch = _direct_architecture(request, research, kb)
+        hot_news_block = format_hot_news_bridge_prompt(request.hot_news_context)
         conv_anchor = load_conversational_anchor(request.topic)
         v31_anchors = load_v31_style_anchors(request.topic)
         anchors = [conv_anchor, *v31_anchors[:1]] if conv_anchor else v31_anchors[:2]
@@ -870,8 +874,9 @@ class GeminiScriptProvider:
             "执行全部 V1.4 写稿规则，一题一收尾。参照以下标杆的语感和逐句断行节奏，"
             "绝大多数句子 12–22 字，严禁照抄范稿的具体案例或内容。"
         )
+        parts = [instruction, *( [hot_news_block] if hot_news_block else [] ), *anchors]
         return self._generate(
-            ScriptDraftInput, "\n\n".join([instruction, *anchors]),
+            ScriptDraftInput, "\n\n".join(parts),
             request, research, kb, selected_architecture_id=arch.id,
         )
 
