@@ -1,0 +1,172 @@
+"""全功能管理员 MCP Server（Streamable HTTP）与 API Key 鉴权端到端测试。"""
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.hot_news import HotNewsItem
+from app.server import create_app
+
+
+class _StubNewsFetcher:
+    def fetch(self, date_str: str) -> tuple[list[HotNewsItem], float]:
+        return [
+            HotNewsItem(
+                id="news_mcp_01",
+                category="finance_jobs",
+                category_label="财经职场",
+                date=date_str,
+                headline="美元汇率跌到6块7",
+                source="中国外汇交易中心",
+                summary="换10万美元比两年前少花五六万人民币。",
+                bridge_angle="汇率省下的钱别在选校坑里吐回去。",
+                suggested_topic="美元跌到6块7，去美国留学真省钱了？",
+                target_countries=["US"],
+                recommended_architecture="onion_four_layers",
+            ),
+        ], 0.02
+
+
+def _rpc(client: TestClient, method: str, params: dict, *, headers: dict[str, str], path: str = "/mcp", req_id: int = 1):
+    return client.post(
+        path,
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "Host": "192.168.61.213:3088",
+            **headers,
+        },
+        json={"jsonrpc": "2.0", "id": req_id, "method": method, "params": params},
+    )
+
+
+def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
+    test_key = "link_mcp_test_secret_key_2026"
+    monkeypatch.setenv("MCP_API_KEY", test_key)
+
+    app = create_app(
+        history_path=tmp_path / "history.json",
+        audit_path=tmp_path / "audit.json",
+        accounts_path=tmp_path / "accounts.json",
+        rules_path=tmp_path / "rules.json",
+        proposals_path=tmp_path / "proposals.json",
+        hot_news_path=tmp_path / "hot_news.json",
+        hot_news_fetcher=_StubNewsFetcher(),
+    )
+
+    with TestClient(app) as client:
+        # 1. 无 Key 或错误 Key 一律 401
+        r_no_auth = _rpc(client, "tools/list", {}, headers={})
+        assert r_no_auth.status_code == 401
+        r_bad_auth = _rpc(client, "tools/list", {}, headers={"Authorization": "Bearer wrong-key"})
+        assert r_bad_auth.status_code == 401
+
+        # 2. 不带尾斜杠 /mcp 且带 LAN Host，Bearer 鉴权直接 200（无 307 重定向）
+        auth_headers = {
+            "Authorization": f"Bearer {test_key}",
+            "X-Operator-Name": "%E4%BC%81%E5%BE%AEAI%E5%91%98%E5%B7%A5",
+        }
+        r_init = _rpc(
+            client,
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "wecom-ai-employee", "version": "1.0"},
+            },
+            headers=auth_headers,
+            path="/mcp",
+        )
+        assert r_init.status_code == 200
+        assert r_init.json()["result"]["serverInfo"]["name"] == "link-study-abroad-studio"
+
+        # 3. 列出全部 MCP 工具
+        r_list = _rpc(client, "tools/list", {}, headers={"X-API-Key": test_key}, path="/mcp/")
+        assert r_list.status_code == 200
+        tool_names = {t["name"] for t in r_list.json()["result"]["tools"]}
+        expected_tools = {
+            "get_platform_catalog",
+            "get_today_hot_news",
+            "refresh_today_hot_news",
+            "generate_script",
+            "start_batch_scripts",
+            "get_batch_scripts_status",
+            "revise_script",
+            "check_script_redlines",
+            "list_history_scripts",
+            "get_history_script",
+            "save_history_script",
+            "delete_history_script",
+            "search_knowledge_base",
+            "read_knowledge_document",
+            "get_writing_rules_overview",
+            "manage_writing_rules",
+            "get_audit_and_members",
+        }
+        assert expected_tools.issubset(tool_names)
+
+        # 4. 查热点 -> 携带 hot_news_id 一键生成并自动存入历史库
+        r_news = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_today_hot_news", "arguments": {"category": "all"}},
+            headers=auth_headers,
+        )
+        assert r_news.status_code == 200
+        news_data = r_news.json()["result"]["structuredContent"]
+        assert news_data["count"] == 1
+        news_id = news_data["items"][0]["id"]
+
+        r_gen = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "generate_script",
+                "arguments": {
+                    "topic": "美元跌到6块7，去美国留学真省钱了？",
+                    "architecture_id": "onion_four_layers",
+                    "hot_news_id": news_id,
+                    "save_to_history": True,
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_gen.status_code == 200
+        gen_data = r_gen.json()["result"]["structuredContent"]
+        assert gen_data["title"]
+        assert gen_data["body"]
+        assert gen_data["history_id"]
+        assert gen_data["hot_news_used"] == "美元汇率跌到6块7"
+
+        # 5. 验证历史文稿读写与删除
+        r_hist = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_history_script", "arguments": {"script_id": gen_data["history_id"]}},
+            headers=auth_headers,
+        )
+        assert r_hist.status_code == 200
+        assert r_hist.json()["result"]["structuredContent"]["id"] == gen_data["history_id"]
+
+        # 6. 验证管理员权限：查审计日志能看到刚才企微AI员工的写稿记录 + 规则库版本操作
+        r_audit = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_audit_and_members", "arguments": {"view": "audit", "limit": 10}},
+            headers=auth_headers,
+        )
+        assert r_audit.status_code == 200
+        records = r_audit.json()["result"]["structuredContent"]["records"]
+        assert any(rec["operator_name"] == "企微AI员工" and rec["action"] == "generate_script" for rec in records)
+
+        # 7. 验证普通 HTTP 接口带 X-API-Key 也具备管理员权限（来自局域网 IP）
+        r_http_admin = client.get(
+            "/api/audit/logs",
+            headers={
+                "X-API-Key": test_key,
+                "X-Real-Client-IP": "192.168.61.88",
+                "X-Forwarded-Host": "192.168.61.213:3088",
+            },
+        )
+        assert r_http_admin.status_code == 200
+        assert len(r_http_admin.json()["records"]) >= 1

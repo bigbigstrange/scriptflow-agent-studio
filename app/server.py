@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -33,6 +33,7 @@ from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
+from app.mcp_server import build_mcp_server
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
@@ -551,12 +552,36 @@ def _document(inputs: Export, report: CriticReport) -> bytes:
     return output.getvalue()
 
 
+class _McpPathNormalizeMiddleware:
+    """将 /mcp 无尾斜杠请求直接规范化为 /mcp/，避免 POST 请求遇到 307 重定向。"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and scope.get("path") == "/mcp":
+            scope = dict(scope, path="/mcp/")
+        await self.app(scope, receive, send)
+
+
 def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                audit_path: Path | None = None, accounts_path: Path | None = None,
                rules_path: Path | None = None, proposals_path: Path | None = None,
                hot_news_path: Path | None = None,
                hot_news_fetcher: HotNewsFetcher | None = None) -> FastAPI:
-    api = FastAPI()
+    mcp_server_ref: dict[str, Any] = {"server": None}
+
+    @asynccontextmanager
+    async def _lifespan(_api: FastAPI):
+        server = mcp_server_ref["server"]
+        if server is not None and not getattr(server.session_manager, "_has_started", False):
+            async with server.session_manager.run():
+                yield
+        else:
+            yield
+
+    api = FastAPI(lifespan=_lifespan)
+    api.add_middleware(_McpPathNormalizeMiddleware)
     audit = AuditStore(audit_path)
     accounts = AccountStore(accounts_path)
     rule_store = DynamicRuleStore(rules_path)
@@ -1145,16 +1170,25 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         )
         return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
 
-    @api.post("/api/generate-batch")
-    def start_generate_batch(inputs: GenerateBatch, request: Request):
-        actor = extract_actor(request, accounts)
-        mode = _mode(inputs.mode)
+    def _launch_batch_job(
+        *,
+        actor: ActorContext,
+        topic: str,
+        architecture_ids: list[ArchitectureId],
+        target_countries: list[str],
+        target_schools: list[str],
+        target_audience: str,
+        style_profile_id: str | None,
+        hot_news_context: HotNewsContext | None,
+        mode: Mode,
+    ) -> dict[str, Any]:
+        resolved_mode = _mode(mode)
         provider_name = resolve_llm_provider_name()
-        active_model = _active_model(provider_name) if mode == "live" else "mock"
-        unique_archs = list(dict.fromkeys(inputs.architecture_ids))
+        active_model = _active_model(provider_name) if resolved_mode == "live" else "mock"
+        unique_archs = list(dict.fromkeys(architecture_ids))
         job_id = str(uuid4())
         items = [BatchItemState(architecture_id=aid, architecture_name=arch_names[aid]) for aid in unique_archs]
-        job = BatchJobState(job_id=job_id, topic=inputs.topic, mode_used=mode, active_model=active_model, items=items)
+        job = BatchJobState(job_id=job_id, topic=topic, mode_used=resolved_mode, active_model=active_model, items=items)
         with batch_lock:
             _prune_batch_jobs(batch_jobs)
             batch_jobs[job_id] = job
@@ -1169,19 +1203,19 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             with shared_research_lock:
                 if shared_research_box["bundle"] is None:
                     base_engine = _engine(
-                        kb, mode, repo, usage_tracker=research_tracker,
+                        kb, resolved_mode, repo, usage_tracker=research_tracker,
                         rule_bundle=active_rule_bundle,
-                        style_profile_id=inputs.style_profile_id,
+                        style_profile_id=style_profile_id,
                         operator_key=op_key,
                     )
                     base_req = TopicRequest(
-                        topic=inputs.topic,
-                        target_countries=inputs.target_countries,
-                        target_schools=inputs.target_schools,
-                        target_audience=inputs.target_audience,
+                        topic=topic,
+                        target_countries=target_countries,
+                        target_schools=target_schools,
+                        target_audience=target_audience,
                         preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
-                        style_profile_id=inputs.style_profile_id,
-                        hot_news_context=inputs.hot_news_context,
+                        style_profile_id=style_profile_id,
+                        hot_news_context=hot_news_context,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
@@ -1201,44 +1235,44 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 shared_research = get_shared_research()
                 item_tracker.merge(shared_research_box["tracker"], divisor=len(unique_archs))
                 engine = _engine(
-                    kb, mode, repo, usage_tracker=item_tracker,
+                    kb, resolved_mode, repo, usage_tracker=item_tracker,
                     rule_bundle=active_rule_bundle,
-                    style_profile_id=inputs.style_profile_id,
+                    style_profile_id=style_profile_id,
                     operator_key=op_key,
                 )
-                request = TopicRequest(
-                    topic=inputs.topic,
-                    target_countries=inputs.target_countries,
-                    target_schools=inputs.target_schools,
-                    target_audience=inputs.target_audience,
+                req_obj = TopicRequest(
+                    topic=topic,
+                    target_countries=target_countries,
+                    target_schools=target_schools,
+                    target_audience=target_audience,
                     preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
-                    style_profile_id=inputs.style_profile_id,
-                    hot_news_context=inputs.hot_news_context,
+                    style_profile_id=style_profile_id,
+                    hot_news_context=hot_news_context,
                 )
                 result = engine.run_direct(
-                    request,
+                    req_obj,
                     precomputed_research=shared_research,
                     progress_callback=on_stage,
                 )
                 body_text = result.final_draft.body.strip()
                 paragraphs = _body_to_paragraphs(body_text)
                 conv_id = getattr(engine.provider, "conversation_id", None)
-                findings = _findings_from_research(result.research, mode)
+                findings = _findings_from_research(result.research, resolved_mode)
                 script_payload = {
                     "cost_usage": item_tracker.summary().model_dump(),
-                    "title": result.final_draft.title.strip() or inputs.topic.strip(),
+                    "title": result.final_draft.title.strip() or topic.strip(),
                     "body": body_text,
                     "architecture_id": result.router.architecture_id,
                     "architecture_name": result.router.architecture_name,
                     "conversation_id": conv_id,
-                    "mode_used": mode,
+                    "mode_used": resolved_mode,
                     "active_model": active_model,
                     "paragraphs": [p.model_dump() for p in paragraphs],
                     "official_findings": [f.model_dump() for f in findings],
                     "critic_report": result.critic_report.model_dump(),
                 }
                 log_action(actor, "generate_script", item.started_at, title=script_payload["title"],
-                           topic=inputs.topic, script_body=body_text,
+                           topic=topic, script_body=body_text,
                            architecture_id=item.architecture_id, usage=script_payload["cost_usage"])
                 with batch_lock:
                     item.script = script_payload
@@ -1246,7 +1280,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     item.stage = "已完成"
                     item.finished_at = time.perf_counter()
             except Exception as exc:
-                log_action(actor, "generate_script", item.started_at, title=inputs.topic,
+                log_action(actor, "generate_script", item.started_at, title=topic,
                            architecture_id=item.architecture_id, usage=item_tracker.summary().model_dump(),
                            status="error", detail=str(exc))
                 with batch_lock:
@@ -1260,6 +1294,20 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
         with batch_lock:
             return job.to_dict()
+
+    @api.post("/api/generate-batch")
+    def start_generate_batch(inputs: GenerateBatch, request: Request):
+        return _launch_batch_job(
+            actor=extract_actor(request, accounts),
+            topic=inputs.topic,
+            architecture_ids=inputs.architecture_ids,
+            target_countries=inputs.target_countries,
+            target_schools=inputs.target_schools,
+            target_audience=inputs.target_audience,
+            style_profile_id=inputs.style_profile_id,
+            hot_news_context=inputs.hot_news_context,
+            mode=inputs.mode,
+        )
 
     @api.get("/api/generate-batch/{job_id}")
     def get_generate_batch(job_id: str):
@@ -1426,6 +1474,56 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                    topic=prior.topic if prior else "", script_body=_body(prior.paragraphs) if prior else "",
                    architecture_id=prior.architectureId if prior else "")
         return {"deleted": True}
+
+    def _mcp_revise_script(
+        *,
+        title: str,
+        body: str,
+        instruction: str,
+        style_profile_id: str | None,
+        mode: str,
+        rule_bundle: Any,
+        operator_key: str,
+    ) -> tuple[str, str, str | None, dict[str, Any]]:
+        token = _CURRENT_RULE_CONTEXT.set((rule_bundle, operator_key))
+        try:
+            return _revise_full_script(
+                ReviseScript(title=title, body=body, instruction=instruction, style_profile_id=style_profile_id, mode=mode),
+                kb,
+                mode,
+            )
+        finally:
+            _CURRENT_RULE_CONTEXT.reset(token)
+
+    def _mcp_poll_batch(job_id: str) -> dict[str, Any]:
+        with batch_lock:
+            job = batch_jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"找不到批量生成任务：{job_id}")
+            return job.to_dict()
+
+    mcp_server, mcp_asgi_app = build_mcp_server(
+        kb=kb,
+        repo=repo,
+        rule_store=rule_store,
+        proposal_store=proposal_store,
+        hot_news_store=hot_news_store,
+        audit=audit,
+        accounts=accounts,
+        history_path=history_path,
+        make_engine=_engine,
+        resolve_mode=_mode,
+        resolve_provider_name=resolve_llm_provider_name,
+        resolve_active_model=_active_model,
+        revise_script_fn=_mcp_revise_script,
+        start_batch_fn=_launch_batch_job,
+        poll_batch_fn=_mcp_poll_batch,
+        body_to_paragraphs=_body_to_paragraphs,
+        findings_from_research=_findings_from_research,
+        log_action=log_action,
+    )
+    mcp_server_ref["server"] = mcp_server
+    api.mount("/mcp", mcp_asgi_app)
 
     return api
 

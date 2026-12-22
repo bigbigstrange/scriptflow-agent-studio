@@ -102,6 +102,25 @@ def get_admin_passcode() -> str:
     return os.getenv("ADMIN_PASSCODE", "").strip() or DEFAULT_ADMIN_PASSCODE
 
 
+def get_mcp_api_key() -> str:
+    return os.getenv("MCP_API_KEY", "").strip()
+
+
+def extract_api_key_from_headers(headers) -> str:
+    direct = (headers.get("x-api-key") or "").strip()
+    if direct:
+        return direct
+    auth = (headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def verify_mcp_api_key(token: str | None) -> bool:
+    expected = get_mcp_api_key()
+    return bool(expected and token) and hmac.compare_digest(token.strip().encode(), expected.encode())
+
+
 def issue_admin_token(passcode: str | None = None) -> str:
     code = get_admin_passcode() if passcode is None else passcode
     key = f"{code}:{os.getenv('ADMIN_SESSION_SECRET', 'link-local-salt')}".encode()
@@ -145,6 +164,17 @@ def extract_actor(request: Request, accounts: AccountStore | None = None) -> Act
         host = request.headers.get("x-forwarded-host", "").split(",", 1)[0].strip() or host
     is_local_admin = (client_ip in {"127.0.0.1", "::1", "localhost", "testclient"}
                       and _hostname(host) in {"localhost", "127.0.0.1", "::1", "testserver", ""})
+    api_key = extract_api_key_from_headers(request.headers)
+    if verify_mcp_api_key(api_key):
+        api_operator = unquote(request.headers.get("x-operator-name", "")).strip()[:32] or "AI员工(API)"
+        return ActorContext(
+            role="admin",
+            is_admin=True,
+            client_ip=client_ip,
+            operator_name=api_operator,
+            username="mcp-admin",
+            authenticated_member=True,
+        )
     cookie_token = request.cookies.get(ADMIN_SESSION_COOKIE) or request.headers.get("x-admin-token")
     has_valid_admin_session = verify_admin_token(cookie_token)
     member_override = request.cookies.get(ROLE_OVERRIDE_COOKIE) == "member"

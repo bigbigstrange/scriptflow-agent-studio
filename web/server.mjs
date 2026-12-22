@@ -27,11 +27,13 @@ function proxy(req, res) {
       method: req.method,
       path: req.url,
       headers: req.headers,
+      timeout: 0,
     }, (response) => {
       res.writeHead(response.statusCode, response.rawHeaders);
       response.on("error", fail);
       response.pipe(res);
     });
+    upstream.setTimeout(0);
     upstream.on("error", fail);
     res.on("close", () => upstream.destroy());
     req.on("error", () => upstream.destroy());
@@ -46,7 +48,7 @@ http.createServer((req, res) => {
   req.headers["x-real-client-ip"] = req.socket.remoteAddress || "";
   req.headers["x-forwarded-for"] = req.socket.remoteAddress || "";
   req.headers["x-forwarded-host"] = req.headers.host || "";
-  if (req.url.startsWith("/api/")) {
+  if (req.url.startsWith("/api/") || req.url === "/mcp" || req.url.startsWith("/mcp/") || req.url.startsWith("/mcp?")) {
     proxy(req, res);
   } else {
     if (!req.url.startsWith("/_next/static/")) {
