@@ -33,6 +33,7 @@ from app.exporter import _add_table, _SCORE_COLUMNS
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
+from app.mcp_guard import McpCostGuard
 from app.mcp_server import build_mcp_server
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
@@ -568,7 +569,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                audit_path: Path | None = None, accounts_path: Path | None = None,
                rules_path: Path | None = None, proposals_path: Path | None = None,
                hot_news_path: Path | None = None,
-               hot_news_fetcher: HotNewsFetcher | None = None) -> FastAPI:
+               hot_news_fetcher: HotNewsFetcher | None = None,
+               mcp_guard_path: Path | None = None,
+               mcp_guard: McpCostGuard | None = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
     @asynccontextmanager
@@ -587,6 +590,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     rule_store = DynamicRuleStore(rules_path)
     proposal_store = RuleProposalStore(proposals_path)
     hot_news_store = HotNewsStore(hot_news_path, fetcher=hot_news_fetcher)
+    resolved_mcp_guard = mcp_guard if mcp_guard is not None else McpCostGuard(mcp_guard_path)
     api.add_middleware(
         CORSMiddleware,
         allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
@@ -1181,6 +1185,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         style_profile_id: str | None,
         hot_news_context: HotNewsContext | None,
         mode: Mode,
+        on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
         provider_name = resolve_llm_provider_name()
@@ -1219,6 +1224,22 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
+
+        completion_notified = {"done": False}
+
+        def maybe_notify_complete() -> None:
+            if on_complete is None:
+                return
+            final_snapshot = None
+            with batch_lock:
+                if job.is_finished and not completion_notified["done"]:
+                    completion_notified["done"] = True
+                    final_snapshot = job.to_dict()
+            if final_snapshot is not None:
+                try:
+                    on_complete(final_snapshot)
+                except Exception:
+                    logging.getLogger(__name__).exception("批量任务完成回调执行失败")
 
         def run_arch(item: BatchItemState):
             with batch_lock:
@@ -1288,6 +1309,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     item.stage = "生成失败"
                     item.error = str(exc)
                     item.finished_at = time.perf_counter()
+            finally:
+                maybe_notify_complete()
 
         for item in items:
             batch_pool.submit(run_arch, item)
@@ -1511,6 +1534,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         audit=audit,
         accounts=accounts,
         history_path=history_path,
+        guard=resolved_mcp_guard,
         make_engine=_engine,
         resolve_mode=_mode,
         resolve_provider_name=resolve_llm_provider_name,

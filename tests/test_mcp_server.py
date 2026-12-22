@@ -3,8 +3,10 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app.hot_news import HotNewsItem
+from app.mcp_guard import McpCostGuard, McpGuardBlockedError
 from app.server import create_app
 
 
@@ -51,6 +53,7 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         proposals_path=tmp_path / "proposals.json",
         hot_news_path=tmp_path / "hot_news.json",
         hot_news_fetcher=_StubNewsFetcher(),
+        mcp_guard_path=tmp_path / "mcp_guard.json",
     )
 
     with TestClient(app) as client:
@@ -84,6 +87,7 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         assert r_list.status_code == 200
         tool_names = {t["name"] for t in r_list.json()["result"]["tools"]}
         expected_tools = {
+            "get_mcp_guard_status",
             "get_platform_catalog",
             "get_today_hot_news",
             "refresh_today_hot_news",
@@ -180,3 +184,120 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         )
         assert r_http_admin.status_code == 200
         assert len(r_http_admin.json()["records"]) >= 1
+
+        # 8. 验证 5 分钟同题防抖去重：立刻用相同参数再次调 generate_script，0 扣费直接复用成稿且不增加调用次数
+        status_before = _rpc(
+            client, "tools/call", {"name": "get_mcp_guard_status", "arguments": {}}, headers=auth_headers
+        ).json()["result"]["structuredContent"]
+        assert status_before["daily_budget_cny"] == 20.0
+        assert status_before["daily_call_limit"] == 30
+        assert status_before["max_concurrent_jobs"] == 5
+        assert status_before["dedup_window_seconds"] == 300
+        assert status_before["today_calls"] == 1
+
+        r_gen_dup = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "generate_script",
+                "arguments": {
+                    "topic": "美元跌到6块7，去美国留学真省钱了？",
+                    "architecture_id": "onion_four_layers",
+                    "hot_news_id": news_id,
+                    "save_to_history": True,
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_gen_dup.status_code == 200
+        dup_data = r_gen_dup.json()["result"]["structuredContent"]
+        assert dup_data["deduplicated"] is True
+        assert dup_data["cost_cny"] == 0.0
+        assert dup_data["title"] == gen_data["title"]
+
+        status_after = _rpc(
+            client, "tools/call", {"name": "get_mcp_guard_status", "arguments": {}}, headers=auth_headers
+        ).json()["result"]["structuredContent"]
+        assert status_after["today_calls"] == 1
+
+
+def test_mcp_guard_unit_limits_persistence_and_kill_switch(tmp_path: Path, monkeypatch):
+    ledger = tmp_path / "guard_ledger.json"
+
+    # 1. 并发上限（5）+ 运行中同题防重
+    guard = McpCostGuard(
+        ledger_path=ledger,
+        daily_budget_cny=20.0,
+        daily_call_limit=30,
+        max_concurrent_jobs=5,
+        dedup_window_seconds=300.0,
+        max_calls_per_minute=20,
+    )
+    dk = guard.make_dedup_key("generate_script", {"topic": "并发测试"})
+    assert guard.acquire(call_units=1, dedup_key=dk) is None
+    # 相同选题正在运行中，立即拦截提示等待，不占并发槽
+    in_prog = guard.acquire(call_units=1, dedup_key=dk)
+    assert in_prog is not None and in_prog["deduplicated"] is True and in_prog["status"] == "in_progress"
+    assert guard.get_status()["active_jobs"] == 1
+
+    # 再占 4 个并发达到 5/5 上限
+    for i in range(4):
+        assert guard.acquire(call_units=1, dedup_key=f"other_{i}") is None
+    assert guard.get_status()["active_jobs"] == 5
+
+    # 第 6 个并发触发硬熔断
+    with pytest.raises(McpGuardBlockedError) as exc_conc:
+        guard.acquire(call_units=1, dedup_key="other_6")
+    assert exc_conc.value.code == "MCP_CONCURRENCY_LIMIT_EXCEEDED"
+
+    # 释放并记录 ¥20.50 花费 -> 触发每日预算熔断，且重启重读不丢账
+    guard.release(call_units=1, cost_cny=20.5, dedup_key=dk, result={"title": "ok", "body": "done"}, succeeded=True)
+    for i in range(4):
+        guard.release(call_units=1, cost_cny=0.0, dedup_key=f"other_{i}", succeeded=True)
+
+    reloaded = McpCostGuard(
+        ledger_path=ledger,
+        daily_budget_cny=20.0,
+        daily_call_limit=30,
+        max_concurrent_jobs=5,
+        dedup_window_seconds=300.0,
+    )
+    assert reloaded.get_status()["today_cost_cny"] == 20.5
+    assert reloaded.get_status()["today_calls"] == 5
+    with pytest.raises(McpGuardBlockedError) as exc_budget:
+        reloaded.acquire(call_units=1)
+    assert exc_budget.value.code == "MCP_DAILY_BUDGET_EXCEEDED"
+
+    # 2. 每日次数熔断 + 每分钟限流
+    guard2 = McpCostGuard(
+        ledger_path=tmp_path / "guard_calls.json",
+        daily_budget_cny=100.0,
+        daily_call_limit=2,
+        max_concurrent_jobs=5,
+        max_calls_per_minute=10,
+    )
+    guard2.acquire(call_units=2)
+    guard2.release(call_units=2, cost_cny=0.5, succeeded=True)
+    with pytest.raises(McpGuardBlockedError) as exc_calls:
+        guard2.acquire(call_units=1)
+    assert exc_calls.value.code == "MCP_DAILY_CALL_LIMIT_EXCEEDED"
+
+    # 3. 紧急总开关 MCP_ENABLED=false 返回 503
+    test_key = "link_mcp_kill_switch_key"
+    monkeypatch.setenv("MCP_API_KEY", test_key)
+    monkeypatch.setenv("MCP_ENABLED", "false")
+    app = create_app(
+        history_path=tmp_path / "h2.json",
+        audit_path=tmp_path / "a2.json",
+        accounts_path=tmp_path / "m2.json",
+        rules_path=tmp_path / "r2.json",
+        proposals_path=tmp_path / "p2.json",
+        hot_news_path=tmp_path / "n2.json",
+        hot_news_fetcher=_StubNewsFetcher(),
+        mcp_guard_path=tmp_path / "g2.json",
+    )
+    with TestClient(app) as client:
+        r_off = _rpc(client, "tools/list", {}, headers={"Authorization": f"Bearer {test_key}"})
+        assert r_off.status_code == 503
+

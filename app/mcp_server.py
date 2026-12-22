@@ -27,6 +27,7 @@ from app.audit_store import (
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsStore
 from app.kb_repository import LocalKBRepository
+from app.mcp_guard import McpCostGuard, McpGuardBlockedError, is_mcp_enabled
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import evaluate_script
 from app.pipeline.models import TopicRequest
@@ -74,6 +75,22 @@ class McpAuthASGIApp:
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
             await self._inner(scope, receive, send)
+            return
+
+        if not is_mcp_enabled():
+            body = json.dumps(
+                {"detail": "MCP 服务已被管理员临时关闭（MCP_ENABLED=false）"},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 503,
+                "headers": [
+                    (b"content-type", b"application/json; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body})
             return
 
         headers = _header_dict(scope)
@@ -127,6 +144,7 @@ def build_mcp_server(
     audit: AuditStore,
     accounts: AccountStore,
     history_path: Path | None,
+    guard: McpCostGuard,
     make_engine: Callable[..., Any],
     resolve_mode: Callable[[str], str],
     resolve_provider_name: Callable[[], str],
@@ -146,14 +164,26 @@ def build_mcp_server(
         name="link-study-abroad-studio",
         title="Link AI 留学文稿创作平台 MCP",
         instructions=(
-            "这是 Link AI 留学口播文稿创作平台的管理员级 MCP 服务。"
+            "这是 Link AI 留学口播文稿创作平台的管理员级 MCP 服务（内置防死循环护栏：每日预算与次数封顶、并发限制、5分钟同题防重）。"
+            "若任意工具返回 blocked=true 或 deduplicated=true，请直接把提示反馈给用户，严禁继续循环重试！"
             "企微群里收到写稿指令时：如需结合今日新闻先调 get_today_hot_news，再调 generate_script（传入 hot_news_id）；"
-            "若只需直接按选题写一篇口播稿，直接调 generate_script（默认自动保存到历史库并返回完整标题、正文、评分与费用）；"
-            "如需一次生成多个架构版本，调 start_batch_scripts 后用 get_batch_scripts_status 轮询；"
+            "如需一次生成多个架构版本，优先调 start_batch_scripts（秒回 job_id）再用 get_batch_scripts_status 轮询；"
             "如需修改已有稿件调 revise_script；查询资料调 search_knowledge_base / read_knowledge_document。"
         ),
-        version="2.3.0",
+        version="2.4.0",
     )
+
+    def _blocked_payload(exc: McpGuardBlockedError) -> dict[str, Any]:
+        return {
+            "blocked": True,
+            "code": exc.code,
+            "message": exc.message,
+            "guard_status": exc.details,
+        }
+
+    @mcp.tool(description="查看 MCP 防死循环护栏当前状态（今日已花金额/预算上限、今日调用次数/上限、当前并发/上限、5分钟防重窗口）。免费只读。")
+    def get_mcp_guard_status() -> dict[str, Any]:
+        return guard.get_status()
 
     def _resolve_hot_news_context(hot_news_id: str) -> HotNewsContext | None:
         nid = (hot_news_id or "").strip()
@@ -218,10 +248,24 @@ def build_mcp_server(
 
     @mcp.tool(description="强制重新联网抓取今日最新财经/AI科技/留学政策热闻并更新全团队缓存。")
     async def refresh_today_hot_news() -> dict[str, Any]:
-        feed = await asyncio.to_thread(hot_news_store.refresh_today_feed)
-        return feed.model_dump()
+        def _run() -> dict[str, Any]:
+            try:
+                guard.acquire(call_units=1)
+            except McpGuardBlockedError as exc:
+                return _blocked_payload(exc)
+            cost_cny = 0.0
+            succeeded = False
+            try:
+                feed = hot_news_store.refresh_today_feed()
+                cost_cny = float(feed.cost_cny or 0.0)
+                succeeded = True
+                return feed.model_dump()
+            finally:
+                guard.release(call_units=1, cost_cny=cost_cny, succeeded=succeeded, refund_call_if_zero_cost=True)
 
-    @mcp.tool(description="一键生成单篇完整小Lin说风格留学口播终稿（约35~60秒）。支持可选传 hot_news_id 按3-1-6热点借势节奏成稿，默认自动保存到网站历史文稿库并返回完整正文、红线评分与费用。")
+        return await asyncio.to_thread(_run)
+
+    @mcp.tool(description="一键生成单篇完整小Lin说风格留学口播终稿（约35~60秒）。内置5分钟同题防重与每日预算/并发护栏；支持传 hot_news_id 按3-1-6热点借势节奏成稿，默认自动存入历史库。")
     async def generate_script(
         topic: str,
         architecture_id: ArchitectureId = "onion_four_layers",
@@ -236,97 +280,129 @@ def build_mcp_server(
         actor = _current_mcp_actor()
 
         def _run() -> dict[str, Any]:
-            started = time.perf_counter()
-            resolved_mode = resolve_mode(mode)
-            active_rules = rule_store.load()
-            hot_ctx = _resolve_hot_news_context(hot_news_id)
-            countries = list(target_countries or [])
-            if hot_ctx is not None and not countries:
-                feed = hot_news_store.get_today_feed(auto_fetch=False)
-                matched_news = next((it for it in feed.items if it.id == hot_ctx.news_id), None)
-                if matched_news:
-                    countries = list(matched_news.target_countries)
-            tracker = UsageTracker()
-            engine = make_engine(
-                kb,
-                resolved_mode,
-                repo,
-                usage_tracker=tracker,
-                rule_bundle=active_rules,
-                style_profile_id=style_profile_id,
-                operator_key=f"member:{actor.username}",
+            dedup_key = guard.make_dedup_key(
+                "generate_script",
+                {
+                    "topic": topic.strip().casefold(),
+                    "architecture_id": architecture_id,
+                    "countries": sorted(target_countries or []),
+                    "schools": sorted(target_schools or []),
+                    "style": style_profile_id,
+                    "hot_news_id": hot_news_id.strip(),
+                },
             )
-            req = TopicRequest(
-                topic=topic.strip(),
-                target_countries=countries,
-                target_schools=list(target_schools or []),
-                target_audience=target_audience.strip() or "留学申请学生及家长",
-                preferred_architecture=architecture_id,
-                style_profile_id=style_profile_id,
-                hot_news_context=hot_ctx,
-            )
-            result = engine.run_direct(req)
-            title = result.final_draft.title.strip() or topic.strip()
-            body = result.final_draft.body.strip()
-            findings = findings_from_research(result.research, resolved_mode)
-            usage = tracker.summary().model_dump()
-            provider_name = resolve_provider_name()
-            active_model = resolve_active_model(provider_name) if resolved_mode == "live" else "mock"
+            try:
+                cached_or_running = guard.acquire(call_units=1, dedup_key=dedup_key)
+            except McpGuardBlockedError as exc:
+                return _blocked_payload(exc)
+            if cached_or_running is not None:
+                return cached_or_running
 
-            history_id = ""
-            if save_to_history:
-                record = StoredScriptRecord(
-                    id=f"mcp_{uuid4().hex[:10]}",
+            started = time.perf_counter()
+            tracker = UsageTracker()
+            succeeded = False
+            output_payload: dict[str, Any] | None = None
+            try:
+                resolved_mode = resolve_mode(mode)
+                active_rules = rule_store.load()
+                hot_ctx = _resolve_hot_news_context(hot_news_id)
+                countries = list(target_countries or [])
+                if hot_ctx is not None and not countries:
+                    feed = hot_news_store.get_today_feed(auto_fetch=False)
+                    matched_news = next((it for it in feed.items if it.id == hot_ctx.news_id), None)
+                    if matched_news:
+                        countries = list(matched_news.target_countries)
+                engine = make_engine(
+                    kb,
+                    resolved_mode,
+                    repo,
+                    usage_tracker=tracker,
+                    rule_bundle=active_rules,
+                    style_profile_id=style_profile_id,
+                    operator_key=f"member:{actor.username}",
+                )
+                req = TopicRequest(
+                    topic=topic.strip(),
+                    target_countries=countries,
+                    target_schools=list(target_schools or []),
+                    target_audience=target_audience.strip() or "留学申请学生及家长",
+                    preferred_architecture=architecture_id,
+                    style_profile_id=style_profile_id,
+                    hot_news_context=hot_ctx,
+                )
+                result = engine.run_direct(req)
+                title = result.final_draft.title.strip() or topic.strip()
+                body = result.final_draft.body.strip()
+                findings = findings_from_research(result.research, resolved_mode)
+                usage = tracker.summary().model_dump()
+                provider_name = resolve_provider_name()
+                active_model = resolve_active_model(provider_name) if resolved_mode == "live" else "mock"
+
+                history_id = ""
+                if save_to_history:
+                    record = StoredScriptRecord(
+                        id=f"mcp_{uuid4().hex[:10]}",
+                        title=title,
+                        topic=topic.strip(),
+                        country=(result.research.country_codes[0] if result.research.country_codes else (countries[0] if countries else "")),
+                        countries=result.research.country_codes or countries,
+                        schools=result.research.school_ids or list(target_schools or []),
+                        audience=target_audience.strip() or "留学申请学生及家长",
+                        architectureId=result.router.architecture_id,
+                        paragraphs=body_to_paragraphs(body),
+                        officialFindings=findings,
+                        criticScore=result.critic_report.overall_score,
+                        criticPassed=result.critic_report.passed,
+                        modeUsed=resolved_mode,
+                        costCny=usage.get("cost_cny"),
+                    )
+                    saved = HistoryStore(history_path).upsert_script(record)
+                    history_id = saved.id
+
+                log_action(
+                    actor,
+                    "generate_script",
+                    started,
                     title=title,
                     topic=topic.strip(),
-                    country=(result.research.country_codes[0] if result.research.country_codes else (countries[0] if countries else "")),
-                    countries=result.research.country_codes or countries,
-                    schools=result.research.school_ids or list(target_schools or []),
-                    audience=target_audience.strip() or "留学申请学生及家长",
-                    architectureId=result.router.architecture_id,
-                    paragraphs=body_to_paragraphs(body),
-                    officialFindings=findings,
-                    criticScore=result.critic_report.overall_score,
-                    criticPassed=result.critic_report.passed,
-                    modeUsed=resolved_mode,
-                    costCny=usage.get("cost_cny"),
+                    script_body=body,
+                    architecture_id=result.router.architecture_id,
+                    usage=usage,
                 )
-                saved = HistoryStore(history_path).upsert_script(record)
-                history_id = saved.id
-
-            log_action(
-                actor,
-                "generate_script",
-                started,
-                title=title,
-                topic=topic.strip(),
-                script_body=body,
-                architecture_id=result.router.architecture_id,
-                usage=usage,
-            )
-            return {
-                "title": title,
-                "body": body,
-                "word_count": len("".join(body.split())),
-                "title_chars": len("".join(title.split())),
-                "architecture_id": result.router.architecture_id,
-                "architecture_name": result.router.architecture_name,
-                "active_model": active_model,
-                "mode_used": resolved_mode,
-                "critic_score": result.critic_report.overall_score,
-                "critic_passed": result.critic_report.passed,
-                "veto_count": result.critic_report.veto_count,
-                "violations": [v.message for v in result.critic_report.violations],
-                "cost_cny": usage.get("cost_cny", 0.0),
-                "elapsed_seconds": round(time.perf_counter() - started, 1),
-                "history_id": history_id,
-                "hot_news_used": hot_ctx.headline if hot_ctx else "",
-                "official_findings": [f.model_dump() for f in findings[:6]],
-            }
+                output_payload = {
+                    "title": title,
+                    "body": body,
+                    "word_count": len("".join(body.split())),
+                    "title_chars": len("".join(title.split())),
+                    "architecture_id": result.router.architecture_id,
+                    "architecture_name": result.router.architecture_name,
+                    "active_model": active_model,
+                    "mode_used": resolved_mode,
+                    "critic_score": result.critic_report.overall_score,
+                    "critic_passed": result.critic_report.passed,
+                    "veto_count": result.critic_report.veto_count,
+                    "violations": [v.message for v in result.critic_report.violations],
+                    "cost_cny": usage.get("cost_cny", 0.0),
+                    "elapsed_seconds": round(time.perf_counter() - started, 1),
+                    "history_id": history_id,
+                    "hot_news_used": hot_ctx.headline if hot_ctx else "",
+                    "official_findings": [f.model_dump() for f in findings[:6]],
+                }
+                succeeded = True
+                return output_payload
+            finally:
+                guard.release(
+                    call_units=1,
+                    cost_cny=float(tracker.summary().cost_cny),
+                    dedup_key=dedup_key,
+                    result=output_payload,
+                    succeeded=succeeded,
+                    refund_call_if_zero_cost=True,
+                )
 
         return await asyncio.to_thread(_run)
 
-    @mcp.tool(description="异步发起多架构并行写稿任务（适合一次生成2~5套不同架构版本且不超时），立即返回 job_id，随后用 get_batch_scripts_status 查询结果。")
+    @mcp.tool(description="异步发起多架构并行写稿任务（推荐企微防超时使用！内置5分钟同题防重与每日预算/并发护栏），立即返回 job_id，随后用 get_batch_scripts_status 查询结果。")
     async def start_batch_scripts(
         topic: str,
         architecture_ids: list[ArchitectureId],
@@ -338,25 +414,77 @@ def build_mcp_server(
         mode: Literal["auto", "live", "mock"] = "auto",
     ) -> dict[str, Any]:
         actor = _current_mcp_actor()
-        hot_ctx = await asyncio.to_thread(_resolve_hot_news_context, hot_news_id)
-        return await asyncio.to_thread(
-            start_batch_fn,
-            actor=actor,
-            topic=topic.strip(),
-            architecture_ids=architecture_ids,
-            target_countries=list(target_countries or []),
-            target_schools=list(target_schools or []),
-            target_audience=target_audience.strip() or "留学申请学生及家长",
-            style_profile_id=style_profile_id,
-            hot_news_context=hot_ctx,
-            mode=mode,
-        )
+
+        def _run() -> dict[str, Any]:
+            unique_archs = list(dict.fromkeys(architecture_ids))
+            units = max(1, len(unique_archs))
+            dedup_key = guard.make_dedup_key(
+                "start_batch_scripts",
+                {
+                    "topic": topic.strip().casefold(),
+                    "archs": sorted(unique_archs),
+                    "countries": sorted(target_countries or []),
+                    "schools": sorted(target_schools or []),
+                    "style": style_profile_id,
+                    "hot_news_id": hot_news_id.strip(),
+                },
+            )
+            try:
+                cached_or_running = guard.acquire(call_units=units, dedup_key=dedup_key)
+            except McpGuardBlockedError as exc:
+                return _blocked_payload(exc)
+            if cached_or_running is not None:
+                existing_job_id = str(cached_or_running.get("job_id") or "")
+                if existing_job_id:
+                    try:
+                        live_state = dict(poll_batch_fn(existing_job_id))
+                        live_state["deduplicated"] = True
+                        live_state["dedup_notice"] = "命中 5 分钟内同题防重，已复用现有批量任务（未重复扣费）。"
+                        return live_state
+                    except Exception:
+                        pass
+                return cached_or_running
+
+            hot_ctx = _resolve_hot_news_context(hot_news_id)
+
+            def _on_batch_done(final_state: dict[str, Any]) -> None:
+                total_cost = float(final_state.get("total_cost_cny") or 0.0)
+                any_done = any(it.get("status") == "done" for it in (final_state.get("items") or []))
+                guard.release(
+                    call_units=units,
+                    cost_cny=total_cost,
+                    dedup_key=dedup_key,
+                    result=final_state,
+                    succeeded=any_done,
+                    refund_call_if_zero_cost=True,
+                )
+
+            try:
+                job_dict = start_batch_fn(
+                    actor=actor,
+                    topic=topic.strip(),
+                    architecture_ids=unique_archs,
+                    target_countries=list(target_countries or []),
+                    target_schools=list(target_schools or []),
+                    target_audience=target_audience.strip() or "留学申请学生及家长",
+                    style_profile_id=style_profile_id,
+                    hot_news_context=hot_ctx,
+                    mode=mode,
+                    on_complete=_on_batch_done,
+                )
+                guard.attach_batch_job_id(dedup_key, str(job_dict.get("job_id") or ""))
+                return job_dict
+            except Exception:
+                guard.release(call_units=units, cost_cny=0.0, dedup_key=dedup_key, succeeded=False, refund_call_if_zero_cost=True)
+                raise
+
+        return await asyncio.to_thread(_run)
 
     @mcp.tool(description="查询多架构批量写稿任务（job_id）的实时进度与已生成的全部文稿内容。")
     def get_batch_scripts_status(job_id: str) -> dict[str, Any]:
         return poll_batch_fn(job_id)
 
-    @mcp.tool(description="按修改意见精修一整篇口播稿（例如“开头再犀利一点”“把专业词改得更通俗”），返回修改后的完整正文、评分与费用。")
+    @mcp.tool(description="按修改意见精修一整篇口播稿（例如“开头再犀利一点”“把专业词改得更通俗”），受每日预算/并发护栏保护，返回修改后的完整正文、评分与费用。")
     async def revise_script(
         title: str,
         body: str,
@@ -367,38 +495,49 @@ def build_mcp_server(
         actor = _current_mcp_actor()
 
         def _run() -> dict[str, Any]:
+            try:
+                guard.acquire(call_units=1)
+            except McpGuardBlockedError as exc:
+                return _blocked_payload(exc)
             started = time.perf_counter()
-            resolved_mode = resolve_mode(mode)
-            active_rules = rule_store.load()
-            new_title, new_body, conv_id, usage = revise_script_fn(
-                title=title,
-                body=body,
-                instruction=instruction,
-                style_profile_id=style_profile_id,
-                mode=resolved_mode,
-                rule_bundle=active_rules,
-                operator_key=f"member:{actor.username}",
-            )
-            report = evaluate_script(title=new_title, body=new_body, kb=kb, rule_bundle=active_rules)
-            log_action(
-                actor,
-                "revise_script",
-                started,
-                title=new_title,
-                script_body=new_body,
-                usage=usage,
-                detail=instruction.strip()[:120],
-            )
-            return {
-                "title": new_title,
-                "body": new_body,
-                "word_count": len("".join(new_body.split())),
-                "critic_score": report.overall_score,
-                "critic_passed": report.passed,
-                "violations": [v.message for v in report.violations],
-                "cost_cny": usage.get("cost_cny", 0.0),
-                "conversation_id": conv_id,
-            }
+            cost_cny = 0.0
+            succeeded = False
+            try:
+                resolved_mode = resolve_mode(mode)
+                active_rules = rule_store.load()
+                new_title, new_body, conv_id, usage = revise_script_fn(
+                    title=title,
+                    body=body,
+                    instruction=instruction,
+                    style_profile_id=style_profile_id,
+                    mode=resolved_mode,
+                    rule_bundle=active_rules,
+                    operator_key=f"member:{actor.username}",
+                )
+                cost_cny = float(usage.get("cost_cny") or 0.0)
+                report = evaluate_script(title=new_title, body=new_body, kb=kb, rule_bundle=active_rules)
+                log_action(
+                    actor,
+                    "revise_script",
+                    started,
+                    title=new_title,
+                    script_body=new_body,
+                    usage=usage,
+                    detail=instruction.strip()[:120],
+                )
+                succeeded = True
+                return {
+                    "title": new_title,
+                    "body": new_body,
+                    "word_count": len("".join(new_body.split())),
+                    "critic_score": report.overall_score,
+                    "critic_passed": report.passed,
+                    "violations": [v.message for v in report.violations],
+                    "cost_cny": cost_cny,
+                    "conversation_id": conv_id,
+                }
+            finally:
+                guard.release(call_units=1, cost_cny=cost_cny, succeeded=succeeded, refund_call_if_zero_cost=True)
 
         return await asyncio.to_thread(_run)
 
@@ -640,7 +779,7 @@ def build_mcp_server(
                 log_action(actor, "publish_rule", started, title=f"MCP 删除规则 {rule_id}", detail=f"v{updated.active_version}")
                 return {"ok": True, "active_version": updated.active_version, "deleted_rule_id": rule_id}
 
-            # extract_and_publish
+            # extract_and_publish（调用大模型提炼规则，受护栏保护）
             if not original_body.strip():
                 raise ValueError("提炼规则需要提供 original_body（原稿正文）")
             use_direct = bool(revised_body.strip())
@@ -650,22 +789,36 @@ def build_mcp_server(
             )
             if not use_direct and not annotations:
                 raise ValueError("请提供 feedback_comment（批注/意见）或 revised_body（修改后正文）")
+            try:
+                guard.acquire(call_units=1)
+            except McpGuardBlockedError as exc:
+                return _blocked_payload(exc)
             tracker = UsageTracker()
-            agent = RuleEvolutionAgent(rule_store=rule_store, kb_repo=repo, usage_tracker=tracker)
-            resolved_mode = resolve_mode(mode)
-            extraction = agent.extract_proposal(
-                source_mode="direct_edit" if use_direct else "annotations",
-                topic=original_title.strip(),
-                original_title=original_title.strip(),
-                original_body=original_body,
-                annotations=annotations,
-                revised_title=original_title.strip(),
-                revised_body=revised_body,
-                user_note=note,
-                use_mock=(resolved_mode == "mock"),
-            )
-            usage = tracker.summary().model_dump()
-            log_action(actor, "extract_rule", started, title=extraction.summary or "MCP 提炼规则", usage=usage)
+            extract_succeeded = False
+            try:
+                agent = RuleEvolutionAgent(rule_store=rule_store, kb_repo=repo, usage_tracker=tracker)
+                resolved_mode = resolve_mode(mode)
+                extraction = agent.extract_proposal(
+                    source_mode="direct_edit" if use_direct else "annotations",
+                    topic=original_title.strip(),
+                    original_title=original_title.strip(),
+                    original_body=original_body,
+                    annotations=annotations,
+                    revised_title=original_title.strip(),
+                    revised_body=revised_body,
+                    user_note=note,
+                    use_mock=(resolved_mode == "mock"),
+                )
+                usage = tracker.summary().model_dump()
+                log_action(actor, "extract_rule", started, title=extraction.summary or "MCP 提炼规则", usage=usage)
+                extract_succeeded = True
+            finally:
+                guard.release(
+                    call_units=1,
+                    cost_cny=float(tracker.summary().cost_cny),
+                    succeeded=extract_succeeded,
+                    refund_call_if_zero_cost=True,
+                )
 
             if not extraction.operations:
                 return {"ok": True, "summary": extraction.summary, "operations": [], "published": False, "cost_cny": usage.get("cost_cny", 0.0)}
