@@ -6,7 +6,7 @@
 ![Next.js](https://img.shields.io/badge/Next.js-16%20%2B%20TypeScript-111827.svg)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688.svg)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20(17%20Tools)-0078BD.svg)
-![Tests](https://img.shields.io/badge/Automated%20Tests-132%20Passed-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Automated%20Tests-134%20Passed-brightgreen.svg)
 
 | 核心指标 | 实测表现 |
 |---|---|
@@ -14,7 +14,7 @@
 | 批量并发能力 | 单批最高 **16 篇并发**，同批共享 1 次联合调研 |
 | 热点日缓存开销 | 全团队共享每日热闻，全天仅 **¥0.16**，二次访问 **29ms** |
 | 规则治理上限 | 全局底线硬封顶 **≤12 条 / ≤1,200 字**，支持 **1 秒版本回滚** |
-| 自动化测试覆盖 | **132 项**后端单元测试与集成测试全部通过 |
+| 自动化测试覆盖 | **134 项**后端、MCP 与 CLI-Anything 自动化测试全部通过 |
 
 ---
 
@@ -102,7 +102,8 @@ flowchart TB
 
 ### 4. 企业级 MCP 开放与「外层 + 内层」双层纵深防线
 
-为了支持同事的**企业微信 AI 员工**在群内发一句话指令就能驱动本平台生产，平台基于标准 **Streamable HTTP** 协议开放了 **17 个管理级 MCP 工具**（覆盖热点获取、单篇/批量写稿、文稿管理、规则治理与成本审计），长耗时批量任务自动走异步任务模式防连接超时。
+* **企微 AI 员工 MCP 接入**：基于标准 **Streamable HTTP** 协议对外开放 **17 个管理级 MCP 工具**，同事可在企业微信群内发一句话指令驱动全站生产，长耗时批量任务自动走异步模式防超时。
+* **本机 CLI-Anything Agent-Native 命令行**：遵循 [HKUDS/CLI-Anything](https://github.com/HKUDS/CLI-Anything) 规范提供独立命令入口（支持全命令 `--json` 结构化输出、有状态交互式 REPL、改稿撤销/重做与本地 Word 导出，并配套 Agent 自动发现技能文档），方便 Claude Code / Codex / Cursor 等本机 Agent 零上下文膨胀调用。
 
 针对外部自动化调用与内部 Agent 推理两类截然不同的失控风险，系统构建了 **作用域正交、共享费用账本的双层纵深防御**：
 
@@ -157,6 +158,7 @@ Set-Location web; npm.cmd run typecheck; Set-Location ..
 ### 相关文档
 
 * 企微 AI 员工 MCP 接入指南：[docs/MCP_INTEGRATION_GUIDE.md](docs/MCP_INTEGRATION_GUIDE.md)
+* CLI-Anything 命令行与 Agent 接入指南：[docs/CLI_ANYTHING_HARNESS.md](docs/CLI_ANYTHING_HARNESS.md)
 * 环境变量配置模板：[.env.example](.env.example)
 
 MIT © 2026 张艳
