@@ -796,18 +796,21 @@ def build_mcp_server(
             tracker = UsageTracker()
             extract_succeeded = False
             try:
-                agent = RuleEvolutionAgent(rule_store=rule_store, kb_repo=repo, usage_tracker=tracker)
+                agent = RuleEvolutionAgent(usage_tracker=tracker)
                 resolved_mode = resolve_mode(mode)
-                extraction = agent.extract_proposal(
+                extraction = agent.extract(
                     source_mode="direct_edit" if use_direct else "annotations",
                     topic=original_title.strip(),
                     original_title=original_title.strip(),
                     original_body=original_body,
+                    bundle=rule_store.load(),
                     annotations=annotations,
                     revised_title=original_title.strip(),
                     revised_body=revised_body,
                     user_note=note,
-                    use_mock=(resolved_mode == "mock"),
+                    operator_key=f"member:{actor.username}",
+                    local_kb_repo=repo,
+                    mode=resolved_mode,  # type: ignore[arg-type]
                 )
                 usage = tracker.summary().model_dump()
                 log_action(actor, "extract_rule", started, title=extraction.summary or "MCP 提炼规则", usage=usage)

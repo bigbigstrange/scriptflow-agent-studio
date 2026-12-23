@@ -221,6 +221,30 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         ).json()["result"]["structuredContent"]
         assert status_after["today_calls"] == 1
 
+        # 9. 验证 MCP 规则提炼 extract_and_publish 与 RuleEvolutionAgent.extract 对齐可用
+        r_extract = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "manage_writing_rules",
+                "arguments": {
+                    "action": "extract_and_publish",
+                    "original_title": "英国申请",
+                    "original_body": "这是一段带有维度穿透力书面词的测试正文。",
+                    "feedback_comment": "去掉书面词「维度穿透力」，改用大白话",
+                    "auto_publish": False,
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_extract.status_code == 200
+        assert r_extract.json()["result"]["isError"] is False
+        ext_data = r_extract.json()["result"]["structuredContent"]
+        assert ext_data["ok"] is True
+        assert ext_data["proposal_id"]
+        assert len(ext_data["operations"]) >= 1
+
 
 def test_mcp_guard_unit_limits_persistence_and_kill_switch(tmp_path: Path, monkeypatch):
     ledger = tmp_path / "guard_ledger.json"

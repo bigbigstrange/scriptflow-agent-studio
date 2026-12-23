@@ -350,3 +350,92 @@ def test_dynamic_rule_store_concurrent_reads_and_writes(tmp_path: Path):
     final = store.load()
     for idx in range(0, 10, 2):
         assert f"并发禁词{idx}" in final.ban_word_lists.written_jargon
+
+
+def test_rule_agent_wall_clock_breaker_lookup_cap_and_hitl_fallback(tmp_path: Path, monkeypatch):
+    """验证整轮墙钟总超时、只读检索限次与 0-500 纯 Python HITL 终极兜底。"""
+    import types as py_types
+    from app.pipeline import rule_agent as ra
+
+    store = DynamicRuleStore(tmp_path / "rules_guard.json")
+    bundle = store.load()
+
+    # 场景 A：只读检索连续调 3 次 -> 第 3 次被 lookup_limit_guard 拦截，且随后网络失败时仍优雅降级不抛 500
+    call_counter = {"n": 0}
+
+    class _FakeFnCall:
+        def __init__(self, name: str, args: dict):
+            self.name = name
+            self.args = args
+
+    class _FakeResp:
+        def __init__(self, fn_calls=None, text=""):
+            self.function_calls = fn_calls or []
+            self.text = text
+            self.usage_metadata = None
+            self.candidates = []
+
+    def _fake_generate(client, model, contents, config):
+        call_counter["n"] += 1
+        if call_counter["n"] <= 3:
+            return _FakeResp(fn_calls=[_FakeFnCall("lookup_rule_history_or_kb", {"query": "UCL", "scope": "history"})])
+        raise RuntimeError("模拟网络超时")
+
+    class _DummyClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    import google.genai as _genai
+    monkeypatch.setattr(_genai, "Client", _DummyClient)
+    monkeypatch.setattr(ra, "generate_with_fallback", _fake_generate)
+
+    agent = ra.RuleEvolutionAgent(api_key="fake-key", max_steps=3, max_wall_seconds=120.0, max_lookup_calls=2)
+    # 模拟整轮到第 4 步网络报错 -> 触发纯 Python HITL 兜底（绝不抛异常）
+    # 注意：我们在第 4 次触发异常时会被外层循环捕获吗？这里让前 3 轮走 lookup，第 4 轮返回空文本后在兜底阶段触发网络异常
+    call_counter["n"] = 0
+
+    def _fake_generate_for_lookup_and_fallback(client, model, contents, config):
+        call_counter["n"] += 1
+        if call_counter["n"] <= 3:
+            return _FakeResp(fn_calls=[_FakeFnCall("lookup_rule_history_or_kb", {"query": "UCL", "scope": "history"})])
+        if call_counter["n"] == 4:
+            return _FakeResp(fn_calls=[], text="not-json-output")
+        raise RuntimeError("模拟兜底阶段网络异常")
+
+    monkeypatch.setattr(ra, "generate_with_fallback", _fake_generate_for_lookup_and_fallback)
+    res = agent.extract(
+        source_mode="annotations",
+        topic="英国申请",
+        original_title="英国申请",
+        original_body="这是一段测试正文。",
+        bundle=bundle,
+        annotations=[ra.ScriptAnnotation(target_scope="body", comment="别用生僻词")],
+        mode="live",
+    )
+    tool_names = [s.tool_name for s in res.agent_trace]
+    assert "lookup_limit_guard" in tool_names
+    assert "graceful_hitl_fallback" in tool_names
+    assert "安全保护" in res.assistant_reply
+
+    # 场景 B：整轮墙钟总超时熔断（无需真实 sleep，通过单调时钟前推触发）
+    clock_ticks = iter([100.0, 230.0])  # loop_started=100.0 -> 第 1 轮检查 elapsed=130s >= 120s 直接熔断
+    monkeypatch.setattr(ra.time, "perf_counter", lambda: next(clock_ticks, 230.0))
+    res_wall = agent.extract(
+        source_mode="annotations",
+        topic="英国申请",
+        original_title="英国申请",
+        original_body="这是一段测试正文。",
+        bundle=bundle,
+        annotations=[ra.ScriptAnnotation(target_scope="body", comment="别用生僻词")],
+        mode="live",
+    )
+    assert any(s.tool_name == "wall_clock_circuit_breaker" for s in res_wall.agent_trace)
+    assert "安全保护" in res_wall.assistant_reply
+    assert res_wall.operations == []
+

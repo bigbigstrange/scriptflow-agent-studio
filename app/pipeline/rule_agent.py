@@ -49,6 +49,8 @@ DEFAULT_RULE_AGENT_MODEL = "gemini-4-neon"
 DEFAULT_RULE_AGENT_THINKING_LEVEL = "HIGH"
 DEFAULT_RULE_AGENT_MAX_STEPS = 3
 DEFAULT_RULE_AGENT_MAX_COST_CNY = 3.8
+DEFAULT_RULE_AGENT_MAX_WALL_SECONDS = 120.0
+DEFAULT_RULE_AGENT_MAX_LOOKUP_CALLS = 2
 
 
 def resolve_rule_agent_max_steps() -> int:
@@ -58,6 +60,15 @@ def resolve_rule_agent_max_steps() -> int:
     except ValueError:
         return DEFAULT_RULE_AGENT_MAX_STEPS
     return max(1, min(6, val))
+
+
+def resolve_rule_agent_max_wall_seconds() -> float:
+    raw = os.getenv("RULE_AGENT_MAX_WALL_SECONDS", str(DEFAULT_RULE_AGENT_MAX_WALL_SECONDS)).strip()
+    try:
+        val = float(raw)
+    except ValueError:
+        return DEFAULT_RULE_AGENT_MAX_WALL_SECONDS
+    return max(15.0, min(300.0, val))
 
 
 def compute_script_diff_hunks(
@@ -663,6 +674,8 @@ class RuleEvolutionAgent:
         model: str | None = None,
         thinking_level: str | None = None,
         max_steps: int | None = None,
+        max_wall_seconds: float | None = None,
+        max_lookup_calls: int | None = None,
         usage_tracker: UsageTracker | None = None,
     ):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -671,6 +684,14 @@ class RuleEvolutionAgent:
             thinking_level or os.getenv("GEMINI_RULE_AGENT_THINKING_LEVEL") or DEFAULT_RULE_AGENT_THINKING_LEVEL
         ).strip().upper()
         self.max_steps = max_steps if max_steps is not None else resolve_rule_agent_max_steps()
+        self.max_wall_seconds = (
+            max(1.0, float(max_wall_seconds))
+            if max_wall_seconds is not None else resolve_rule_agent_max_wall_seconds()
+        )
+        self.max_lookup_calls = (
+            max(1, int(max_lookup_calls))
+            if max_lookup_calls is not None else DEFAULT_RULE_AGENT_MAX_LOOKUP_CALLS
+        )
         self.usage_tracker = usage_tracker or UsageTracker(
             default_model=self.model, default_thinking_level=self.thinking_level
         )
@@ -795,18 +816,32 @@ class RuleEvolutionAgent:
         seen_hashes: set[str] = set()
         prev_overflow: tuple[int, int] | None = None
         validation_calls = 0
+        lookup_calls = 0
         had_validation_failure = False
         self_healed = False
         last_valid_ops: list[RuleOperation] | None = None
         final_text = ""
+        hard_breaker_reason = ""
+        loop_started = time.perf_counter()
 
         total_turn_budget = self.max_steps + 2  # 允许最多 1 次按需查历史 + max_steps 次试算校验 + 终稿输出
         with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=120000)) as client:
             for _turn in range(total_turn_budget):
+                elapsed_wall = time.perf_counter() - loop_started
+                if elapsed_wall >= self.max_wall_seconds:
+                    hard_breaker_reason = f"单次总耗时触达熔断线 {int(self.max_wall_seconds)}s（已运行 {elapsed_wall:.1f}s）"
+                    trace.append(AgentTraceStep(
+                        step=len(trace) + 1, tool_name="wall_clock_circuit_breaker", valid=False,
+                        summary=hard_breaker_reason,
+                        elapsed_seconds=round(elapsed_wall, 2),
+                    ))
+                    break
+
                 if self.usage_tracker.summary().cost_cny >= DEFAULT_RULE_AGENT_MAX_COST_CNY:
+                    hard_breaker_reason = f"单次费用触达熔断线 ¥{DEFAULT_RULE_AGENT_MAX_COST_CNY}"
                     trace.append(AgentTraceStep(
                         step=len(trace) + 1, tool_name="cost_circuit_breaker", valid=False,
-                        summary=f"单次费用触达熔断线 ¥{DEFAULT_RULE_AGENT_MAX_COST_CNY}",
+                        summary=hard_breaker_reason,
                     ))
                     break
 
@@ -894,19 +929,38 @@ class RuleEvolutionAgent:
                         ))
                         response_parts.append(types.Part.from_function_response(name=call_name, response=sim_res))
                     elif call_name == "lookup_rule_history_or_kb":
-                        lookup_res = tool_lookup_rule_history_or_kb(
-                            query=str(call_args.get("query") or ""),
-                            scope=str(call_args.get("scope") or "all"),
-                            bundle=bundle,
-                            local_kb_repo=local_kb_repo,
-                        )
-                        trace.append(AgentTraceStep(
-                            step=len(trace) + 1,
-                            tool_name=call_name,
-                            valid=True,
-                            summary=f"按需检索历史 {len(lookup_res['history_hits'])} 条、知识库 {len(lookup_res['kb_hits'])} 条",
-                            elapsed_seconds=round(time.perf_counter() - t0, 4),
-                        ))
+                        lookup_calls += 1
+                        if lookup_calls > self.max_lookup_calls:
+                            lookup_res = {
+                                "skipped": True,
+                                "history_hits": [],
+                                "kb_hits": [],
+                                "stop_hint": (
+                                    f"已达单次最大只读检索次数（{self.max_lookup_calls} 次），"
+                                    "请立即停止检索，基于已有信息拟定规则并调用 validate_and_simulate_rule_ops。"
+                                ),
+                            }
+                            trace.append(AgentTraceStep(
+                                step=len(trace) + 1,
+                                tool_name="lookup_limit_guard",
+                                valid=False,
+                                summary=f"只读检索已达单次上限（{self.max_lookup_calls} 次），已跳过重复检索",
+                                elapsed_seconds=round(time.perf_counter() - t0, 4),
+                            ))
+                        else:
+                            lookup_res = tool_lookup_rule_history_or_kb(
+                                query=str(call_args.get("query") or ""),
+                                scope=str(call_args.get("scope") or "all"),
+                                bundle=bundle,
+                                local_kb_repo=local_kb_repo,
+                            )
+                            trace.append(AgentTraceStep(
+                                step=len(trace) + 1,
+                                tool_name=call_name,
+                                valid=True,
+                                summary=f"按需检索历史 {len(lookup_res['history_hits'])} 条、知识库 {len(lookup_res['kb_hits'])} 条",
+                                elapsed_seconds=round(time.perf_counter() - t0, 4),
+                            ))
                         response_parts.append(types.Part.from_function_response(name=call_name, response=lookup_res))
                     else:
                         response_parts.append(types.Part.from_function_response(
@@ -916,22 +970,29 @@ class RuleEvolutionAgent:
                 contents.append(types.Content(role="user", parts=response_parts))
                 if should_stop:
                     # 触发熔断后再用 1 次强制 Schema 输出收束，绝不抛 500
-                    final_resp = generate_with_fallback(
-                        client,
-                        self.model,
-                        contents=contents + [types.Content(
-                            role="user",
-                            parts=[types.Part.from_text(text="请立即停止调用工具，直接输出最终 RuleExtractionOutput JSON。")],
-                        )],
-                        config=types.GenerateContentConfig(
-                            system_instruction=_V22_AGENT_SYSTEM_PROMPT,
-                            thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                            response_mime_type="application/json",
-                            response_json_schema=RuleExtractionOutput.model_json_schema(),
-                        ),
-                    )
-                    self.usage_tracker.record(self.model, getattr(final_resp, "usage_metadata", None))
-                    final_text = (final_resp.text or "").strip()
+                    try:
+                        final_resp = generate_with_fallback(
+                            client,
+                            self.model,
+                            contents=contents + [types.Content(
+                                role="user",
+                                parts=[types.Part.from_text(text="请立即停止调用工具，直接输出最终 RuleExtractionOutput JSON。")],
+                            )],
+                            config=types.GenerateContentConfig(
+                                system_instruction=_V22_AGENT_SYSTEM_PROMPT,
+                                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                                response_mime_type="application/json",
+                                response_json_schema=RuleExtractionOutput.model_json_schema(),
+                            ),
+                        )
+                        self.usage_tracker.record(self.model, getattr(final_resp, "usage_metadata", None))
+                        final_text = (final_resp.text or "").strip()
+                    except Exception as exc:
+                        hard_breaker_reason = hard_breaker_reason or f"收束输出阶段降级：{exc}"
+                        trace.append(AgentTraceStep(
+                            step=len(trace) + 1, tool_name="graceful_hitl_fallback", valid=False,
+                            summary=hard_breaker_reason[:90],
+                        ))
                     break
 
             parsed: RuleExtractionOutput | None = None
@@ -941,26 +1002,53 @@ class RuleEvolutionAgent:
                 except Exception:
                     parsed = None
 
-            if parsed is None:
-                # 兜底：强制 Structured Output 整理出合法 JSON
-                schema_resp = generate_with_fallback(
-                    client,
-                    self.model,
-                    contents=contents + [types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(
-                            text="请严格按 RuleExtractionOutput JSON Schema 输出最终结构化提案（勿调用工具）。"
+            if parsed is None and not hard_breaker_reason:
+                # 兜底：强制 Structured Output 整理出合法 JSON（失败时静默降级至纯 Python 兜底）
+                try:
+                    schema_resp = generate_with_fallback(
+                        client,
+                        self.model,
+                        contents=contents + [types.Content(
+                            role="user",
+                            parts=[types.Part.from_text(
+                                text="请严格按 RuleExtractionOutput JSON Schema 输出最终结构化提案（勿调用工具）。"
+                            )],
                         )],
-                    )],
-                    config=types.GenerateContentConfig(
-                        system_instruction=_V22_AGENT_SYSTEM_PROMPT,
-                        thinking_config=types.ThinkingConfig(thinking_level="LOW"),
-                        response_mime_type="application/json",
-                        response_json_schema=RuleExtractionOutput.model_json_schema(),
+                        config=types.GenerateContentConfig(
+                            system_instruction=_V22_AGENT_SYSTEM_PROMPT,
+                            thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                            response_mime_type="application/json",
+                            response_json_schema=RuleExtractionOutput.model_json_schema(),
+                        ),
+                    )
+                    self.usage_tracker.record(self.model, getattr(schema_resp, "usage_metadata", None))
+                    parsed = RuleExtractionOutput.model_validate_json(schema_resp.text or "")
+                except Exception as exc:
+                    hard_breaker_reason = f"结构化整理阶段异常降级：{exc}"
+                    trace.append(AgentTraceStep(
+                        step=len(trace) + 1, tool_name="graceful_hitl_fallback", valid=False,
+                        summary=hard_breaker_reason[:90],
+                    ))
+
+            if parsed is None:
+                # 终极纯 Python HITL 兜底：100% 不抛 500、绝不写脏数据，保留已通过校验的操作交由人工拍板
+                fallback_ops = list(last_valid_ops or [])
+                reason_text = hard_breaker_reason or "已达受控循环上限，自动安全收束"
+                parsed = RuleExtractionOutput(
+                    assistant_reply=(
+                        f"本次规则提炼触发安全保护（{reason_text}），已安全降级交由人工确认，未写入任何脏数据。"
+                        + ("已保留最近一轮通过校验的候选规则供审阅。" if fallback_ops else "建议补充更具体的修改意见或手动精简旧规则后重试。")
+                    ),
+                    diagnosis_points=[f"安全熔断说明：{reason_text}"],
+                    summary="已保留通过校验的候选规则（待人工确认）" if fallback_ops else "触发安全保护，待人工确认",
+                    recommended_scope=fallback_ops[0].target_scope if fallback_ops else "single_edit_only",
+                    operations=fallback_ops,
+                    conflict_report=ConflictReport(
+                        has_conflict=bool(had_validation_failure),
+                        conflict_explanation=reason_text,
+                        resolution_note="已触发优雅降级（HITL），请在界面确认是否采纳或调整。",
                     ),
                 )
-                self.usage_tracker.record(self.model, getattr(schema_resp, "usage_metadata", None))
-                parsed = RuleExtractionOutput.model_validate_json(schema_resp.text or "")
 
             if not parsed.operations and last_valid_ops:
                 parsed = parsed.model_copy(update={"operations": last_valid_ops})
