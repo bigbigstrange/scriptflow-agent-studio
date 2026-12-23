@@ -95,7 +95,6 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
             "start_batch_scripts",
             "get_batch_scripts_status",
             "revise_script",
-            "check_script_redlines",
             "list_history_scripts",
             "get_history_script",
             "save_history_script",
@@ -106,7 +105,8 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
             "manage_writing_rules",
             "get_audit_and_members",
         }
-        assert expected_tools.issubset(tool_names)
+        assert tool_names == expected_tools
+        assert "check_script_redlines" not in tool_names
 
         # 4. 查热点 -> 携带 hot_news_id 一键生成并自动存入历史库
         r_news = _rpc(
@@ -244,6 +244,84 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         assert ext_data["ok"] is True
         assert ext_data["proposal_id"]
         assert len(ext_data["operations"]) >= 1
+
+        # 10. 验证全量其余工具：revise_script、save_history_script、list_history_scripts、delete_history_script、get_platform_catalog、search_knowledge_base、members
+        r_catalog = _rpc(client, "tools/call", {"name": "get_platform_catalog", "arguments": {}}, headers=auth_headers)
+        assert r_catalog.status_code == 200
+        assert r_catalog.json()["result"]["isError"] is False
+        assert len(r_catalog.json()["result"]["structuredContent"]["architectures"]) == 5
+
+        r_revise = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "revise_script",
+                "arguments": {
+                    "title": gen_data["title"],
+                    "body": gen_data["body"],
+                    "instruction": "把开头改得更简洁直接一点",
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_revise.status_code == 200
+        assert r_revise.json()["result"]["isError"] is False
+        assert r_revise.json()["result"]["structuredContent"]["body"]
+
+        r_save = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "save_history_script",
+                "arguments": {
+                    "title": "MCP手工保存测试稿",
+                    "body": "为什么同样均分85，有人被秒拒有人拿名校？今天一条讲透背后的核心逻辑。",
+                    "countries": ["UK"],
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_save.status_code == 200
+        assert r_save.json()["result"]["isError"] is False
+        saved_id = r_save.json()["result"]["structuredContent"]["id"]
+        assert saved_id
+
+        r_list_hist = _rpc(
+            client,
+            "tools/call",
+            {"name": "list_history_scripts", "arguments": {"keyword": "MCP手工保存"}},
+            headers=auth_headers,
+        )
+        assert r_list_hist.status_code == 200
+        assert r_list_hist.json()["result"]["structuredContent"]["total"] == 1
+
+        r_del = _rpc(
+            client,
+            "tools/call",
+            {"name": "delete_history_script", "arguments": {"script_id": saved_id}},
+            headers=auth_headers,
+        )
+        assert r_del.status_code == 200
+        assert r_del.json()["result"]["structuredContent"]["deleted"] is True
+
+        r_kb = _rpc(
+            client,
+            "tools/call",
+            {"name": "search_knowledge_base", "arguments": {"query": "英国", "limit": 3}},
+            headers=auth_headers,
+        )
+        assert r_kb.status_code == 200
+        assert r_kb.json()["result"]["isError"] is False
+
+        r_members = _rpc(
+            client,
+            "tools/call",
+            {"name": "get_audit_and_members", "arguments": {"view": "members"}},
+            headers=auth_headers,
+        )
+        assert r_members.status_code == 200
+        assert r_members.json()["result"]["isError"] is False
 
 
 def test_mcp_guard_unit_limits_persistence_and_kill_switch(tmp_path: Path, monkeypatch):

@@ -5,7 +5,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB.svg)
 ![Next.js](https://img.shields.io/badge/Next.js-16%20%2B%20TypeScript-111827.svg)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688.svg)
-![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20(18%20Tools)-0078BD.svg)
+![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP%20(17%20Tools)-0078BD.svg)
 ![Tests](https://img.shields.io/badge/Automated%20Tests-132%20Passed-brightgreen.svg)
 
 | 核心指标 | 实测表现 |
@@ -53,7 +53,7 @@ flowchart TB
         FB --> LOOP --> GOV
     end
 
-    subgraph Gateway["企业级 MCP 开放服务（18 项管理级能力）"]
+    subgraph Gateway["企业级 MCP 开放服务（17 项管理级能力）"]
         GUARD["外层网关防烧钱护栏<br/>日预算 / 日次数 / 并发 / 5 分钟同题防重 / 频率限流 / 一键总闸"]
         TOOLS["标准 Streamable HTTP 服务<br/>同步查询 + 异步批量防超时"]
         GUARD --> TOOLS
@@ -102,7 +102,7 @@ flowchart TB
 
 ### 4. 企业级 MCP 开放与「外层 + 内层」双层纵深防线
 
-为了支持同事的**企业微信 AI 员工**在群内发一句话指令就能驱动本平台生产，平台基于标准 **Streamable HTTP** 协议开放了 **18 个管理级 MCP 工具**（覆盖热点获取、单篇/批量写稿、文稿管理、规则治理与成本审计），长耗时批量任务自动走异步任务模式防连接超时。
+为了支持同事的**企业微信 AI 员工**在群内发一句话指令就能驱动本平台生产，平台基于标准 **Streamable HTTP** 协议开放了 **17 个管理级 MCP 工具**（覆盖热点获取、单篇/批量写稿、文稿管理、规则治理与成本审计），长耗时批量任务自动走异步任务模式防连接超时。
 
 针对外部自动化调用与内部 Agent 推理两类截然不同的失控风险，系统构建了 **作用域正交、共享费用账本的双层纵深防御**：
 

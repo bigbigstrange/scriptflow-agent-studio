@@ -30,6 +30,7 @@ from app.kb_repository import LocalKBRepository
 from app.mcp_guard import McpCostGuard, McpGuardBlockedError, is_mcp_enabled
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import evaluate_script
+from app.pipeline.critic_models import ScriptDraftInput
 from app.pipeline.models import TopicRequest
 from app.pipeline.rule_agent import RuleEvolutionAgent, compute_script_diff_hunks
 from app.rule_store import DynamicRuleStore, RuleProposal, RuleProposalStore, ScriptAnnotation, compute_budget_summary
@@ -515,7 +516,11 @@ def build_mcp_server(
                     operator_key=f"member:{actor.username}",
                 )
                 cost_cny = float(usage.get("cost_cny") or 0.0)
-                report = evaluate_script(title=new_title, body=new_body, kb=kb, rule_bundle=active_rules)
+                report = evaluate_script(
+                    ScriptDraftInput(title=new_title, body=new_body),
+                    kb=kb,
+                    rule_bundle=active_rules,
+                )
                 log_action(
                     actor,
                     "revise_script",
@@ -540,26 +545,6 @@ def build_mcp_server(
                 guard.release(call_units=1, cost_cny=cost_cny, succeeded=succeeded, refund_call_if_zero_cost=True)
 
         return await asyncio.to_thread(_run)
-
-    @mcp.tool(description="对任意口播标题与正文执行 5 毫秒红线与写稿规则体检（标题<20字、正文篇幅、禁用词、AI书面腔、小红书违禁词）。")
-    def check_script_redlines(title: str, body: str) -> dict[str, Any]:
-        report = evaluate_script(title=title, body=body, kb=kb, rule_bundle=rule_store.load())
-        return {
-            "overall_score": report.overall_score,
-            "passed": report.passed,
-            "veto_count": report.veto_count,
-            "total_chars": report.metrics.total_chars,
-            "violations": [
-                {
-                    "severity": v.severity,
-                    "code": v.code,
-                    "message": v.message,
-                    "evidence": v.evidence,
-                    "fix_suggestion": v.fix_suggestion,
-                }
-                for v in report.violations
-            ],
-        }
 
     @mcp.tool(description="查询网站历史文稿库，支持按关键词筛选标题或正文，按最近更新时间倒序返回。")
     def list_history_scripts(keyword: str = "", limit: int = 20) -> dict[str, Any]:
@@ -625,7 +610,11 @@ def build_mcp_server(
         actor = _current_mcp_actor()
         started = time.perf_counter()
         active_rules = rule_store.load()
-        report = evaluate_script(title=title, body=body, kb=kb, rule_bundle=active_rules)
+        report = evaluate_script(
+            ScriptDraftInput(title=title, body=body),
+            kb=kb,
+            rule_bundle=active_rules,
+        )
         c_list = list(countries or [])
         record = StoredScriptRecord(
             id=script_id.strip() or f"mcp_{uuid4().hex[:10]}",
