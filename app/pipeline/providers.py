@@ -301,6 +301,65 @@ class RevisedScriptOutput(BaseModel):
     body: str
 
 
+_LEADING_TITLE_PREFIX_RE = re.compile(
+    r"^(?:\*\*|__)?(?:#+\s*)?(?:修改后的?标题|新标题|标题)\s*[：:]\s*(.+?)(?:\*\*|__)?$"
+)
+
+
+def _strip_title_decorators(text: str) -> str:
+    cleaned = text.strip()
+    match = _LEADING_TITLE_PREFIX_RE.match(cleaned)
+    if match:
+        cleaned = match.group(1).strip()
+    cleaned = re.sub(r"^#+\s*", "", cleaned).strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'", "“", "”"}:
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+def _title_compare_key(text: str) -> str:
+    s = _strip_title_decorators(text)
+    if s.startswith("《") and s.endswith("》") and len(s) > 2:
+        s = s[1:-1].strip()
+    return "".join(s.split()).casefold()
+
+
+def normalize_revised_script(
+    raw_title: str,
+    raw_body: str,
+    original_title: str,
+    original_body: str,
+) -> RevisedScriptOutput:
+    """规范化改稿结果：防止新标题被拼进正文首行，并确保标题/正文两个字段严格分离。"""
+    orig_title = original_title.strip()
+    orig_body = original_body.strip()
+    title = _strip_title_decorators(raw_title or "")
+    body = (raw_body or "").strip()
+
+    lines = body.splitlines()
+    first_idx = next((idx for idx, line in enumerate(lines) if line.strip()), None)
+    orig_lines = orig_body.splitlines()
+    orig_first_line = next((line.strip() for line in orig_lines if line.strip()), "")
+
+    if first_idx is not None:
+        first_line = lines[first_idx].strip()
+        prefix_match = _LEADING_TITLE_PREFIX_RE.match(first_line)
+        orig_had_prefix = bool(_LEADING_TITLE_PREFIX_RE.match(orig_first_line))
+        if prefix_match and not orig_had_prefix:
+            extracted = _strip_title_decorators(prefix_match.group(1))
+            if extracted and (not title or _title_compare_key(title) == _title_compare_key(orig_title)):
+                title = extracted
+            body = "\n".join(lines[first_idx + 1 :]).lstrip()
+        elif title and _title_compare_key(first_line) == _title_compare_key(title):
+            if _title_compare_key(orig_first_line) != _title_compare_key(title):
+                body = "\n".join(lines[first_idx + 1 :]).lstrip()
+
+    return RevisedScriptOutput(
+        title=title or orig_title,
+        body=body or orig_body,
+    )
+
+
 class RewrittenParagraphOutput(BaseModel):
     text: str
 
@@ -687,13 +746,17 @@ class AgyScriptProvider:
                 operator_key=self.operator_key,
             )
             + "\n4. 严禁引入书面抽象词、AI 报幕词（" + "、".join(style.ai_stage_direction_ban_phrases) + "）、书面 AI 连接词、小红书违禁硬广词、油腻口癖（我跟你说哈/没关系哈）或未落地资料表承诺。\n"
-            "5. 直接返回修改后的 title 和 body（逐句断行的纯口播文本）。",
+            "5. 支持独立修改标题、独立修改正文或同时修改标题与正文：严格返回结构化 JSON 的 title 和 body 两个独立字段。\n"
+            "   - 若修改意见要求修改标题（含“只改标题、保留正文”）：必须将新标题（严格少于 20 字含标点）写入 title 字段；若要求保留正文，body 必须原样保留原正文，严禁把新标题拼进 body 首行！\n"
+            "   - 若修改意见仅要求修改正文：title 保持原标题不变，修改后的纯口播正文（逐句断行）写入 body 字段。\n"
+            "   - 任何情况下，body 首行严禁出现“标题：xxx”或重复标题行。",
             "结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}"),
             f"【原标题】\n{title}\n\n【原正文】\n{body}\n\n【本次修改意见】\n{instruction}",
         ])
-        return self._run(
+        out = self._run(
             prompt, RevisedScriptOutput, continue_conversation=bool(self.conversation_id), stage_tag="revise_script"
         )
+        return normalize_revised_script(out.title, out.body, title, body)
 
     def rewrite_paragraph(self, title: str, paragraph_text: str, instruction: str, kb: KnowledgeBase) -> str:
         style = kb.style_and_redlines
@@ -739,10 +802,25 @@ class GeminiScriptProvider:
         return (response.text or "").strip()
 
     def revise_full_script(self, title: str, body: str, instruction: str, kb: KnowledgeBase) -> RevisedScriptOutput:
-        prompt = f"原标题：{title}\n原正文：\n{body}\n\n修改意见：{instruction}\n直接输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）。"
+        if not self.api_key:
+            raise RuntimeError("Gemini 改稿需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
+        from google import genai
+        from google.genai import types
+
+        prompt = (
+            f"【原标题】\n{title}\n\n"
+            f"【原正文】\n{body}\n\n"
+            f"【本次修改意见】\n{instruction}\n\n"
+            "请严格输出 JSON（包含 title 和 body 两个独立字段）：\n"
+            "- 若修改意见要求修改标题（例如“只改标题、保留正文”），必须把新标题（严格少于 20 字含标点）写入 title 字段；"
+            "若要求保留正文，body 必须原样保留原正文，严禁把标题拼进 body 首行；\n"
+            "- 若修改意见仅针对正文，title 保持原标题不变，body 输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）；\n"
+            "- 任何情况下，body 首行都不得出现“标题：xxx”或与 title 重复的标题行。"
+        )
         system_instruction = (
-            "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修全文，保持 V3.1 逐句断行节奏、"
+            "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修标题和/或正文，保持 V3.1 逐句断行节奏、"
             "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
+            "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
             + _format_dynamic_rules_block(
                 self.rule_bundle,
                 style_profile_id=self.style_profile_id,
@@ -750,7 +828,25 @@ class GeminiScriptProvider:
             )
             + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
         )
-        return RevisedScriptOutput(title=title, body=self._generate_text(prompt, system_instruction, 90000))
+        with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=90000)) as client:
+            response = generate_with_fallback(
+                client,
+                self.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    thinking_config=self._thinking_config(types),
+                    response_mime_type="application/json",
+                    response_json_schema=RevisedScriptOutput.model_json_schema(),
+                ),
+            )
+        self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
+        raw_text = (response.text or "").strip()
+        try:
+            parsed = RevisedScriptOutput.model_validate_json(raw_text)
+            return normalize_revised_script(parsed.title, parsed.body, title, body)
+        except Exception:
+            return normalize_revised_script(title, raw_text, title, body)
 
     def rewrite_paragraph(self, title: str, paragraph_text: str, instruction: str, kb: KnowledgeBase) -> str:
         prompt = f"标题：{title}\n原段：{paragraph_text}\n改写要求：{instruction}"

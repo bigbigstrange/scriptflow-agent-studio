@@ -186,14 +186,17 @@ def build_mcp_server(
     def get_mcp_guard_status() -> dict[str, Any]:
         return guard.get_status()
 
-    def _resolve_hot_news_context(hot_news_id: str) -> HotNewsContext | None:
+    def _error_payload(message: str, *, code: str = "INVALID_ARGUMENT") -> dict[str, Any]:
+        return {"ok": False, "code": code, "error": message}
+
+    def _resolve_hot_news_context(hot_news_id: str) -> tuple[HotNewsContext | None, str | None]:
         nid = (hot_news_id or "").strip()
         if not nid:
-            return None
+            return None, None
         feed = hot_news_store.get_today_feed(auto_fetch=False)
         match = next((item for item in feed.items if item.id == nid), None)
         if match is None:
-            return None
+            return None, f"找不到今日热点新闻 ID：{nid}，请先调用 get_today_hot_news 获取最新热点列表。"
         return HotNewsContext(
             news_id=match.id,
             category=match.category,
@@ -202,7 +205,7 @@ def build_mcp_server(
             source=match.source,
             summary=match.summary,
             bridge_angle=match.bridge_angle,
-        )
+        ), None
 
     @mcp.tool(description="查询平台基础目录：5套小Lin文稿架构、9个留学国家与61所院校、3套语气风格包、当前动态规则版本与主力写稿模型。")
     def get_platform_catalog() -> dict[str, Any]:
@@ -281,10 +284,16 @@ def build_mcp_server(
         actor = _current_mcp_actor()
 
         def _run() -> dict[str, Any]:
+            clean_topic = topic.strip()
+            if len(clean_topic) < 2:
+                return _error_payload("topic 不能为空且至少需要 2 个字符。")
+            hot_ctx, hot_err = _resolve_hot_news_context(hot_news_id)
+            if hot_err:
+                return _error_payload(hot_err, code="HOT_NEWS_NOT_FOUND")
             dedup_key = guard.make_dedup_key(
                 "generate_script",
                 {
-                    "topic": topic.strip().casefold(),
+                    "topic": clean_topic.casefold(),
                     "architecture_id": architecture_id,
                     "countries": sorted(target_countries or []),
                     "schools": sorted(target_schools or []),
@@ -306,7 +315,6 @@ def build_mcp_server(
             try:
                 resolved_mode = resolve_mode(mode)
                 active_rules = rule_store.load()
-                hot_ctx = _resolve_hot_news_context(hot_news_id)
                 countries = list(target_countries or [])
                 if hot_ctx is not None and not countries:
                     feed = hot_news_store.get_today_feed(auto_fetch=False)
@@ -417,12 +425,20 @@ def build_mcp_server(
         actor = _current_mcp_actor()
 
         def _run() -> dict[str, Any]:
-            unique_archs = list(dict.fromkeys(architecture_ids))
+            clean_topic = topic.strip()
+            if len(clean_topic) < 2:
+                return _error_payload("topic 不能为空且至少需要 2 个字符。")
+            unique_archs = list(dict.fromkeys(architecture_ids or []))
+            if not unique_archs:
+                return _error_payload("architecture_ids 不能为空，请至少选择 1 套文稿架构。")
+            hot_ctx, hot_err = _resolve_hot_news_context(hot_news_id)
+            if hot_err:
+                return _error_payload(hot_err, code="HOT_NEWS_NOT_FOUND")
             units = max(1, len(unique_archs))
             dedup_key = guard.make_dedup_key(
                 "start_batch_scripts",
                 {
-                    "topic": topic.strip().casefold(),
+                    "topic": clean_topic.casefold(),
                     "archs": sorted(unique_archs),
                     "countries": sorted(target_countries or []),
                     "schools": sorted(target_schools or []),
@@ -445,8 +461,6 @@ def build_mcp_server(
                     except Exception:
                         pass
                 return cached_or_running
-
-            hot_ctx = _resolve_hot_news_context(hot_news_id)
 
             def _on_batch_done(final_state: dict[str, Any]) -> None:
                 total_cost = float(final_state.get("total_cost_cny") or 0.0)
@@ -483,9 +497,12 @@ def build_mcp_server(
 
     @mcp.tool(description="查询多架构批量写稿任务（job_id）的实时进度与已生成的全部文稿内容。")
     def get_batch_scripts_status(job_id: str) -> dict[str, Any]:
-        return poll_batch_fn(job_id)
+        try:
+            return poll_batch_fn(job_id)
+        except ValueError as exc:
+            return _error_payload(str(exc), code="JOB_NOT_FOUND")
 
-    @mcp.tool(description="按修改意见精修一整篇口播稿（例如“开头再犀利一点”“把专业词改得更通俗”），受每日预算/并发护栏保护，返回修改后的完整正文、评分与费用。")
+    @mcp.tool(description="按修改意见精修口播稿：支持独立修改标题（保留正文）、独立修改正文、或同时修改标题与正文。受每日预算/并发护栏保护，返回严格分离的 title 与 body、字数、评分与费用。")
     async def revise_script(
         title: str,
         body: str,
@@ -496,6 +513,10 @@ def build_mcp_server(
         actor = _current_mcp_actor()
 
         def _run() -> dict[str, Any]:
+            if not body.strip():
+                return _error_payload("body（原正文）不能为空。")
+            if not instruction.strip():
+                return _error_payload("instruction（修改意见）不能为空。")
             try:
                 guard.acquire(call_units=1)
             except McpGuardBlockedError as exc:
@@ -533,6 +554,7 @@ def build_mcp_server(
                 succeeded = True
                 return {
                     "title": new_title,
+                    "title_chars": len("".join(new_title.split())),
                     "body": new_body,
                     "word_count": len("".join(new_body.split())),
                     "critic_score": report.overall_score,
@@ -581,7 +603,7 @@ def build_mcp_server(
         scripts = HistoryStore(history_path).list_scripts()
         match = next((s for s in scripts if s.id == script_id), None)
         if match is None:
-            raise ValueError(f"找不到历史文稿：{script_id}")
+            return _error_payload(f"找不到历史文稿：{script_id}", code="NOT_FOUND")
         body = "\n\n".join(p.text.strip() for p in match.paragraphs if p.text.strip())
         return {
             "id": match.id,
@@ -607,6 +629,8 @@ def build_mcp_server(
         schools: list[str] | None = None,
         script_id: str = "",
     ) -> dict[str, Any]:
+        if not title.strip() or not body.strip():
+            return _error_payload("title 和 body 均不能为空。")
         actor = _current_mcp_actor()
         started = time.perf_counter()
         active_rules = rule_store.load()
@@ -639,7 +663,7 @@ def build_mcp_server(
         started = time.perf_counter()
         deleted = HistoryStore(history_path).delete_script(script_id)
         if not deleted:
-            raise ValueError(f"找不到要删除的历史文稿：{script_id}")
+            return _error_payload(f"找不到要删除的历史文稿：{script_id}", code="NOT_FOUND")
         log_action(actor, "delete_script", started, title=script_id)
         return {"deleted": True, "id": script_id}
 
@@ -650,7 +674,10 @@ def build_mcp_server(
         limit: int = 10,
     ) -> dict[str, Any]:
         cat = category_id.strip() or None
-        hits = repo.search_documents(query.strip(), category_id=cat, limit=max(1, min(limit, 30)))
+        try:
+            hits = repo.search_documents(query.strip(), category_id=cat, limit=max(1, min(limit, 30)))
+        except ValueError as exc:
+            return _error_payload(str(exc))
         return {
             "query": query,
             "count": len(hits),
@@ -663,7 +690,10 @@ def build_mcp_server(
         relative_path: str,
         max_chars: int = 4000,
     ) -> dict[str, Any]:
-        preview = repo.read_document_preview(category_id, relative_path, max_chars=max(200, min(max_chars, 12000)))
+        try:
+            preview = repo.read_document_preview(category_id, relative_path, max_chars=max(200, min(max_chars, 12000)))
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            return _error_payload(f"读取知识库文档失败：{exc}", code="KB_READ_FAILED")
         return preview.model_dump()
 
     @mcp.tool(description="查看当前写稿规则库总览：生效版本、全局规则(L1)、语气风格包(L2)、禁用词库、预算余量、历史版本与待审批提案。")
@@ -733,14 +763,17 @@ def build_mcp_server(
             if action == "approve_proposal":
                 prop = proposal_store.get(proposal_id)
                 if prop is None:
-                    raise ValueError(f"找不到提案：{proposal_id}")
+                    return _error_payload(f"找不到提案：{proposal_id}", code="NOT_FOUND")
                 if prop.status != "pending_approval":
-                    raise ValueError(f"提案当前状态为 {prop.status}，无法重复审批")
-                updated = rule_store.apply_and_publish(
-                    prop.operations,
-                    operator_name=actor.operator_name,
-                    summary=prop.summary or "MCP 管理员批准发布规则",
-                )
+                    return _error_payload(f"提案当前状态为 {prop.status}，无法重复审批")
+                try:
+                    updated = rule_store.apply_and_publish(
+                        prop.operations,
+                        operator_name=actor.operator_name,
+                        summary=prop.summary or "MCP 管理员批准发布规则",
+                    )
+                except (ValueError, KeyError) as exc:
+                    return _error_payload(f"发布规则失败：{exc}")
                 proposal_store.update_status(proposal_id, "approved", reviewed_by=actor.operator_name, review_note=note or "MCP 批准发布")
                 log_action(actor, "publish_rule", started, title=prop.summary or f"批准规则提案 {proposal_id}", detail=f"v{updated.active_version}")
                 return {"ok": True, "active_version": updated.active_version, "budget": compute_budget_summary(updated)}
@@ -748,36 +781,54 @@ def build_mcp_server(
             if action == "reject_proposal":
                 prop = proposal_store.update_status(proposal_id, "rejected", reviewed_by=actor.operator_name, review_note=note or "MCP 驳回")
                 if prop is None:
-                    raise ValueError(f"找不到提案：{proposal_id}")
+                    return _error_payload(f"找不到提案：{proposal_id}", code="NOT_FOUND")
                 return {"ok": True, "proposal_id": proposal_id, "status": "rejected"}
 
             if action == "rollback":
                 if version <= 0:
-                    raise ValueError("请提供要回滚的目标版本号 version（例如 1 或 2）")
-                restored = rule_store.rollback(version, operator_name=actor.operator_name)
+                    return _error_payload("请提供要回滚的目标版本号 version（例如 1 或 2）")
+                try:
+                    restored = rule_store.rollback(version, operator_name=actor.operator_name)
+                except (ValueError, KeyError) as exc:
+                    return _error_payload(str(exc), code="NOT_FOUND")
                 log_action(actor, "rollback_rule", started, title=f"MCP 回滚规则至 v{version}", detail=f"新版本 v{restored.active_version}")
                 return {"ok": True, "active_version": restored.active_version, "rolled_back_to": version}
 
             if action == "toggle_l1":
-                updated = rule_store.toggle_l1_rule(rule_id, enabled, operator_name=actor.operator_name)
+                if not rule_id.strip():
+                    return _error_payload("请提供要启停的全局规则 ID（rule_id）")
+                try:
+                    updated = rule_store.toggle_l1_rule(rule_id.strip(), enabled, operator_name=actor.operator_name)
+                except (ValueError, KeyError) as exc:
+                    return _error_payload(str(exc), code="NOT_FOUND")
                 log_action(actor, "publish_rule", started, title=f"MCP {'启用' if enabled else '停用'}规则 {rule_id}", detail=f"v{updated.active_version}")
-                return {"ok": True, "active_version": updated.active_version, "rule_id": rule_id, "enabled": enabled}
+                return {"ok": True, "active_version": updated.active_version, "rule_id": rule_id.strip(), "enabled": enabled}
 
             if action == "delete_l1":
-                updated = rule_store.delete_l1_rule(rule_id, operator_name=actor.operator_name)
-                log_action(actor, "publish_rule", started, title=f"MCP 删除规则 {rule_id}", detail=f"v{updated.active_version}")
-                return {"ok": True, "active_version": updated.active_version, "deleted_rule_id": rule_id}
+                rid = rule_id.strip()
+                if not rid:
+                    return _error_payload("请提供要删除的全局规则 ID（rule_id）")
+                if not any(r.id == rid for r in rule_store.load().l1_global_rules):
+                    return _error_payload(f"找不到全局规则：{rid}", code="NOT_FOUND")
+                updated = rule_store.delete_l1_rule(rid, operator_name=actor.operator_name)
+                log_action(actor, "publish_rule", started, title=f"MCP 删除规则 {rid}", detail=f"v{updated.active_version}")
+                return {"ok": True, "active_version": updated.active_version, "deleted_rule_id": rid}
 
             # extract_and_publish（调用大模型提炼规则，受护栏保护）
-            if not original_body.strip():
-                raise ValueError("提炼规则需要提供 original_body（原稿正文）")
             use_direct = bool(revised_body.strip())
+            if use_direct and not original_body.strip():
+                return _error_payload("使用改稿对比模式（revised_body）时，必须同时提供 original_body（原稿正文）。")
+            if not use_direct and not feedback_comment.strip():
+                return _error_payload("请提供 feedback_comment（批注/意见）或 revised_body（修改后正文）。")
+            effective_original_body = (
+                original_body.strip()
+                if original_body.strip()
+                else f"（运营直接提出的通用写稿要求：{feedback_comment.strip()}）"
+            )
             annotations = (
                 [ScriptAnnotation(target_scope="body", selected_text="", comment=feedback_comment.strip(), author_name=actor.operator_name)]
                 if (not use_direct and feedback_comment.strip()) else []
             )
-            if not use_direct and not annotations:
-                raise ValueError("请提供 feedback_comment（批注/意见）或 revised_body（修改后正文）")
             try:
                 guard.acquire(call_units=1)
             except McpGuardBlockedError as exc:
@@ -789,9 +840,9 @@ def build_mcp_server(
                 resolved_mode = resolve_mode(mode)
                 extraction = agent.extract(
                     source_mode="direct_edit" if use_direct else "annotations",
-                    topic=original_title.strip(),
+                    topic=original_title.strip() or "通用写稿规则提炼",
                     original_title=original_title.strip(),
-                    original_body=original_body,
+                    original_body=effective_original_body,
                     bundle=rule_store.load(),
                     annotations=annotations,
                     revised_title=original_title.strip(),
@@ -823,11 +874,11 @@ def build_mcp_server(
                 proposer_key=f"member:{actor.username}",
                 source_topic=original_title.strip(),
                 original_title=original_title.strip(),
-                original_body=original_body,
+                original_body=effective_original_body,
                 annotations=annotations,
                 revised_title=original_title.strip(),
                 revised_body=revised_body,
-                diff_hunks=compute_script_diff_hunks(original_title, original_body, original_title, revised_body) if use_direct else [],
+                diff_hunks=compute_script_diff_hunks(original_title, effective_original_body, original_title, revised_body) if use_direct else [],
                 user_note=note,
                 summary=extraction.summary,
                 operations=extraction.operations,
@@ -837,11 +888,14 @@ def build_mcp_server(
                 review_note="MCP 管理员自动发布" if auto_publish else "",
             )
             if auto_publish:
-                updated = rule_store.apply_and_publish(
-                    extraction.operations,
-                    operator_name=actor.operator_name,
-                    summary=extraction.summary or "MCP 管理员发布规则",
-                )
+                try:
+                    updated = rule_store.apply_and_publish(
+                        extraction.operations,
+                        operator_name=actor.operator_name,
+                        summary=extraction.summary or "MCP 管理员发布规则",
+                    )
+                except (ValueError, KeyError) as exc:
+                    return _error_payload(f"自动发布规则失败：{exc}")
                 proposal_store.create(proposal)
                 log_action(actor, "publish_rule", started, title=extraction.summary or "MCP 发布规则", detail=f"v{updated.active_version}")
                 return {

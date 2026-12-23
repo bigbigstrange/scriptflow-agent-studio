@@ -496,11 +496,21 @@ def _rewrite_text(item, inputs, kb, mode):
 def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
     rule_bundle, operator_key = _CURRENT_RULE_CONTEXT.get()
     if mode == "mock":
+        inst = inputs.instruction.strip()
+        orig_title = inputs.title.strip() or "口播稿"
+        orig_body = inputs.body.strip()
+        usage = UsageTracker(default_model="mock").summary().model_dump()
+        title_only = ("标题" in inst) and any(
+            k in inst for k in ("只改标题", "只修改标题", "保留正文", "正文不变", "不动正文", "不要改正文")
+        )
+        if title_only:
+            quoted = re.search(r"[「《“\"']([^」》”\"']{2,19})[」》”\"']", inst)
+            new_title = quoted.group(1).strip() if quoted else (orig_title[:14] + "（新标题）")
+            return new_title, orig_body, inputs.conversation_id, usage
         revised_body = _mock_rewrite(inputs.body, inputs.instruction, kb)
         if revised_body == inputs.body:
-            revised_body = inputs.body.strip() + f"\n\n（按要求微调：{inputs.instruction.strip()}）"
-        usage = UsageTracker(default_model="mock").summary().model_dump()
-        return inputs.title.strip() or "口播稿", revised_body, inputs.conversation_id, usage
+            revised_body = orig_body + f"\n\n（按要求微调：{inst}）"
+        return orig_title, revised_body, inputs.conversation_id, usage
     provider_name = resolve_llm_provider_name()
     if provider_name == "agy":
         provider = AgyScriptProvider(

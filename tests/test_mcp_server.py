@@ -7,6 +7,7 @@ import pytest
 
 from app.hot_news import HotNewsItem
 from app.mcp_guard import McpCostGuard, McpGuardBlockedError
+from app.pipeline.providers import normalize_revised_script
 from app.server import create_app
 
 
@@ -322,6 +323,93 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         )
         assert r_members.status_code == 200
         assert r_members.json()["result"]["isError"] is False
+
+        # 11. 验证 revise_script 独立修改标题、保留正文不变（不把新标题拼进 body 首行）
+        orig_body = "第一句测试正文。\n第二句测试正文。"
+        r_title_only = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "revise_script",
+                "arguments": {
+                    "title": "原标题测试",
+                    "body": orig_body,
+                    "instruction": "只修改标题为「均分85申港硕值不值？」，保留正文不变",
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_title_only.status_code == 200
+        assert r_title_only.json()["result"]["isError"] is False
+        title_data = r_title_only.json()["result"]["structuredContent"]
+        assert title_data["title"] == "均分85申港硕值不值？"
+        assert title_data["body"] == orig_body
+        assert title_data["title_chars"] == len("均分85申港硕值不值？")
+
+        # 12. 验证边界异常全部返回可读结构化错误（不抛出笼统的 Error executing tool）
+        edge_calls = [
+            ("generate_script", {"topic": "测试热点错误", "hot_news_id": "nonexistent_news", "mode": "mock"}),
+            ("start_batch_scripts", {"topic": "空架构测试", "architecture_ids": [], "mode": "mock"}),
+            ("get_batch_scripts_status", {"job_id": "nonexistent_job"}),
+            ("get_history_script", {"script_id": "nonexistent_script"}),
+            ("delete_history_script", {"script_id": "nonexistent_script"}),
+            ("read_knowledge_document", {"category_id": "study_library", "relative_path": "missing_file.txt"}),
+            ("manage_writing_rules", {"action": "delete_l1", "rule_id": "L1-999"}),
+            ("manage_writing_rules", {"action": "toggle_l1", "rule_id": "L1-999", "enabled": False}),
+            ("manage_writing_rules", {"action": "rollback", "version": 999}),
+        ]
+        for tool_name, tool_args in edge_calls:
+            resp = _rpc(client, "tools/call", {"name": tool_name, "arguments": tool_args}, headers=auth_headers)
+            assert resp.status_code == 200
+            payload = resp.json()["result"]
+            assert payload["isError"] is False, f"{tool_name} 不应抛出未捕获异常"
+            assert payload["structuredContent"]["ok"] is False
+            assert payload["structuredContent"]["error"]
+
+        # 13. 验证 extract_and_publish 在仅传 feedback_comment（未传 original_body）时可直接提炼通用规则
+        r_direct_rule = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "manage_writing_rules",
+                "arguments": {
+                    "action": "extract_and_publish",
+                    "feedback_comment": "以后写澳洲留学稿，去掉「维度穿透力」这种书面词",
+                    "auto_publish": False,
+                    "mode": "mock",
+                },
+            },
+            headers=auth_headers,
+        )
+        assert r_direct_rule.status_code == 200
+        assert r_direct_rule.json()["result"]["isError"] is False
+        assert r_direct_rule.json()["result"]["structuredContent"]["ok"] is True
+
+
+def test_normalize_revised_script_separates_title_and_body():
+    orig_title = "原标题"
+    orig_body = "第一句原正文。\n第二句原正文。"
+
+    # 1. 结构化正常分离
+    r1 = normalize_revised_script("新标题测试", orig_body, orig_title, orig_body)
+    assert r1.title == "新标题测试"
+    assert r1.body == orig_body
+
+    # 2. 模型把「标题：新标题」拼到了正文首行且 title 仍为原标题 -> 自动提取到 title 并从正文剥离
+    r2 = normalize_revised_script(orig_title, f"标题：英国硕士避坑指南\n\n{orig_body}", orig_title, orig_body)
+    assert r2.title == "英国硕士避坑指南"
+    assert r2.body == orig_body
+
+    # 3. 模型既更新了 title 又在 body 首行重复了一遍新标题 -> 从正文首行剥离重复标题
+    r3 = normalize_revised_script("英国硕士避坑指南", f"英国硕士避坑指南\n\n{orig_body}", orig_title, orig_body)
+    assert r3.title == "英国硕士避坑指南"
+    assert r3.body == orig_body
+
+    # 4. 仅改正文时保留原标题
+    r4 = normalize_revised_script("标题：原标题", "改写后的第一句。\n改写后的第二句。", orig_title, orig_body)
+    assert r4.title == orig_title
+    assert r4.body == "改写后的第一句。\n改写后的第二句。"
 
 
 def test_mcp_guard_unit_limits_persistence_and_kill_switch(tmp_path: Path, monkeypatch):
