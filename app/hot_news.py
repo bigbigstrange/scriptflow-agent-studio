@@ -287,7 +287,7 @@ class SocialDataXHotListFetcher:
         data = resp.json()
         if isinstance(data.get("code"), int):
             raise RuntimeError(f"{label} 业务错误({data.get('code')}): {data.get('message')}")
-        body = data.get("data") or {}
+        body = data.get("data") if isinstance(data.get("data"), dict) else data
         raw_list = body.get("items") or body.get("hot_items") or body.get("list") or []
         results: list[dict[str, Any]] = []
         for idx, row in enumerate(raw_list[: self.per_platform_limit], start=1):
