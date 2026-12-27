@@ -54,6 +54,8 @@ export interface HistoryScript {
   country: string;
   updatedAt: string;
   architectureId: string;
+  stylePackId?: string;
+  stylePackName?: string;
   paragraphs: ScriptParagraph[];
 }
 

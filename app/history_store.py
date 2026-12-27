@@ -41,6 +41,10 @@ class StoredScriptRecord(BaseModel):
     schools: list[str] = Field(default_factory=list)
     audience: str = "留学申请学生及家长"
     architectureId: str = "onion_four_layers"
+    stylePackId: str = "xiaolin"
+    stylePackName: str = ""
+    tenantId: str = "default"
+    industryId: str = "study_abroad"
     updatedAt: str = ""
     currentVersion: int = 1
     versions: list[StoredScriptVersion] = Field(default_factory=list)

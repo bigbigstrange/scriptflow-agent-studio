@@ -5,10 +5,11 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.assets_loader import (
-    ArchitectureId, FactConflictRecord, OfficialResearchTargets, ResolvedFactResult,
+    FactConflictRecord, OfficialResearchTargets, ResolvedFactResult,
 )
 from app.hot_news import HotNewsContext
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
+from app.style_packs import DEFAULT_STYLE_PACK_ID
 
 __all__ = [
     "LiveSearchCategory", "HookOptionId", "TopicRequest", "LiveOfficialEvidence",
@@ -35,7 +36,8 @@ class TopicRequest(_PipelineModel):
     platform: Literal["xiaohongshu", "douyin"] = "xiaohongshu"
     target_duration_minutes: int = Field(default=4, ge=1, le=15)
     include_lead_magnet: bool = True
-    preferred_architecture: ArchitectureId | None = None
+    preferred_architecture: str | None = None
+    style_pack_id: str = DEFAULT_STYLE_PACK_ID
     style_profile_id: str | None = None
     hot_news_context: HotNewsContext | None = None
 
@@ -87,8 +89,9 @@ class HookOption(_PipelineModel):
 
 
 class RouterOutput(_PipelineModel):
-    architecture_id: ArchitectureId
+    architecture_id: str
     architecture_name: str
+    style_pack_id: str = DEFAULT_STYLE_PACK_ID
     routing_rationale: str
     hook_options: list[HookOption] = Field(min_length=3, max_length=3)
     recommended_case_ids: list[str]
@@ -104,7 +107,7 @@ class OutlineSection(_PipelineModel):
 
 
 class ScriptOutline(_PipelineModel):
-    architecture_id: ArchitectureId
+    architecture_id: str
     selected_hook: HookOption
     core_metaphor: str
     sections: list[OutlineSection] = Field(min_length=3)

@@ -9,21 +9,25 @@ from app.pipeline.models import (
     HookOption, HookOptionId, MergedResearchBundle, OutlineSection, PipelineRunResult,
     RouterOutput, ScriptOutline, TopicRequest,
 )
-from app.pipeline.providers import DeterministicMockScriptProvider, ScriptLLMProvider, _direct_architecture
+from app.pipeline.providers import (
+    DeterministicMockScriptProvider, ScriptLLMProvider, _direct_architecture, _resolve_style_pack,
+)
 from app.pipeline.researcher import LiveOfficialResearcher
+from app.style_packs import StylePack
 
 
 class ScriptPipelineEngine:
     def __init__(
         self, kb: KnowledgeBase | None = None, researcher: LiveOfficialResearcher | None = None,
         provider: ScriptLLMProvider | None = None, critic: ScriptCritic | None = None,
-        max_polish_rounds: int = 0,
+        max_polish_rounds: int = 0, style_pack: StylePack | None = None,
     ):
         self.kb = kb if kb is not None else load_knowledge_base()
         self.researcher = researcher if researcher is not None else LiveOfficialResearcher(self.kb)
-        self.provider = provider if provider is not None else DeterministicMockScriptProvider()
+        self.provider = provider if provider is not None else DeterministicMockScriptProvider(style_pack=style_pack)
         self.critic = critic if critic is not None else ScriptCritic(self.kb)
         self.max_polish_rounds = max_polish_rounds
+        self.style_pack = style_pack
 
     def prepare_hooks(
         self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
@@ -49,11 +53,12 @@ class ScriptPipelineEngine:
         if progress_callback:
             progress_callback("正在同会话撰写终版口播稿")
         draft = self.provider.write_draft(request, research, outline, self.kb)
+        pack = _resolve_style_pack(request, self.style_pack)
         history = []
         rounds = 0
         while True:
             draft.resolved_facts = list(research.resolved_facts)
-            report = self.critic.evaluate(draft)
+            report = self.critic.evaluate(draft, style_pack=pack)
             history.append(report)
             if report.passed or rounds >= self.max_polish_rounds:
                 break
@@ -79,12 +84,13 @@ class ScriptPipelineEngine:
                 progress_callback("正在检索官网与知识库资料")
             research = self.researcher.research(request, local_fact_overrides)
 
+        pack = _resolve_style_pack(request, self.style_pack)
         write_direct = getattr(self.provider, "write_direct_draft", None)
         if callable(write_direct):
             if progress_callback:
                 progress_callback("正在撰写口播终稿")
             draft = write_direct(request, research, self.kb)
-            arch = _direct_architecture(request, research, self.kb)
+            arch = _direct_architecture(request, research, self.kb, style_pack=pack)
             lines = [line.strip() for line in draft.body.splitlines() if line.strip()]
             opening, bridge, conclusion = (lines[:3] + ["", "", ""])[:3]
             hook_a = HookOption(
@@ -107,7 +113,9 @@ class ScriptPipelineEngine:
             if progress_callback:
                 progress_callback("正在梳理单线大纲")
             outline = build_direct(request, research, self.kb)
-            arch = next(a for a in self.kb.xiaolin.architectures if a.id == outline.architecture_id)
+            arch = pack.get_architecture(outline.architecture_id) or _direct_architecture(
+                request, research, self.kb, style_pack=pack
+            )
             hook_a = outline.selected_hook.model_copy(update={"option_id": "A"})
             routing_rationale = "直出模式采用指定架构并一步产出最优开篇与大纲。"
             if progress_callback:
@@ -116,6 +124,7 @@ class ScriptPipelineEngine:
         router = RouterOutput(
             architecture_id=arch.id,
             architecture_name=arch.name,
+            style_pack_id=pack.pack_id,
             routing_rationale=routing_rationale,
             hook_options=[
                 hook_a,
@@ -129,7 +138,7 @@ class ScriptPipelineEngine:
         rounds = 0
         while True:
             draft.resolved_facts = list(research.resolved_facts)
-            report = self.critic.evaluate(draft)
+            report = self.critic.evaluate(draft, style_pack=pack)
             history.append(report)
             if report.passed or rounds >= self.max_polish_rounds:
                 break

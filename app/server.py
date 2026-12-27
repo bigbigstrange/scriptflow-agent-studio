@@ -29,7 +29,7 @@ from app.audit_store import (
     ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
     extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
-from app.exporter import _add_table, _SCORE_COLUMNS
+from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
@@ -52,6 +52,7 @@ from app.rule_store import (
     ScriptAnnotation, SourceMode, apply_operations_to_member_space, build_member_scoped_bundle,
     compute_budget_summary, compute_member_space_budget,
 )
+from app.style_packs import DEFAULT_STYLE_PACK_ID, FORMAT_LABELS, StylePack, StylePackRegistry
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
@@ -98,24 +99,27 @@ class PreferredTopic(TopicRequest):
 
 
 class Prepare(TopicFields):
-    preferred_architecture: ArchitectureId | None = None
+    preferred_architecture: str | None = None
     preferred_hook_id: str | None = None
     preferred_bridge_id: str | None = None
+    style_pack_id: str | None = None
 
 
 class Generate(TopicFields):
     session_id: str | None = None
-    architecture_id: ArchitectureId | None = None
+    architecture_id: str | None = None
     selected_hook_option_id: HookOptionId
     locked_opening_text: str | None = None
     lock_opening: bool = True
     style_profile_id: str | None = None
+    style_pack_id: str | None = None
     hot_news_context: HotNewsContext | None = None
 
 
 class GenerateBatch(TopicFields):
-    architecture_ids: list[ArchitectureId] = Field(min_length=1)
+    architecture_ids: list[str] = Field(min_length=1)
     style_profile_id: str | None = None
+    style_pack_id: str | None = None
     hot_news_context: HotNewsContext | None = None
 
 
@@ -123,8 +127,9 @@ class ReviseScript(BaseModel):
     title: str = ""
     body: str = Field(min_length=1)
     instruction: str = Field(min_length=1)
-    architecture_id: ArchitectureId | None = None
+    architecture_id: str | None = None
     style_profile_id: str | None = None
+    style_pack_id: str | None = None
     conversation_id: str | None = None
     mode: Mode = "auto"
 
@@ -140,8 +145,9 @@ class RuleExtractPayload(BaseModel):
     user_note: str = ""
     refinement_note: str = ""
     previous_sandbox_result: SandboxComparisonResult | None = None
-    architecture_id: ArchitectureId | None = None
+    architecture_id: str | None = None
     style_profile_id: str | None = None
+    style_pack_id: str | None = None
     mode: Mode = "auto"
 
 
@@ -150,8 +156,9 @@ class RuleSandboxRerunPayload(BaseModel):
     target_countries: list[str] = Field(default_factory=list)
     target_schools: list[str] = Field(default_factory=list)
     target_audience: str = "留学申请学生及家长"
-    architecture_id: ArchitectureId = "onion_four_layers"
+    architecture_id: str = "onion_four_layers"
     style_profile_id: str | None = None
+    style_pack_id: str | None = None
     operations: list[RuleOperation] = Field(min_length=1)
     mode: Mode = "auto"
 
@@ -172,6 +179,7 @@ class RuleProposalCreatePayload(BaseModel):
     agent_trace: list[AgentTraceStep] = Field(default_factory=list)
     sandbox_result: SandboxComparisonResult | None = None
     publish_immediately: bool = False
+    style_pack_id: str = DEFAULT_STYLE_PACK_ID
 
 
 class RuleProposalReviewPayload(BaseModel):
@@ -198,12 +206,14 @@ class Rewrite(BaseModel):
 class Check(BaseModel):
     title: str = ""
     body: str
+    style_pack_id: str | None = None
 
 
 class Export(BaseModel):
     title: str
     topic: str = ""
     architecture_id: str = "onion_four_layers"
+    style_pack_id: str | None = None
     paragraphs: list[StoredParagraph]
     official_findings: list[StoredOfficialFinding] = Field(default_factory=list)
 
@@ -250,6 +260,9 @@ class BatchJobState:
     topic: str
     mode_used: str
     active_model: str
+    style_pack_id: str = DEFAULT_STYLE_PACK_ID
+    style_pack_name: str = ""
+    format_type: str = "solo_teleprompter"
     items: list[BatchItemState] = field(default_factory=list)
     created_at: float = field(default_factory=time.perf_counter)
 
@@ -272,6 +285,9 @@ class BatchJobState:
             "topic": self.topic,
             "mode_used": self.mode_used,
             "active_model": self.active_model,
+            "style_pack_id": self.style_pack_id,
+            "style_pack_name": self.style_pack_name,
+            "format_type": self.format_type,
             "status": overall,
             "total_cost_cny": round(sum((usage["cost_cny"] for usage in completed_usage), 0.0), 4),
             "total_cost_usd": round(sum((usage["cost_usd"] for usage in completed_usage), 0.0), 6),
@@ -342,14 +358,15 @@ def _operator_key(actor: ActorContext) -> str:
     return (actor.username or actor.operator_name or actor.client_ip or "default").strip()
 
 
-_CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str]] = ContextVar(
-    "current_rule_context", default=(None, "")
+_CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str, StylePack | None]] = ContextVar(
+    "current_rule_context", default=(None, "", None)
 )
 
 
 def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None,
             usage_tracker: UsageTracker | None = None, rule_bundle: DynamicRuleBundle | None = None,
-            style_profile_id: str | None = None, operator_key: str = ""):
+            style_profile_id: str | None = None, operator_key: str = "",
+            style_pack: StylePack | None = None):
     provider_name = resolve_llm_provider_name()
     if mode == "live" and provider_name == "agy":
         backend = MockLiveSearchBackend()
@@ -358,6 +375,7 @@ def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversati
             rule_bundle=rule_bundle,
             style_profile_id=style_profile_id,
             operator_key=operator_key,
+            style_pack=style_pack,
         )
     elif mode == "live" and provider_name == "gemini":
         tracker = usage_tracker or UsageTracker()
@@ -367,13 +385,15 @@ def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversati
             rule_bundle=rule_bundle,
             style_profile_id=style_profile_id,
             operator_key=operator_key,
+            style_pack=style_pack,
         )
     else:
         backend = MockLiveSearchBackend()
-        provider = DeterministicMockScriptProvider()
+        provider = DeterministicMockScriptProvider(style_pack=style_pack)
     return ScriptPipelineEngine(
         kb, LiveOfficialResearcher(kb, backend, local_kb_repo=local_kb_repo),
         provider, critic=ScriptCritic(kb, rule_bundle=rule_bundle), max_polish_rounds=0,
+        style_pack=style_pack,
     )
 
 
@@ -495,7 +515,7 @@ def _rewrite_text(item, inputs, kb, mode):
 
 
 def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
-    rule_bundle, operator_key = _CURRENT_RULE_CONTEXT.get()
+    rule_bundle, operator_key, style_pack = _CURRENT_RULE_CONTEXT.get()
     if mode == "mock":
         inst = inputs.instruction.strip()
         orig_title = inputs.title.strip() or "口播稿"
@@ -519,6 +539,7 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
             rule_bundle=rule_bundle,
             style_profile_id=inputs.style_profile_id,
             operator_key=operator_key,
+            style_pack=style_pack,
         )
         out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
         usage = UsageTracker(default_model=_active_model(provider_name)).summary().model_dump()
@@ -527,6 +548,7 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
         rule_bundle=rule_bundle,
         style_profile_id=inputs.style_profile_id,
         operator_key=operator_key,
+        style_pack=style_pack,
     )
     out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
     if not out.body:
@@ -534,25 +556,33 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
     return out.title, out.body, inputs.conversation_id, provider.usage_tracker.summary().model_dump()
 
 
-def _document(inputs: Export, report: CriticReport) -> bytes:
+def _document(inputs: Export, report: CriticReport, style_pack: StylePack | None = None) -> bytes:
     doc = Document()
     doc.add_heading(inputs.title, level=0)
-    _add_table(doc, ("项目", "内容"), [
-        ("选题", inputs.topic), ("架构", inputs.architecture_id),
+    format_type = style_pack.manifest.format_type if style_pack is not None else "solo_teleprompter"
+    arch_label = inputs.architecture_id
+    if style_pack is not None:
+        arch_obj = style_pack.get_architecture(inputs.architecture_id)
+        if arch_obj is not None:
+            arch_label = f"{arch_obj.name}（{arch_obj.id}）"
+    meta_rows = [("选题", inputs.topic)]
+    if style_pack is not None:
+        meta_rows.append(("对标博主风格", f"{style_pack.display_name}（{style_pack.pack_id}）"))
+        meta_rows.append(("呈现形态", FORMAT_LABELS.get(format_type, format_type)))
+    meta_rows.extend([
+        ("架构", arch_label),
         ("安全体检", f"{'通过' if report.passed else '需关注'}，总分 {report.overall_score}/100"),
     ])
+    _add_table(doc, ("项目", "内容"), meta_rows)
     doc.add_heading("官网核验与冲突裁决", level=1)
     _add_table(doc, ("官网", "来源 URL", "核验摘要", "冲突说明"), [
         (f.domain, f.url, f.summary, f.conflictNote) for f in inputs.official_findings
     ])
-    doc.add_heading("口播提词器正文", level=1)
+    body_heading = "分角色口播台本" if format_type == "multi_role_script" else "口播提词器正文"
+    doc.add_heading(body_heading, level=1)
     for item in inputs.paragraphs:
         doc.add_heading(item.label, level=2)
-        for sentence in re.split(r"\r?\n|(?<=[。！？])(?=[^。！？\s])", item.text):
-            if sentence.strip():
-                paragraph = doc.add_paragraph()
-                paragraph.paragraph_format.line_spacing = 1.5
-                paragraph.add_run(sentence.strip()).font.size = Pt(14)
+        append_formatted_script_lines(doc, item.text, format_type=format_type)
     doc.add_heading("安全体检报告", level=1)
     _add_table(doc, _SCORE_COLUMNS, [
         (c.name, "通过" if c.passed else "未通过", str(c.score),
@@ -582,7 +612,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                hot_news_path: Path | None = None,
                hot_news_fetcher: HotNewsFetcher | None = None,
                mcp_guard_path: Path | None = None,
-               mcp_guard: McpCostGuard | None = None) -> FastAPI:
+               mcp_guard: McpCostGuard | None = None,
+               style_packs_dir: Path | None = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
     @asynccontextmanager
@@ -604,11 +635,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     resolved_mcp_guard = mcp_guard if mcp_guard is not None else McpCostGuard(mcp_guard_path)
     api.add_middleware(
         CORSMiddleware,
-        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3000)],
+        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3090, 3000)],
         allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",
         allow_methods=["*"], allow_headers=["*"],
     )
     kb: KnowledgeBase = load_knowledge_base()
+    style_pack_registry = StylePackRegistry(style_packs_dir)
     repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
     arch_names = {a.id: a.name for a in kb.xiaolin.architectures}
@@ -620,13 +652,32 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         max_workers=batch_max_workers, thread_name_prefix="scriptgen-batch"
     )
 
+    def resolve_pack(pack_id: str | None) -> StylePack:
+        cleaned = (pack_id or "").strip()
+        if not cleaned:
+            return style_pack_registry.get_pack(DEFAULT_STYLE_PACK_ID)
+        found = style_pack_registry.find_pack(cleaned)
+        if found is None:
+            raise HTTPException(400, f"找不到风格包：{cleaned}")
+        return found
+
+    def resolve_arch_name(architecture_id: str, pack: StylePack | None = None) -> str:
+        if not architecture_id:
+            return ""
+        if pack is not None:
+            arch = pack.get_architecture(architecture_id)
+            if arch is not None:
+                return arch.name
+        all_names = style_pack_registry.all_architecture_names()
+        return all_names.get(architecture_id) or arch_names.get(architecture_id, architecture_id)
+
     def log_action(actor: ActorContext, action: AuditAction, started: float, *,
                    architecture_id: str = "", usage: dict | None = None, **fields):
         try:
             costs = {key: usage[key] for key in ("cost_cny", "cost_usd", "input_tokens",
                      "output_tokens", "thoughts_tokens") if usage and key in usage}
             audit.record(actor, action, elapsed_seconds=time.perf_counter() - started,
-                         architecture_id=architecture_id, architecture_name=arch_names.get(architecture_id, ""),
+                         architecture_id=architecture_id, architecture_name=resolve_arch_name(architecture_id),
                          **costs, **fields)
         except Exception:
             logging.getLogger(__name__).exception("操作审计写入失败")
@@ -791,9 +842,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def refresh_hot_news():
         return hot_news_store.refresh_today_feed().model_dump()
 
+    @api.get("/api/style-packs")
+    def list_style_packs():
+        packs = style_pack_registry.list_packs()
+        return {
+            "default_pack_id": DEFAULT_STYLE_PACK_ID,
+            "style_packs": [pack.to_api_summary() for pack in packs],
+        }
+
     @api.get("/api/meta")
     def meta():
         active_rules = rule_store.load()
+        packs = style_pack_registry.list_packs()
         return dict(
             countries=[dict(id=c.country_code, name=c.name_zh, schools=[
                 dict(id=u.school_id, name=u.name_zh, official_domains=u.official_domains,
@@ -802,6 +862,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             architectures=[dict(id=a.id, name=a.name, best_for=a.best_for_study_abroad,
                                 stages=a.stages, xiaolin_examples=a.xiaolin_examples)
                            for a in kb.xiaolin.architectures],
+            default_style_pack_id=DEFAULT_STYLE_PACK_ID,
+            style_packs=[pack.to_api_summary() for pack in packs],
             hooks=kb.xiaolin.hooks, bridges=kb.xiaolin.bridges, cases_count=len(kb.get_cases()),
             lead_magnets=[dict(id=m.magnet_id, title=m.title) for m in kb.style_and_redlines.lead_magnet_catalog],
             style_profiles=[
@@ -1068,6 +1130,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 None,
             )
 
+        pack = resolve_pack(inputs.style_pack_id)
         tracker = UsageTracker()
         with _model_errors(mode):
             engine = _engine(
@@ -1075,6 +1138,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 rule_bundle=preview_bundle,
                 style_profile_id=effective_style,
                 operator_key=op_key,
+                style_pack=pack,
             )
             topic_req = TopicRequest(
                 topic=inputs.topic,
@@ -1083,6 +1147,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 target_audience=inputs.target_audience,
                 preferred_architecture=inputs.architecture_id,
                 style_profile_id=effective_style,
+                style_pack_id=pack.pack_id,
             )
             result = engine.run_direct(topic_req)
 
@@ -1232,6 +1297,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 conflict_report=inputs.conflict_report,
                 agent_trace=inputs.agent_trace,
                 sandbox_result=inputs.sandbox_result,
+                style_pack_id=inputs.style_pack_id or DEFAULT_STYLE_PACK_ID,
             ))
             log_action(
                 actor, "publish_rule", started,
@@ -1408,22 +1474,45 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         *,
         actor: ActorContext,
         topic: str,
-        architecture_ids: list[ArchitectureId],
+        architecture_ids: list[str],
         target_countries: list[str],
         target_schools: list[str],
         target_audience: str,
         style_profile_id: str | None,
         hot_news_context: HotNewsContext | None,
         mode: Mode,
+        style_pack_id: str | None = None,
         on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
+        pack = resolve_pack(style_pack_id)
         provider_name = resolve_llm_provider_name()
         active_model = _active_model(provider_name) if resolved_mode == "live" else "mock"
         unique_archs = list(dict.fromkeys(architecture_ids))
+        valid_arch_ids = {a.id for a in pack.patterns.architectures}
+        if pack.pack_id == DEFAULT_STYLE_PACK_ID:
+            valid_arch_ids |= set(arch_names.keys())
+        invalid_archs = [aid for aid in unique_archs if aid not in valid_arch_ids]
+        if invalid_archs:
+            raise HTTPException(
+                400,
+                f"风格包「{pack.display_name}」不包含叙事架构：{'、'.join(invalid_archs)}",
+            )
         job_id = str(uuid4())
-        items = [BatchItemState(architecture_id=aid, architecture_name=arch_names[aid]) for aid in unique_archs]
-        job = BatchJobState(job_id=job_id, topic=topic, mode_used=resolved_mode, active_model=active_model, items=items)
+        items = [
+            BatchItemState(architecture_id=aid, architecture_name=resolve_arch_name(aid, pack))
+            for aid in unique_archs
+        ]
+        job = BatchJobState(
+            job_id=job_id,
+            topic=topic,
+            mode_used=resolved_mode,
+            active_model=active_model,
+            style_pack_id=pack.pack_id,
+            style_pack_name=pack.display_name,
+            format_type=pack.manifest.format_type,
+            items=items,
+        )
         with batch_lock:
             _prune_batch_jobs(batch_jobs)
             batch_jobs[job_id] = job
@@ -1442,14 +1531,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         rule_bundle=active_rule_bundle,
                         style_profile_id=style_profile_id,
                         operator_key=op_key,
+                        style_pack=pack,
                     )
                     base_req = TopicRequest(
                         topic=topic,
                         target_countries=target_countries,
                         target_schools=target_schools,
                         target_audience=target_audience,
-                        preferred_architecture=unique_archs[0],  # type: ignore[arg-type]
+                        preferred_architecture=unique_archs[0],
                         style_profile_id=style_profile_id,
+                        style_pack_id=pack.pack_id,
                         hot_news_context=hot_news_context,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
@@ -1490,14 +1581,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     rule_bundle=active_rule_bundle,
                     style_profile_id=style_profile_id,
                     operator_key=op_key,
+                    style_pack=pack,
                 )
                 req_obj = TopicRequest(
                     topic=topic,
                     target_countries=target_countries,
                     target_schools=target_schools,
                     target_audience=target_audience,
-                    preferred_architecture=item.architecture_id,  # type: ignore[arg-type]
+                    preferred_architecture=item.architecture_id,
                     style_profile_id=style_profile_id,
+                    style_pack_id=pack.pack_id,
                     hot_news_context=hot_news_context,
                 )
                 result = engine.run_direct(
@@ -1515,6 +1608,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     "body": body_text,
                     "architecture_id": result.router.architecture_id,
                     "architecture_name": result.router.architecture_name,
+                    "style_pack_id": pack.pack_id,
+                    "style_pack_name": pack.display_name,
+                    "format_type": pack.manifest.format_type,
                     "conversation_id": conv_id,
                     "mode_used": resolved_mode,
                     "active_model": active_model,
@@ -1558,6 +1654,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             target_schools=inputs.target_schools,
             target_audience=inputs.target_audience,
             style_profile_id=inputs.style_profile_id,
+            style_pack_id=inputs.style_pack_id,
             hot_news_context=inputs.hot_news_context,
             mode=inputs.mode,
         )
@@ -1575,21 +1672,27 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
         mode = _mode(inputs.mode)
+        pack = resolve_pack(inputs.style_pack_id)
         active_rules = rule_store.load()
         with _model_errors(mode):
-            token = _CURRENT_RULE_CONTEXT.set((active_rules, _operator_key(actor)))
+            token = _CURRENT_RULE_CONTEXT.set((active_rules, _operator_key(actor), pack))
             try:
                 new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
             finally:
                 _CURRENT_RULE_CONTEXT.reset(token)
         paragraphs = _body_to_paragraphs(new_body)
-        report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(ScriptDraftInput(title=new_title, body=new_body))
+        report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(
+            ScriptDraftInput(title=new_title, body=new_body), style_pack=pack
+        )
         log_action(actor, "revise_script", started, title=new_title,
                    script_body=new_body,
                    architecture_id=inputs.architecture_id or "", usage=cost_usage, detail=inputs.instruction[:200])
         return {
             "title": new_title,
             "body": new_body,
+            "style_pack_id": pack.pack_id,
+            "style_pack_name": pack.display_name,
+            "format_type": pack.manifest.format_type,
             "conversation_id": next_conv,
             "cost_usage": cost_usage,
             "mode_used": mode,
@@ -1600,10 +1703,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/prepare-hooks")
     def prepare(inputs: Prepare):
         mode = _mode(inputs.mode)
-        request = PreferredTopic(**inputs.model_dump(exclude={"mode"}))
+        pack = resolve_pack(inputs.style_pack_id)
+        payload = inputs.model_dump(exclude={"mode"})
+        payload["style_pack_id"] = pack.pack_id
+        request = PreferredTopic(**payload)
         with _model_errors(mode):
             tracker = UsageTracker()
-            engine = _engine(kb, mode, repo, usage_tracker=tracker)
+            engine = _engine(kb, mode, repo, usage_tracker=tracker, style_pack=pack)
             research, router = engine.prepare_hooks(request)
         if request.preferred_hook_id or request.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
@@ -1618,6 +1724,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 sessions.pop(next(iter(sessions)))
             session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
+                    style_pack_id=pack.pack_id, style_pack_name=pack.display_name,
                     cost_usage=tracker.summary().model_dump(),
                     kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
@@ -1631,6 +1738,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         mode = _mode(inputs.mode)
         session = sessions.get(inputs.session_id or "")
+        pack = resolve_pack(inputs.style_pack_id or (session.request.style_pack_id if session else None))
         actor = extract_actor(request, accounts)
         active_rules = rule_store.load()
         with _model_errors(mode):
@@ -1639,14 +1747,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             engine = _engine(
                 kb, mode, repo, conversation_id=conv_id, usage_tracker=tracker,
                 rule_bundle=active_rules, style_profile_id=inputs.style_profile_id,
-                operator_key=_operator_key(actor),
+                operator_key=_operator_key(actor), style_pack=pack,
             )
             if (session is None or mode != session.mode
-                    or inputs.architecture_id not in (None, session.router.architecture_id)):
+                    or inputs.architecture_id not in (None, session.router.architecture_id)
+                    or session.request.style_pack_id != pack.pack_id):
                 topic_request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
                                        target_schools=inputs.target_schools, target_audience=inputs.target_audience,
                                        preferred_architecture=inputs.architecture_id,
-                                       style_profile_id=inputs.style_profile_id)
+                                       style_profile_id=inputs.style_profile_id,
+                                       style_pack_id=pack.pack_id)
                 research, router = engine.prepare_hooks(topic_request)
                 session = Session(mode, topic_request, research, router,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
@@ -1659,11 +1769,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                    topic=inputs.topic, script_body=final.body,
                    architecture_id=session.router.architecture_id, usage=cost_usage)
         return dict(title=final.title, architecture_id=session.router.architecture_id,
+                    style_pack_id=pack.pack_id, style_pack_name=pack.display_name,
+                    format_type=pack.manifest.format_type,
                     cost_usage=cost_usage,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     official_findings=_findings(session),
-                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(final))
+                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(final, style_pack=pack))
 
     @api.post("/api/rewrite-paragraph")
     def rewrite(inputs: Rewrite, request: Request):
@@ -1684,18 +1796,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/check-redlines")
     def check(inputs: Check) -> CriticReport:
+        pack = resolve_pack(inputs.style_pack_id)
         return evaluate_script(
             ScriptDraftInput(title=inputs.title or "未命名口播稿", body=inputs.body),
             kb,
             rule_bundle=rule_store.load(),
+            style_pack=pack,
         )
 
     @api.post("/api/export/docx")
     def export(inputs: Export, request: Request):
         started = time.perf_counter()
-        report = check(Check(title=inputs.title, body=_body(inputs.paragraphs)))
+        pack = resolve_pack(inputs.style_pack_id)
+        report = check(Check(title=inputs.title, body=_body(inputs.paragraphs), style_pack_id=pack.pack_id))
         filename = quote((inputs.title or "口播稿") + ".docx", safe="")
-        document = _document(inputs, report)
+        document = _document(inputs, report, style_pack=pack)
         log_action(extract_actor(request, accounts), "export_docx", started, title=inputs.title,
                    topic=inputs.topic, script_body=_body(inputs.paragraphs),
                    architecture_id=inputs.architecture_id)
@@ -1758,7 +1873,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         rule_bundle: Any,
         operator_key: str,
     ) -> tuple[str, str, str | None, dict[str, Any]]:
-        token = _CURRENT_RULE_CONTEXT.set((rule_bundle, operator_key))
+        token = _CURRENT_RULE_CONTEXT.set((rule_bundle, operator_key, resolve_pack(None)))
         try:
             return _revise_full_script(
                 ReviseScript(title=title, body=body, instruction=instruction, style_profile_id=style_profile_id, mode=mode),

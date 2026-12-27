@@ -95,6 +95,8 @@ class L2StyleProfile(BaseModel):
     id: str
     name: str
     description: str = ""
+    style_pack_id: str = "xiaolin"
+    tenant_id: str = "default"
     rules: list[L2StyleRule] = Field(default_factory=list)
 
 
@@ -249,6 +251,8 @@ class RuleProposal(BaseModel):
     reviewed_by: str = ""
     review_note: str = ""
     source_topic: str = ""
+    style_pack_id: str = "xiaolin"
+    tenant_id: str = "default"
     original_title: str = ""
     original_body: str = ""
     annotations: list[ScriptAnnotation] = Field(default_factory=list)

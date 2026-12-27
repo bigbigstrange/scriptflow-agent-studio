@@ -65,6 +65,23 @@ function charLength(value: string) {
   return Array.from(value.replace(/\s/gu, "")).length;
 }
 
+export interface DynamicRedlineStylePackConfig {
+  pack_id?: string;
+  display_name?: string;
+  format_type?: string;
+  is_default?: boolean;
+  length_policy?: {
+    min_chars?: number;
+    target_min_chars?: number;
+    target_max_chars?: number;
+    max_chars?: number;
+    max_sentence_chars?: number;
+    max_title_chars?: number;
+  };
+  forbidden_identity_terms?: string[];
+  transition_slots?: { phrases: string[] }[];
+}
+
 export interface DynamicRedlineConfig {
   numeric_limits?: {
     max_title_chars_exclusive?: number;
@@ -77,12 +94,30 @@ export interface DynamicRedlineConfig {
     unexplained_jargon?: string[];
     prompt_example_echo?: string[];
   };
+  style_pack?: DynamicRedlineStylePackConfig | null;
 }
 
 export function analyzeScriptRedlines(text: string, title = "", dynamicConfig?: DynamicRedlineConfig | null): RedlineReport {
-  const maxTitleExclusive = dynamicConfig?.numeric_limits?.max_title_chars_exclusive ?? 20;
-  const minBodyChars = dynamicConfig?.numeric_limits?.min_body_chars ?? 650;
-  const maxBodyChars = dynamicConfig?.numeric_limits?.max_body_chars ?? 850;
+  const activePack = dynamicConfig?.style_pack ?? null;
+  const isCustomPack = Boolean(activePack && activePack.pack_id && activePack.pack_id !== "xiaolin" && !activePack.is_default);
+  const maxTitleExclusive = isCustomPack
+    ? ((activePack?.length_policy?.max_title_chars ?? 19) + 1)
+    : (dynamicConfig?.numeric_limits?.max_title_chars_exclusive ?? 20);
+  const minBodyChars = isCustomPack
+    ? (activePack?.length_policy?.min_chars ?? 300)
+    : (dynamicConfig?.numeric_limits?.min_body_chars ?? 650);
+  const maxBodyChars = isCustomPack
+    ? (activePack?.length_policy?.max_chars ?? 650)
+    : (dynamicConfig?.numeric_limits?.max_body_chars ?? 850);
+  const maxClauseChars = isCustomPack
+    ? Math.max(activePack?.length_policy?.max_sentence_chars ?? 22, 20)
+    : 28;
+  const fullDraftThreshold = isCustomPack
+    ? Math.max(120, Math.floor(minBodyChars * 0.7))
+    : 520;
+  const activeTransitionSlots = isCustomPack && activePack?.transition_slots?.length
+    ? activePack.transition_slots.map(slot => slot.phrases).filter(phrases => phrases.length > 0)
+    : oralTransitionSlots;
   const dynamicBanWords = Array.from(new Set([
     ...(dynamicConfig?.ban_word_lists?.written_jargon ?? []),
     ...(dynamicConfig?.ban_word_lists?.unexplained_jargon ?? []),
@@ -98,34 +133,43 @@ export function analyzeScriptRedlines(text: string, title = "", dynamicConfig?: 
   const plainOpening = /^[“「"‘]*(?:大家好|欢迎来到|今天我们来聊|今天给大家分享|哈喽|同学们好)/u.test(opening);
   const hasHook = !plainOpening && /\d|[？?？！!]|难道|凭什么|你以为|怎么|为什么|谁能想到|反而|却|竟然|别|踩坑|坑|亏|涨价|被拒|预算|负担|焦虑|来不及|到底|其实|难/u.test(opening);
   const conclusions = sentences.slice(0, 3).join(" ").match(/说白了|核心|只砍|赢麻|关键|本质|真相|直接|其实|我的判断|结论|原因|不是|而是|规则|门槛|窗口|翻倍|缩水|涨|跌|[？?]/gu) ?? [];
-  const longSentenceCount = clauses.filter(clause => charLength(clause) > 28).length;
+  const longSentenceCount = clauses.filter(clause => charLength(clause) > maxClauseChars).length;
   const longSentenceRatio = clauses.length ? longSentenceCount / clauses.length : 0;
   const analogies = compact.match(/好比|好像|就像|就跟|打个比方|相当于|筛子|跳板|跟.{1,10}一样/gu) ?? [];
   const turns = compact.match(/没想到|这还没完|不过|可是|反而|偏偏|结果|你猜|但|哎|却|错啦|其实|别慌|别急|反转/gu) ?? [];
   const scannedAll = (title + "\n" + text).normalize("NFKC").toLowerCase();
   const scannedCompactAll = scannedAll.replace(/\s/gu, "");
   const bodyCompact = compact.normalize("NFKC").toLowerCase();
+  const formatHits: string[] = [];
+  if (activePack?.format_type === "solo_teleprompter" && /^\s*\[[^\]]{1,12}\]/m.test(text)) {
+    formatHits.push("单人口播稿混入多角色台本标签");
+  }
   const styleHits = [
     ...mergedStyleWords.filter(word => scannedAll.includes(word.toLowerCase())),
     ...oldScriptBanPhrases.filter(word => scannedAll.includes(word.toLowerCase())),
     ...aiStageBanPhrases.filter(word => bodyCompact.includes(word.toLowerCase())),
+    ...formatHits,
   ];
   const magnetPromiseHit = text.match(unavailableMagnetPromise)?.[0];
   const foundationStanceHit = sentences.find(s => positiveFoundationPromo.test(s) && !negatedFoundation.test(s));
+  const identityLeakHits = (activePack?.forbidden_identity_terms ?? [])
+    .filter(term => term && scannedCompactAll.includes(term.normalize("NFKC").toLowerCase().replace(/\s/gu, "")))
+    .map(term => "原博主串台词：" + term);
   const complianceHits = [
     ...complianceWords.filter(word => scannedCompactAll.includes(word.toLowerCase())),
+    ...identityLeakHits,
     ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];
   const tooLong = charCount > maxBodyChars;
-  const tooShort = charCount >= 520 && charCount < minBodyChars;
-  const matchedSlots = oralTransitionSlots.map(slot => slot.filter(phrase => text.includes(phrase)));
-  const tooFewTransitions = charCount >= 520 && matchedSlots.filter(slot => slot.length > 0).length < 2;
+  const tooShort = charCount >= fullDraftThreshold && charCount < minBodyChars;
+  const matchedSlots = activeTransitionSlots.map(slot => slot.filter(phrase => text.includes(phrase)));
+  const tooFewTransitions = charCount >= fullDraftThreshold && matchedSlots.filter(slot => slot.length > 0).length < 2;
   const repeatedTransitions = matchedSlots.flat().filter(phrase => text.includes(phrase, text.indexOf(phrase) + phrase.length));
   const titleChars = charLength(title);
   const titleTooLong = titleChars >= maxTitleExclusive;
   const rhythmDetailParts = [
-    "自然停顿气口超 28 字占 " + Math.round(longSentenceRatio * 100) + "%",
+    "自然停顿气口超 " + maxClauseChars + " 字占 " + Math.round(longSentenceRatio * 100) + "%",
     "正文 " + charCount + " 字",
     analogies.length ? "含自然比喻" : "直给口语",
   ];

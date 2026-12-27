@@ -12,7 +12,7 @@ import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
 import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, getStoredOperatorName,
   hasDismissedOperatorPrompt, loginAdmin, loginMember, markDismissedOperatorPrompt, saveHistory, setStoredOperatorName, switchToMember, type ApiMode, type HealthResponse, type KBOverview,
-  type StoredScriptRecordPayload, type StyleProfileMeta } from "@/lib/api-client";
+  type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta } from "@/lib/api-client";
 import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
   ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
@@ -47,6 +47,7 @@ export default function WorkbenchPage() {
   const [apiMode, setApiMode] = useState<ApiMode>("auto");
   const [countries, setCountries] = useState<Country[]>();
   const [styleProfiles, setStyleProfiles] = useState<StyleProfileMeta[]>();
+  const [stylePacks, setStylePacks] = useState<StylePackMeta[]>([]);
   const [dynamicRedlineConfig, setDynamicRedlineConfig] = useState<DynamicRedlineConfig | null>(null);
   const [schoolsCount, setSchoolsCount] = useState(0);
   const [activePage, setActivePage] = useState<NavPageId>("create");
@@ -89,6 +90,7 @@ export default function WorkbenchPage() {
       const meta = await fetchMeta();
       setCountries(meta.countries);
       if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
+      if (meta.style_packs) setStylePacks(meta.style_packs);
       setDynamicRedlineConfig({
         numeric_limits: meta.numeric_limits,
         ban_word_lists: meta.dynamic_ban_words,
@@ -141,6 +143,7 @@ export default function WorkbenchPage() {
           health = initialHealth;
           setCountries(meta.countries);
           if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
+          if (meta.style_packs) setStylePacks(meta.style_packs);
           setDynamicRedlineConfig({
             numeric_limits: meta.numeric_limits,
             ban_word_lists: meta.dynamic_ban_words,
@@ -478,7 +481,7 @@ export default function WorkbenchPage() {
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
       <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries}
-        styleProfiles={styleProfiles} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
+        styleProfiles={styleProfiles} stylePacks={stylePacks} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
         operatorName={mounted ? operatorName : ""}
         apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
         recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
@@ -488,7 +491,7 @@ export default function WorkbenchPage() {
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
-    {activePage === "history" && <HistoryView scripts={historyScripts}
+    {activePage === "history" && <HistoryView scripts={historyScripts} stylePacks={stylePacks}
       onEdit={openScript} onNew={newScript} onNotify={notify} onDelete={handleDeleteScript} />}
     {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}

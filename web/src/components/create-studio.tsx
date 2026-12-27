@@ -13,7 +13,7 @@ import {
   copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, pollGenerateBatch, reviseScript,
   startGenerateBatch, triggerBlobDownload,
   type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type RuleExtractionResult, type ScriptAnnotation,
-  type StoredScriptRecordPayload, type StyleProfileMeta,
+  type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta,
 } from "@/lib/api-client";
 import { HotNewsStrip } from "@/components/hot-news-strip";
 import { RuleProposalModal } from "@/components/rule-proposal-modal";
@@ -25,6 +25,7 @@ interface CreateStudioProps {
   loadedScript?: StoredScriptRecordPayload | null;
   countries?: Country[];
   styleProfiles?: StyleProfileMeta[];
+  stylePacks?: StylePackMeta[];
   dynamicRedlineConfig?: DynamicRedlineConfig | null;
   isAdmin?: boolean;
   operatorName?: string;
@@ -45,6 +46,9 @@ interface EditableDoc {
   id: string;
   architectureId: string;
   architectureName: string;
+  stylePackId?: string;
+  stylePackName?: string;
+  formatType?: string;
   title: string;
   body: string;
   originalTitle: string;
@@ -232,11 +236,64 @@ const DEFAULT_STYLE_PROFILES: StyleProfileMeta[] = [
   { id: "warm_advisor", name: "温和顾问版", description: "娓娓道来算清账本，适合预算规划与家长决策选题", rule_count: 2 },
 ];
 
+const FALLBACK_XIAOLIN_STYLE_PACK: StylePackMeta = {
+  pack_id: "xiaolin",
+  display_name: "小Lin说｜深度知识拆解",
+  short_name: "小Lin说",
+  tenant_id: "default",
+  industry_tags: ["study_abroad"],
+  archetype: "solo_deep_knowledge",
+  archetype_label: "深度知识拆解",
+  format_type: "solo_teleprompter",
+  format_label: "单人口播提词器",
+  notes: "反常识侦探叙事 + 生活化沙盘，适合 700–850 字高密度深度拆解。",
+  is_default: true,
+  length_policy: {
+    min_chars: 650,
+    target_min_chars: 700,
+    target_max_chars: 850,
+    max_chars: 850,
+    max_sentence_chars: 25,
+    max_title_chars: 19,
+  },
+  forbidden_identity_terms: [],
+  stripped_risk_patterns: [],
+  transition_slots: [],
+  architectures: ARCHITECTURES.map(a => ({
+    id: a.id,
+    name: a.name,
+    best_for: a.bestFor,
+    preview_summary: a.tagline,
+    stages: a.stages,
+    example_title: a.exampleTitle,
+    example_paragraphs: a.exampleParagraphs,
+  })),
+};
+
+function toDisplayArchitectures(pack: StylePackMeta): Architecture[] {
+  if (pack.is_default || pack.pack_id === "xiaolin") {
+    return ARCHITECTURES;
+  }
+  return pack.architectures.map(a => ({
+    id: a.id,
+    name: a.name,
+    tagline: a.preview_summary || a.best_for,
+    bestFor: a.best_for,
+    xiaolinRef: pack.display_name,
+    stages: a.stages,
+    exampleTitle: a.example_title || a.name,
+    exampleMeta: `${pack.display_name} · ${pack.archetype_label} · 目标 ${pack.length_policy.target_min_chars}–${pack.length_policy.target_max_chars} 字 · ${pack.format_label}`,
+    exampleParagraphs: a.example_paragraphs.length ? a.example_paragraphs : [a.best_for],
+  }));
+}
+
 function StudioSession({
   loadedScript, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
-  countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES,
+  countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
   dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
+  const availableStylePacks = stylePacks.length ? stylePacks : [FALLBACK_XIAOLIN_STYLE_PACK];
+  const initialPackId = loadedScript?.stylePackId || "xiaolin";
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
   const [step, setStep] = useState(loadedScript ? 2 : 0);
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
@@ -244,10 +301,14 @@ function StudioSession({
   const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
   const [audience, setAudience] = useState<string[]>(initialPreset?.defaultAudienceIds || []);
   const [extra, setExtra] = useState(loadedScript?.audience || "");
+  const [stylePackId, setStylePackId] = useState<string>(initialPackId);
   const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
   const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
-  const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | null>(null);
+  const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
+
+  const activeStylePack = availableStylePacks.find(p => p.pack_id === stylePackId) || availableStylePacks[0];
+  const packArchitectures = toDisplayArchitectures(activeStylePack);
 
   // V2.2 双模式规则进化状态（方式 A：Word 批注；方式 B：并排直改）
   const [ruleWorkspaceMode, setRuleWorkspaceMode] = useState<"normal" | "annotations" | "direct_edit">("normal");
@@ -269,12 +330,17 @@ function StudioSession({
     if (!loadedScript) return {};
     const bodyText = paragraphsToBody(loadedScript.paragraphs);
     const archId = loadedScript.architectureId || ARCHITECTURES[0].id;
-    const archName = ARCHITECTURES.find(a => a.id === archId)?.name || archId;
+    const loadedPack = availableStylePacks.find(p => p.pack_id === (loadedScript.stylePackId || "xiaolin"));
+    const archName = loadedPack?.architectures.find(a => a.id === archId)?.name
+      || ARCHITECTURES.find(a => a.id === archId)?.name || archId;
     return {
       [archId]: {
         id: loadedScript.id,
         architectureId: archId,
         architectureName: archName,
+        stylePackId: loadedScript.stylePackId || "xiaolin",
+        stylePackName: loadedScript.stylePackName || loadedPack?.display_name || "小Lin说｜深度知识拆解",
+        formatType: loadedPack?.format_type || "solo_teleprompter",
         title: loadedScript.title,
         body: bodyText,
         originalTitle: loadedScript.title,
@@ -324,6 +390,9 @@ function StudioSession({
                 id: createClientId(),
                 architectureId: item.script.architecture_id,
                 architectureName: item.script.architecture_name,
+                stylePackId: item.script.style_pack_id || job.style_pack_id || stylePackId,
+                stylePackName: item.script.style_pack_name || job.style_pack_name || activeStylePack.display_name,
+                formatType: item.script.format_type || job.format_type || activeStylePack.format_type,
                 title: item.script.title,
                 body: item.script.body,
                 originalTitle: item.script.title,
@@ -380,11 +449,29 @@ function StudioSession({
   const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initialPreset : undefined);
   const selectedSchools = availableSchools.filter(s => schoolIds.includes(s.id));
   const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "留学申请学生及家长";
-  const recommendedArchId = recommend(topic + " " + extra, audience, preset);
+  const recommendedArchId = activeStylePack.is_default || activeStylePack.pack_id === "xiaolin"
+    ? recommend(topic + " " + extra, audience, preset)
+    : (packArchitectures[0]?.id || ARCHITECTURES[0].id);
+
+  function handleSelectStylePack(nextPackId: string) {
+    const nextPack = availableStylePacks.find(p => p.pack_id === nextPackId) || availableStylePacks[0];
+    setStylePackId(nextPack.pack_id);
+    if (nextPack.is_default || nextPack.pack_id === "xiaolin") {
+      setSelectedArchs([recommend(topic + " " + extra, audience, preset)]);
+    } else {
+      const firstId = nextPack.architectures[0]?.id;
+      if (firstId) setSelectedArchs([firstId]);
+    }
+    setFilter(null);
+  }
 
   function goToArchStep() {
     if (!topic.trim()) return;
-    setSelectedArchs(prev => (prev.length ? prev : [recommendedArchId]));
+    const validIds = new Set(packArchitectures.map(a => a.id));
+    setSelectedArchs(prev => {
+      const kept = prev.filter(id => validIds.has(id));
+      return kept.length ? kept : [recommendedArchId];
+    });
     setStep(1);
   }
 
@@ -424,14 +511,17 @@ function StudioSession({
     if (!apiConnected) {
       const localDocs: Record<string, EditableDoc> = {};
       const localItems: BatchItemState[] = selectedArchs.map(aid => {
-        const arch = ARCHITECTURES.find(a => a.id === aid)!;
-        const sampleBody = preset
+        const arch = packArchitectures.find(a => a.id === aid) || packArchitectures[0];
+        const sampleBody = preset && activeStylePack.is_default
           ? paragraphsToBody(preset.paragraphs)
-          : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n我做高端留学规划9年，今天按「${arch.name}」的思路帮你把这笔账算清楚。\n\n把你的本科院校、均分和目标专业私信发我，我帮你做一次背景评估和定校诊断。`;
+          : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n我做高端留学规划9年，今天按「${activeStylePack.short_name} · ${arch.name}」的思路帮你把这笔账算清楚。\n\n把你的本科院校、均分和目标专业私信发我，我帮你做一次背景评估和定校诊断。`;
         localDocs[aid] = {
           id: createClientId(),
           architectureId: aid,
           architectureName: arch.name,
+          stylePackId: activeStylePack.pack_id,
+          stylePackName: activeStylePack.display_name,
+          formatType: activeStylePack.format_type,
           title: topic.trim(),
           body: sampleBody,
           originalTitle: topic.trim(),
@@ -463,6 +553,7 @@ function StudioSession({
         target_audience: readership,
         architecture_ids: selectedArchs,
         style_profile_id: styleProfileId,
+        style_pack_id: activeStylePack.pack_id,
         mode: apiMode,
         hot_news_context: selectedHotNews ? {
           news_id: selectedHotNews.id,
@@ -485,13 +576,28 @@ function StudioSession({
   }
 
   const activeDoc = docsByArch[activeArchId];
+  const activeDocPack = availableStylePacks.find(p => p.pack_id === (activeDoc?.stylePackId || activeStylePack.pack_id)) || activeStylePack;
+  const effectiveRedlineConfig: DynamicRedlineConfig | null = {
+    ...(dynamicRedlineConfig ?? {}),
+    style_pack: {
+      pack_id: activeDocPack.pack_id,
+      display_name: activeDocPack.display_name,
+      format_type: activeDocPack.format_type,
+      is_default: activeDocPack.is_default,
+      length_policy: activeDocPack.length_policy,
+      forbidden_identity_terms: activeDocPack.forbidden_identity_terms,
+      transition_slots: activeDocPack.transition_slots,
+    },
+  };
   const activeBatchItem = batchItems.find(item => item.architecture_id === activeArchId);
   const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
-  const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title, dynamicRedlineConfig) : null;
+  const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig) : null;
   const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
   const availableStyles = styleProfiles.length ? styleProfiles : DEFAULT_STYLE_PROFILES;
   const activeStyleMeta = availableStyles.find(s => s.id === styleProfileId) || availableStyles[0];
-  const maxTitleLimit = (dynamicRedlineConfig?.numeric_limits?.max_title_chars_exclusive ?? 20) - 1;
+  const maxTitleLimit = activeDocPack.is_default
+    ? ((dynamicRedlineConfig?.numeric_limits?.max_title_chars_exclusive ?? 20) - 1)
+    : activeDocPack.length_policy.max_title_chars;
   const activeAnnotations = annotationsByArch[activeArchId] || [];
 
   function openAnnotationsMode() {
@@ -531,6 +637,7 @@ function StudioSession({
         user_note: modeType === "direct_edit" ? directEditNote.trim() : "",
         architecture_id: activeDoc.architectureId,
         style_profile_id: styleProfileId,
+        style_pack_id: activeDocPack.pack_id,
         mode: apiMode,
       });
       setActiveExtraction(result);
@@ -568,6 +675,7 @@ function StudioSession({
         instruction,
         architecture_id: activeDoc.architectureId,
         style_profile_id: styleProfileId,
+        style_pack_id: activeDocPack.pack_id,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
       });
@@ -613,7 +721,7 @@ function StudioSession({
     if (!activeDoc || !onSaveToHistory || saving) return;
     setSaving(true);
     try {
-      const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title, dynamicRedlineConfig);
+      const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig);
       const record: StoredScriptRecordPayload = {
         id: activeDoc.id,
         title: activeDoc.title.trim() || topic.trim() || "未命名口播稿",
@@ -623,6 +731,8 @@ function StudioSession({
         schools: schoolIds,
         audience: readership,
         architectureId: activeDoc.architectureId,
+        stylePackId: activeDocPack.pack_id,
+        stylePackName: activeDocPack.display_name,
         paragraphs: bodyToParagraphs(activeDoc.body),
         officialFindings: activeDoc.officialFindings,
         criticScore: safety.overallScore,
@@ -657,6 +767,7 @@ function StudioSession({
         title: activeDoc.title.trim() || "口播稿",
         topic: topic.trim(),
         architecture_id: activeDoc.architectureId,
+        style_pack_id: activeDocPack.pack_id,
         paragraphs: bodyToParagraphs(activeDoc.body),
         official_findings: activeDoc.officialFindings,
       });
@@ -690,6 +801,8 @@ function StudioSession({
           placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
           onChange={e => setTopic(e.target.value)} />
         <div className="wb-intake-controls">
+          <button className="wb-chip" aria-label="选择对标博主风格" aria-expanded={filter === "pack"} onClick={() => setFilter(filter === "pack" ? null : "pack")}>
+            <span>博主风格：{activeStylePack.short_name || activeStylePack.display_name}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择国家或地区" aria-expanded={filter === "country"} onClick={() => setFilter(filter === "country" ? null : "country")}>
             <span>{countryLabel || "国家 / 地区"}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择目标院校" aria-expanded={filter === "school"} onClick={() => setFilter(filter === "school" ? null : "school")}>
@@ -700,6 +813,31 @@ function StudioSession({
             <span>语气：{activeStyleMeta?.name || "标准均衡版"}</span><ChevronDown size={14} /></button>
         </div>
         {filter && <div className="wb-intake-options">
+          {filter === "pack" && <section>
+            <h3>对标博主风格（业务事实仍 100% 归属留学底座）</h3>
+            <div className="wb-style-pack-grid">
+              {availableStylePacks.map(pack => {
+                const active = pack.pack_id === activeStylePack.pack_id;
+                return (
+                  <button key={pack.pack_id} type="button" className="wb-style-pack-option" aria-pressed={active}
+                    onClick={() => handleSelectStylePack(pack.pack_id)}>
+                    <div className="wb-style-pack-option-top">
+                      <strong>{pack.short_name || pack.display_name}</strong>
+                      <span className="wb-arch-badge">{pack.archetype_label}</span>
+                    </div>
+                    <div className="wb-style-pack-option-meta">
+                      <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
+                      <span>·</span>
+                      <span>{pack.format_label}</span>
+                      <span>·</span>
+                      <span>{pack.architectures.length} 套架构</span>
+                    </div>
+                    {pack.notes && <p className="wb-style-pack-option-desc">{pack.notes}</p>}
+                  </button>
+                );
+              })}
+            </div>
+          </section>}
           {(filter === "country" || (filter === "school" && !countries.length)) &&
             <Chips label="国家 / 地区" items={catalog} selected={countries} onToggle={id => {
               setCountries(toggle(countries, id));
@@ -761,19 +899,38 @@ function StudioSession({
     </>}
 
     {step === 1 && <>
+      <div className="wb-style-pack-bar" role="radiogroup" aria-label="切换对标博主风格">
+        <span className="wb-style-pack-bar-label">对标博主风格</span>
+        <div className="wb-style-pack-pills">
+          {availableStylePacks.map(pack => {
+            const active = pack.pack_id === activeStylePack.pack_id;
+            return (
+              <button key={pack.pack_id} type="button" role="radio" aria-checked={active}
+                className="wb-style-pack-pill"
+                onClick={() => handleSelectStylePack(pack.pack_id)}>
+                <strong>{pack.short_name || pack.display_name}</strong>
+                <span>{pack.archetype_label} · {pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars}字</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="wb-arch-toolbar">
         <div>
           <h1 style={{ margin: "0 0 6px" }}>选择文稿架构（支持多选）</h1>
-          <p>选题：<strong>{topic}</strong> · 已选 <strong>{selectedArchs.length}</strong> 个架构，将分别生成 <strong>{selectedArchs.length}</strong> 篇独立终稿</p>
+          <p>
+            选题：<strong>{topic}</strong> · 风格：<strong>{activeStylePack.short_name}</strong>（{activeStylePack.format_label}，目标 {activeStylePack.length_policy.target_min_chars}–{activeStylePack.length_policy.target_max_chars} 字） · 已选 <strong>{selectedArchs.length}</strong> 个架构
+          </p>
         </div>
         <div className="wb-chips">
-          <button className="wb-chip" onClick={() => setSelectedArchs(ARCHITECTURES.map(a => a.id))}>全选 5 种</button>
+          <button className="wb-chip" onClick={() => setSelectedArchs(packArchitectures.map(a => a.id))}>全选 {packArchitectures.length} 种</button>
           <button className="wb-chip" onClick={() => setSelectedArchs([recommendedArchId])}>仅选推荐</button>
         </div>
       </div>
 
       <div className="wb-architectures">
-        {ARCHITECTURES.map(a => {
+        {packArchitectures.map(a => {
           const checked = selectedArchs.includes(a.id);
           return <article key={a.id} className="wb-architecture-card" aria-pressed={checked}
             style={{ cursor: "pointer" }}
@@ -897,8 +1054,9 @@ function StudioSession({
 
         <article className="wb-script-card">
           <header className="wb-script-card-head">
-            <span className="wb-script-style-label">
+            <span className="wb-script-style-label" style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <strong>{activeDoc.architectureName}</strong>
+              <span className="wb-arch-badge">{activeDocPack.short_name || activeDocPack.display_name} · {activeDocPack.format_label}</span>
             </span>
             <div className="wb-script-head-actions">
               <button type="button" className="wb-script-outline-btn"
@@ -953,12 +1111,17 @@ function StudioSession({
           {ruleWorkspaceMode === "normal" && reviseOpen && <div className="wb-script-revise-bar">
             <div className="wb-quick-revise-chips">
               <span>快捷精修：</span>
-              {QUICK_REVISE_PRESETS.map(preset => (
-                <button key={preset.label} type="button" disabled={revising}
-                  onClick={() => { setReviseInput(preset.instruction); void handleRevise(preset.instruction); }}>
-                  {preset.label}
-                </button>
-              ))}
+              {QUICK_REVISE_PRESETS.map(preset => {
+                const inst = preset.label === "精简压缩啰嗦句"
+                  ? `删掉重复铺垫和原地复读段落，把整篇收紧到 ${activeDocPack.length_policy.target_min_chars}-${activeDocPack.length_policy.target_max_chars} 字高密度口播`
+                  : preset.instruction;
+                return (
+                  <button key={preset.label} type="button" disabled={revising}
+                    onClick={() => { setReviseInput(inst); void handleRevise(inst); }}>
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
             <div className="wb-script-revise-row">
               <input autoFocus value={reviseInput}
@@ -975,7 +1138,7 @@ function StudioSession({
           {ruleWorkspaceMode === "normal" && <div className="wb-script-card-body">
             <div className="wb-script-meta-row">
               <div className="wb-meta-stats">
-                <span>{report.stats.charCount} 字</span>
+                <span>{report.stats.charCount} 字（建议 {activeDocPack.length_policy.target_min_chars}–{activeDocPack.length_policy.target_max_chars} 字）</span>
                 <span>·</span>
                 <span className="wb-title-counter" data-over={report.stats.titleCharCount > maxTitleLimit}>
                   标题 {report.stats.titleCharCount} / {maxTitleLimit} 字

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.rule_store import DynamicRuleBundle
+    from app.style_packs import StylePack
 
 MAX_TITLE_CHARS_EXCLUSIVE: int = 20
 MAX_REAL_CASES_PER_SCRIPT: int = 2
@@ -141,14 +142,24 @@ def check_python_writing_rules(
     referenced_case_ids: list[str] | None = None,
     oral_transition_slots: list[tuple[str, list[str]]] | None = None,
     rule_bundle: DynamicRuleBundle | None = None,
+    style_pack: StylePack | None = None,
 ) -> list[tuple[str, str, str, str]]:
     """对标题与正文执行 Python 级确定性规则检查，返回 (code, message, evidence, fix) 列表。"""
-    max_title = (
-        rule_bundle.numeric_limits.max_title_chars_exclusive
-        if rule_bundle is not None else MAX_TITLE_CHARS_EXCLUSIVE
-    )
-    min_body = rule_bundle.numeric_limits.min_body_chars if rule_bundle is not None else MIN_BODY_CHARS
-    max_body = rule_bundle.numeric_limits.max_body_chars if rule_bundle is not None else MAX_BODY_CHARS
+    use_pack_limits = style_pack is not None and not style_pack.is_default
+    if use_pack_limits and style_pack is not None:
+        lp = style_pack.manifest.length_policy
+        max_title = lp.max_title_chars + 1
+        min_body = lp.min_chars
+        max_body = lp.max_chars
+        full_draft_threshold = max(140, int(min_body * 0.7))
+    else:
+        max_title = (
+            rule_bundle.numeric_limits.max_title_chars_exclusive
+            if rule_bundle is not None else MAX_TITLE_CHARS_EXCLUSIVE
+        )
+        min_body = rule_bundle.numeric_limits.min_body_chars if rule_bundle is not None else MIN_BODY_CHARS
+        max_body = rule_bundle.numeric_limits.max_body_chars if rule_bundle is not None else MAX_BODY_CHARS
+        full_draft_threshold = FULL_DRAFT_CHECK_THRESHOLD
     max_cases = rule_bundle.numeric_limits.max_real_cases if rule_bundle is not None else MAX_REAL_CASES_PER_SCRIPT
     written_ban = (
         tuple(rule_bundle.ban_word_lists.written_jargon)
@@ -182,7 +193,7 @@ def check_python_writing_rules(
             f"删去重复观点和结尾复述，将正文收紧至 {min_body}–{max_body} 字。",
         ))
 
-    if FULL_DRAFT_CHECK_THRESHOLD <= body_len < min_body:
+    if full_draft_threshold <= body_len < min_body:
         issues.append((
             "BODY_TOO_SHORT_WARNING",
             f"正文共 {body_len} 字，低于 {min_body} 字。",
@@ -200,7 +211,7 @@ def check_python_writing_rules(
                     hit_slots.add(name)
                 if count >= 2 and phrase not in repeated:
                     repeated.append(phrase)
-        if body_len >= FULL_DRAFT_CHECK_THRESHOLD and len(hit_slots) < 2:
+        if body_len >= full_draft_threshold and len(hit_slots) < 2:
             issues.append((
                 "ORAL_TRANSITION_TOO_FEW_WARNING",
                 "正文口头衔接偏少。",
