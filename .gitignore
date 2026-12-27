@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv-asr/
 __pycache__/
 *.py[cod]
 .pytest_cache/
