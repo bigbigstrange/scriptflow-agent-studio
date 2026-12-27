@@ -7,6 +7,7 @@ import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
+import { MyRulesDrawer } from "@/components/my-rules-drawer";
 import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
 import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, getStoredOperatorName,
@@ -62,6 +63,7 @@ export default function WorkbenchPage() {
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
+  const [myRulesOpen, setMyRulesOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string } | null>(null);
 
   useEffect(() => { currentPage.current = activePage; }, [activePage]);
@@ -126,13 +128,14 @@ export default function WorkbenchPage() {
         let health: HealthResponse;
         if (connected) {
           [health] = await Promise.all([
-            fetchHealth(), refreshHistory(), currentPage.current === "knowledge" && refreshKnowledge(),
+            fetchHealth(), refreshHistory(),
           ]);
           if (!active) return;
+          if (health.is_admin && currentPage.current === "knowledge") void refreshKnowledge();
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
-          const [initialHealth, meta, history, overview] = await Promise.all([
-            fetchHealth(), fetchMeta(), fetchHistory(), fetchKbCategories(),
+          const [initialHealth, meta, history] = await Promise.all([
+            fetchHealth(), fetchMeta(), fetchHistory(),
           ]);
           if (!active) return;
           health = initialHealth;
@@ -145,7 +148,11 @@ export default function WorkbenchPage() {
           setSchoolsCount(health.schools_count);
           setApiMode(health.default_mode);
           setHistoryScripts(history);
-          setKbOverview(overview);
+          if (health.is_admin) {
+            void refreshKnowledge();
+          } else {
+            setKbOverview(null);
+          }
           setApiConnected(true);
           connected = true;
         }
@@ -160,14 +167,17 @@ export default function WorkbenchPage() {
         setClientIp(health.client_ip || "");
         setNicknameModalOpen(!health.member_login_required && !health.is_admin && !getStoredOperatorName()
           && !dismissedThisVisit.current && !hasDismissedOperatorPrompt());
-        if (!health.is_admin) setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        if (!health.is_admin) {
+          setKbOverview(null);
+          setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        }
       } catch {
         if (!active) return;
         connected = false;
         historyRequest.current++;
         knowledgeRequest.current++;
         setIsAdmin(false);
-        setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
         setApiConnected(false);
         setKbOverview(null);
       } finally {
@@ -220,7 +230,12 @@ export default function WorkbenchPage() {
       setMemberLoginRequired(requiresPassword);
       setIsAdmin(false);
       setAuthenticatedMember(false);
-      setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
+      setKbOverview(null);
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
+      setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       if (requiresPassword) {
         setOperatorName("");
         openAccountSwitch();
@@ -233,6 +248,7 @@ export default function WorkbenchPage() {
       }
       setAccountSwitchOpen(false);
       setAdminPasscodeInput("");
+      void refreshHistory();
       notify("已切换为成员账号" + (name ? " · " + name : ""));
     } catch (reason) {
       notify(reason instanceof Error ? reason.message : "切换成员账号失败");
@@ -252,14 +268,19 @@ export default function WorkbenchPage() {
       setIsAdmin(nextIsAdmin);
       setAuthenticatedMember(true);
       setOperatorName(label);
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
       if (!nextIsAdmin) {
-        setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        setKbOverview(null);
+        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       }
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
       void refreshHistory();
-      void refreshKnowledge();
+      if (nextIsAdmin) void refreshKnowledge();
       notify(nextIsAdmin ? "已登录管理员账号 · " + label : "已登录成员账号 · " + label);
     } catch (reason) {
       setMemberLoginError(reason instanceof Error ? reason.message : "成员账号登录失败");
@@ -277,6 +298,10 @@ export default function WorkbenchPage() {
       setIsAdmin(true);
       setAuthenticatedMember(false);
       setOperatorName(getStoredOperatorName());
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
@@ -379,9 +404,12 @@ export default function WorkbenchPage() {
         break;
       }
     }
+    if (!isAdmin && (page === "knowledge" || page === "audit" || page === "members" || page === "rules")) {
+      return;
+    }
     setActivePage(page);
     if (page === "history") void refreshHistory();
-    if (page === "knowledge") void refreshKnowledge();
+    if (page === "knowledge" && isAdmin) void refreshKnowledge();
   }
 
   const authCardSharedProps = {
@@ -443,7 +471,8 @@ export default function WorkbenchPage() {
     isAdmin={isAdmin} operatorName={mounted ? operatorName : ""} clientIp={clientIp}
     onChangeOperatorName={memberLoginRequired ? undefined : handleSaveOperatorName}
     onOpenAccountSwitch={openAccountSwitch} onSwitchToMember={() => handleSwitchToMember()}
-    kbCategories={kbOverview?.categories}
+    onOpenMyRules={() => setMyRulesOpen(true)}
+    kbCategories={isAdmin ? kbOverview?.categories : undefined}
     apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode} activeModel={activeModel}
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
@@ -456,7 +485,7 @@ export default function WorkbenchPage() {
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
-    {activePage === "knowledge" && <KnowledgeBaseView key={knowledgeVisit}
+    {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
     {activePage === "history" && <HistoryView scripts={historyScripts}
@@ -464,6 +493,7 @@ export default function WorkbenchPage() {
     {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}
+    <MyRulesDrawer open={myRulesOpen} onClose={() => setMyRulesOpen(false)} onNotify={notify} onRulesChanged={refreshMeta} />
     {architecture && <ArchitectureDrawer architecture={architecture} onClose={() => setArchitecture(null)} />}
     {accountSwitchOpen && <dialog ref={accountDialog} className="wb-dialog wb-auth-dialog" aria-label="切换账号"
       onCancel={event => { event.preventDefault(); if (!switchingAccount) setAccountSwitchOpen(false); }}

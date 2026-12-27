@@ -108,6 +108,20 @@ def select_prompt_rules(
     l2_lines = [r.text.strip() for r in chosen_profile.rules if r.enabled] if chosen_profile else []
     l3_rules = rule_bundle.l3_personal_rules.get(operator_key, []) if operator_key else []
     l3_lines = [r.text.strip() for r in l3_rules if r.enabled]
+    member_space = rule_bundle.member_rule_spaces.get(operator_key) if operator_key else None
+    if member_space is not None:
+        for m_rule in member_space.rules:
+            if m_rule.enabled and _tag_matches(m_rule.tags, countries, architecture_id):
+                cleaned = m_rule.text.strip()
+                if cleaned and cleaned not in l3_lines:
+                    l3_lines.append(cleaned)
+        m_ban = [
+            *member_space.ban_word_lists.written_jargon,
+            *member_space.ban_word_lists.unexplained_jargon,
+            *member_space.ban_word_lists.prompt_example_echo,
+        ]
+        if m_ban:
+            l3_lines.append("个人禁用词（严禁出现）：" + "、".join(dict.fromkeys(m_ban[:20])) + "。")
     return {
         "l1_lines": l1_lines,
         "style_profile_name": chosen_profile.name if chosen_profile else "",

@@ -22,6 +22,7 @@ export type WorkbenchDestination =
 export interface WorkbenchShellProps {
   onOpenAccountSwitch?: () => void;
   onSwitchToMember?: () => void | Promise<void>;
+  onOpenMyRules?: () => void;
   isAdmin?: boolean;
   operatorName?: string;
   clientIp?: string;
@@ -40,10 +41,18 @@ export interface WorkbenchShellProps {
   isHomeAtmosphere?: boolean;
 }
 
-const basePages = [
+const memberPages = [
+  { id: "create", name: "创作文稿", icon: PenLine },
+  { id: "history", name: "历史文稿", icon: FileClock },
+] as const;
+
+const adminPages = [
   { id: "create", name: "创作文稿", icon: PenLine },
   { id: "knowledge", name: "知识库", icon: BookOpen },
   { id: "history", name: "历史文稿", icon: FileClock },
+  { id: "rules", name: "写稿规则库", icon: SlidersHorizontal },
+  { id: "audit", name: "操作记录与费用", icon: Activity },
+  { id: "members", name: "成员账号管理", icon: Users },
 ] as const;
 
 interface SearchEntry {
@@ -53,9 +62,10 @@ interface SearchEntry {
   destination: WorkbenchDestination;
 }
 
-function SearchModal({ history, kbCategories, onNavigate, onClose }: {
+function SearchModal({ history, kbCategories, isAdmin, onNavigate, onClose }: {
   history: HistoryScript[];
   kbCategories?: KBCategorySummary[];
+  isAdmin: boolean;
   onNavigate: WorkbenchShellProps["onNavigate"];
   onClose: () => void;
 }) {
@@ -64,7 +74,7 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
   const term = query.trim();
   const [remote, setRemote] = useState<{ query: string; hits: KBSearchHit[] } | null>(null);
   useEffect(() => {
-    if (!kbCategories || !term) return;
+    if (!isAdmin || !kbCategories || !term) return;
     let active = true;
     const timer = window.setTimeout(async () => {
       try {
@@ -75,36 +85,38 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
       }
     }, 300);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [kbCategories, term]);
+  }, [isAdmin, kbCategories, term]);
   useEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
   }, []);
-  const categories = kbCategories ?? KNOWLEDGE_BASE_CATEGORIES;
+  const categories = isAdmin ? (kbCategories ?? KNOWLEDGE_BASE_CATEGORIES) : [];
   const documents: SearchEntry[] = [];
-  for (const category of categories) {
-    for (const file of category.files) {
-      if (kbCategories && documents.length >= 120) break;
-      const path = typeof file === "string" ? file : file.relative_path;
-      documents.push({ label: path, group: category.name, page: "knowledge",
-        destination: { kind: "category", id: category.id, file: path } });
+  if (isAdmin) {
+    for (const category of categories) {
+      for (const file of category.files) {
+        if (kbCategories && documents.length >= 120) break;
+        const path = typeof file === "string" ? file : file.relative_path;
+        documents.push({ label: path, group: category.name, page: "knowledge",
+          destination: { kind: "category", id: category.id, file: path } });
+      }
     }
   }
   const entries: SearchEntry[] = [
     ...history.map((script): SearchEntry => ({
       label: script.title, group: "历史文稿", page: "history", destination: { kind: "script", id: script.id },
     })),
-    ...categories.map((category): SearchEntry => ({
+    ...(isAdmin ? categories.map((category): SearchEntry => ({
       label: category.name, group: "知识库", page: "knowledge", destination: { kind: "category", id: category.id },
-    })),
+    })) : []),
     ...documents,
     ...ARCHITECTURES.map((arch): SearchEntry => ({
       label: arch.name, group: "架构", page: "create", destination: { kind: "architecture", id: arch.id },
     })),
   ];
   const results = entries.filter(entry => (entry.label + " " + entry.group).toLowerCase().includes(term.toLowerCase()));
-  if (kbCategories && remote?.query === term) {
+  if (isAdmin && kbCategories && remote?.query === term) {
     const displayed = new Set(results.flatMap(({ destination }) => destination.kind === "category" && destination.file
       ? [destination.id + "/" + destination.file] : []));
     for (const hit of remote.hits) {
@@ -124,7 +136,8 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
       onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="wb-search-field">
         <Search size={19} aria-hidden="true" />
-        <input autoFocus aria-label="搜索文稿、知识库与架构" placeholder="搜索文稿、知识库与架构"
+        <input autoFocus aria-label={isAdmin ? "搜索文稿、知识库与架构" : "搜索历史文稿与架构"}
+          placeholder={isAdmin ? "搜索文稿、知识库与架构" : "搜索历史文稿与架构"}
           value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && results[0]) select(results[0]);
@@ -150,13 +163,8 @@ function SearchModal({ history, kbCategories, onNavigate, onClose }: {
 
 export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
   apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories,
-  isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember }: WorkbenchShellProps) {
-  const pages = isAdmin === true ? [
-    ...basePages,
-    { id: "rules", name: "写稿规则库", icon: SlidersHorizontal },
-    { id: "audit", name: "操作记录与费用", icon: Activity },
-    { id: "members", name: "成员账号管理", icon: Users },
-  ] as const : basePages;
+  isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember, onOpenMyRules }: WorkbenchShellProps) {
+  const pages = isAdmin === true ? adminPages : memberPages;
   const displayName = operatorName || (isAdmin ? "管理员" : "运营同事");
   const live = apiMode === "live" || (apiMode === "auto" && hasGeminiKey);
   const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
@@ -258,7 +266,17 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
               aria-label={name} title={name} onClick={() => navigate(id)}>
               <Icon size={16} /><span className="wb-label">{name}</span>
             </button>
-          ))}</div>}
+          ))}
+          {!isAdmin && onOpenMyRules && (
+            <button className="wb-nav-btn" aria-label="我的规则" title="我的规则" onClick={() => {
+              setDrawer(false);
+              setAccount(false);
+              onOpenMyRules();
+            }}>
+              <SlidersHorizontal size={16} /><span className="wb-label">我的规则</span>
+            </button>
+          )}
+          </div>}
           <div className="wb-recent">
             <div className="wb-recent-head">最近访问
               <button className="wb-icon-btn" aria-label="搜索最近文稿" aria-expanded={recentFilter !== null}
@@ -292,10 +310,10 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
         </div>
         <div className="wb-top-actions">
           <button className="wb-search-trigger" aria-label="打开工作台搜索" onClick={() => { setAccount(false); setSearch(true); }}>
-            <Search size={15} /><span>搜索文稿或知识库</span><kbd>Ctrl K</kbd>
+            <Search size={15} /><span>{isAdmin ? "搜索文稿或知识库" : "搜索历史文稿"}</span><kbd>Ctrl K</kbd>
           </button>
           <div className="wb-top-tool-group" role="group" aria-label="快捷导航">
-            <button className="wb-icon-btn" aria-label="打开知识库" title="知识库" onClick={() => navigate("knowledge")}><BookOpen size={17} /></button>
+            {isAdmin && <button className="wb-icon-btn" aria-label="打开知识库" title="知识库" onClick={() => navigate("knowledge")}><BookOpen size={17} /></button>}
             <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
           </div>
           <div ref={accountWrap} className="wb-account-wrap">
@@ -326,7 +344,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
         </div>
       </header>
       <main className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
-      {search && <SearchModal history={history} kbCategories={kbCategories} onNavigate={navigate} onClose={() => setSearch(false)} />}
+      {search && <SearchModal history={history} kbCategories={kbCategories} isAdmin={isAdmin} onNavigate={navigate} onClose={() => setSearch(false)} />}
     </div>
   );
 }

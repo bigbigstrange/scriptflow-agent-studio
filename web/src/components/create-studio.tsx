@@ -466,6 +466,8 @@ function StudioSession({
         mode: apiMode,
         hot_news_context: selectedHotNews ? {
           news_id: selectedHotNews.id,
+          platform: selectedHotNews.platform,
+          platform_label: selectedHotNews.platform_label,
           category: selectedHotNews.category,
           date: selectedHotNews.date,
           headline: selectedHotNews.headline,
@@ -742,7 +744,7 @@ function StudioSession({
       </div>
       <div className="wb-home-links">
         {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
-        <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>
+        {isAdmin && <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>}
       </div>
       <HotNewsStrip
         apiConnected={Boolean(apiConnected)}

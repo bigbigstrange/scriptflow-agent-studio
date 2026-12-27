@@ -253,14 +253,18 @@ export interface PrepareHooksResponse {
   hook_options: { option_id: HookId; hook_type_id: string; bridge_type_id: string; opening_3s_text: string;
     bridge_sentence: string; core_conclusion_sentence: string; rationale: string; full_opening_text: string }[];
 }
-export type HotNewsCategory = "finance_jobs" | "ai_tech" | "study_policy";
+export type HotNewsCategory = string;
+export type HotNewsPlatform = "xiaohongshu" | "douyin" | "weibo" | "toutiao" | "zhihu" | "kuaishou" | "web_news" | string;
 export interface HotNewsItem {
   id: string;
+  platform?: HotNewsPlatform;
+  platform_label?: string;
   category: HotNewsCategory;
   category_label: string;
   date: string;
   headline: string;
   source: string;
+  hot_value?: string;
   summary: string;
   bridge_angle: string;
   suggested_topic: string;
@@ -275,9 +279,12 @@ export interface HotNewsFeed {
   cost_cny: number;
   source_mode: "live" | "cache" | "empty";
   notice: string;
+  platforms_fetched?: string[];
 }
 export interface HotNewsContext {
   news_id?: string;
+  platform?: string;
+  platform_label?: string;
   category?: string;
   date?: string;
   headline: string;
@@ -408,6 +415,8 @@ export interface StoredScriptRecordPayload extends HistoryScript {
   criticScore?: number;
   criticPassed?: boolean;
   modeUsed?: string;
+  ownerKey?: string;
+  ownerName?: string;
 }
 interface ExportPayload {
   title: string;
@@ -820,5 +829,62 @@ export const deleteL1Rule = (ruleId: string) =>
   json<{ active_version: number; budget: RuleBudgetSummary }>(
     "/api/rules/l1/" + encodeURIComponent(ruleId), "DELETE"
   );
+export interface MemberRuleBudget {
+  rule_count: number;
+  max_rule_count: number;
+  rule_chars: number;
+  max_rule_chars: number;
+  ban_words_count: number;
+}
+export interface MyRulesResponse {
+  operator_key: string;
+  display_name: string;
+  updated_at: string;
+  rules: L1GlobalRule[];
+  ban_word_lists: DynamicBanWordLists;
+  budget: MemberRuleBudget;
+  recent_records: RuleProposalRecord[];
+}
+export interface AdminMemberRuleSpace {
+  operator_key: string;
+  display_name: string;
+  updated_at: string;
+  rules: L1GlobalRule[];
+  ban_word_lists: DynamicBanWordLists;
+  budget: MemberRuleBudget;
+}
+
 export const removeBanWord = (list_name: BanListName, word: string) =>
   json<{ active_version: number; budget: RuleBudgetSummary }>("/api/rules/ban-words", "DELETE", { list_name, word });
+
+export const fetchMyRules = () => json<MyRulesResponse>("/api/rules/my");
+export const toggleMyRule = (ruleId: string, enabled: boolean) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/" + encodeURIComponent(ruleId), "PATCH", { enabled });
+export const deleteMyRule = (ruleId: string) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/" + encodeURIComponent(ruleId), "DELETE");
+export const removeMyBanWord = (list_name: BanListName, word: string) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/ban-words", "DELETE", { list_name, word });
+
+export const fetchAdminMemberRules = () => json<{ members: AdminMemberRuleSpace[] }>("/api/rules/admin/members");
+export const toggleAdminMemberRule = (operatorKey: string, ruleId: string, enabled: boolean) =>
+  json<{ ok: boolean }>(
+    "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/rules/" + encodeURIComponent(ruleId),
+    "PATCH",
+    { enabled },
+  );
+export const deleteAdminMemberRule = (operatorKey: string, ruleId: string) =>
+  json<{ ok: boolean }>(
+    "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/rules/" + encodeURIComponent(ruleId),
+    "DELETE",
+  );
+export const removeAdminMemberBanWord = (operatorKey: string, list_name: BanListName, word: string) =>
+  json<{ ok: boolean }>(
+    "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/ban-words",
+    "DELETE",
+    { list_name, word },
+  );
+export const promoteAdminMemberRule = (operatorKey: string, ruleId: string) =>
+  json<{ ok: boolean; active_version: number; budget: RuleBudgetSummary }>(
+    "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/rules/" + encodeURIComponent(ruleId) + "/promote",
+    "POST",
+  );

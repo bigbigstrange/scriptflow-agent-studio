@@ -83,8 +83,12 @@ def test_all_six_actions_logged_and_summarized_for_admin(client, monkeypatch):
     saved = post("/api/history", json={"id": "audit-sample", "title": title, "architectureId": arch,
                                        "paragraphs": revised["paragraphs"]}).json()
     post("/api/export/docx", json={"title": title, "architecture_id": arch, "paragraphs": saved["paragraphs"]})
-    post("/api/kb/upload", data={"category_id": "study_library", "subfolder": "资料"},
-         files={"file": ("notes.txt", b"sample", "text/plain")})
+    # 普通成员不可访问/上传知识库（403），管理员可正常上传知识库
+    assert client.post("/api/kb/upload", headers=MEMBER, data={"category_id": "study_library", "subfolder": "资料"},
+                       files={"file": ("notes.txt", b"sample", "text/plain")}).status_code == 403
+    assert client.post("/api/kb/upload", headers={"X-Operator-Name": quote(NAME)},
+                       data={"category_id": "study_library", "subfolder": "资料"},
+                       files={"file": ("notes.txt", b"sample", "text/plain")}).status_code == 200
     assert client.delete(f"/api/history/{saved['id']}", headers=MEMBER).status_code == 200
 
     logs = client.get("/api/audit/logs").json()
@@ -97,7 +101,11 @@ def test_all_six_actions_logged_and_summarized_for_admin(client, monkeypatch):
     assert rows == sorted(rows, key=lambda r: r["timestamp"], reverse=True)
     for row in rows:
         assert (row["action_label"], row["title"]) == expected[row["action"]]
-        assert (row["client_ip"], row["operator_name"], row["role"]) == (MEMBER_IP, NAME, "member")
+        assert row["operator_name"] == NAME
+        if row["action"] == "upload_kb":
+            assert row["role"] == "admin"
+        else:
+            assert (row["client_ip"], row["role"]) == (MEMBER_IP, "member")
         assert row["elapsed_seconds"] >= 0 and row["status"] == "success"
     for period in ("today", "month", "filtered"):
         assert logs["summary"][f"{period}_count"] == 6

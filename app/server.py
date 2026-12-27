@@ -49,7 +49,8 @@ from app.pipeline.rule_agent import RuleEvolutionAgent, compute_script_diff_hunk
 from app.rule_store import (
     AgentTraceStep, BanListName, ConflictReport, DiffHunk, DynamicRuleBundle, DynamicRuleStore,
     ProposalStatus, RuleOperation, RuleProposal, RuleProposalStore, SandboxComparisonResult,
-    ScriptAnnotation, SourceMode, compute_budget_summary,
+    ScriptAnnotation, SourceMode, apply_operations_to_member_space, build_member_scoped_bundle,
+    compute_budget_summary, compute_member_space_budget,
 )
 
 
@@ -630,13 +631,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         except Exception:
             logging.getLogger(__name__).exception("操作审计写入失败")
 
+    def require_kb_admin(request: Request) -> ActorContext:
+        actor = extract_actor(request, accounts)
+        if not actor.is_admin:
+            raise HTTPException(403, "仅管理员可访问或管理知识库")
+        return actor
+
     @api.get("/api/kb/categories")
     @api.post("/api/kb/sync")
-    def kb_overview():
+    def kb_overview(request: Request):
+        require_kb_admin(request)
         return repo.list_overview()
 
     @api.get("/api/kb/document")
-    def kb_document(category_id: str, relative_path: str):
+    def kb_document(request: Request, category_id: str, relative_path: str):
+        require_kb_admin(request)
         try:
             return repo.read_document_preview(category_id, relative_path)
         except FileNotFoundError as exc:
@@ -647,18 +656,20 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/kb/upload")
     def kb_upload(request: Request, category_id: str = Form(...), subfolder: str = Form(""),
                   file: UploadFile = File(...)):
+        actor = require_kb_admin(request)
         started = time.perf_counter()
         try:
             item = repo.save_uploaded_file(category_id, subfolder, file.filename or "",
                                            file.file.read(MAX_UPLOAD_BYTES + 1))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        log_action(extract_actor(request, accounts), "upload_kb", started, title=item.name,
+        log_action(actor, "upload_kb", started, title=item.name,
                    detail=f"{item.category_id}/{item.relative_path}")
         return {"uploaded": item, "overview": repo.list_overview()}
 
     @api.get("/api/kb/search")
-    def kb_search(q: str = "", category_id: str | None = None, limit: int = 30):
+    def kb_search(request: Request, q: str = "", category_id: str | None = None, limit: int = 30):
+        require_kb_admin(request)
         try:
             hits = repo.search_documents(q, category_id=category_id, limit=limit)
         except ValueError as exc:
@@ -821,6 +832,25 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = extract_actor(request, accounts)
         op_key = _operator_key(actor)
         bundle = rule_store.load()
+        if not actor.is_admin:
+            my_space = rule_store.get_member_space(op_key, actor.operator_name)
+            return {
+                "active_version": bundle.active_version,
+                "updated_at": my_space.updated_at,
+                "updated_by": my_space.display_name,
+                "numeric_limits": bundle.numeric_limits.model_dump(),
+                "ban_word_lists": my_space.ban_word_lists.model_dump(),
+                "l1_global_rules": [],
+                "l2_style_profiles": [
+                    {"id": p.id, "name": p.name, "description": p.description, "rules": []}
+                    for p in bundle.l2_style_profiles
+                ],
+                "l3_personal_rules": [r.model_dump() for r in bundle.l3_personal_rules.get(op_key, [])],
+                "my_rules": [r.model_dump() for r in my_space.rules],
+                "my_budget": compute_member_space_budget(my_space),
+                "budget": compute_budget_summary(bundle, operator_key=op_key),
+                "pending_proposals_count": 0,
+            }
         return {
             "active_version": bundle.active_version,
             "updated_at": bundle.updated_at,
@@ -830,9 +860,139 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "l1_global_rules": [r.model_dump() for r in bundle.l1_global_rules],
             "l2_style_profiles": [p.model_dump() for p in bundle.l2_style_profiles],
             "l3_personal_rules": [r.model_dump() for r in bundle.l3_personal_rules.get(op_key, [])],
+            "member_spaces_count": len([s for s in bundle.member_rule_spaces.values() if s.rules or s.ban_word_lists.written_jargon or s.ban_word_lists.unexplained_jargon or s.ban_word_lists.prompt_example_echo]),
             "budget": compute_budget_summary(bundle, operator_key=op_key),
             "pending_proposals_count": len(proposal_store.list(status="pending_approval")),
         }
+
+    @api.get("/api/rules/my")
+    def get_my_rules(request: Request):
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        space = rule_store.get_member_space(op_key, actor.operator_name)
+        my_proposals = [
+            p.model_dump()
+            for p in proposal_store.list()
+            if p.proposer_key == op_key
+        ][:30]
+        return {
+            "operator_key": op_key,
+            "display_name": space.display_name or actor.operator_name or "成员",
+            "updated_at": space.updated_at,
+            "rules": [r.model_dump() for r in space.rules],
+            "ban_word_lists": space.ban_word_lists.model_dump(),
+            "budget": compute_member_space_budget(space),
+            "recent_records": my_proposals,
+        }
+
+    @api.patch("/api/rules/my/{rule_id}")
+    def toggle_my_rule(rule_id: str, inputs: L1RuleTogglePayload, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            rule_store.toggle_member_rule(op_key, rule_id, inputs.enabled)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(actor, "save_personal_rule", started, title=f"{'启用' if inputs.enabled else '停用'}我的规则 {rule_id}")
+        space = rule_store.get_member_space(op_key, actor.operator_name)
+        return {"ok": True, "budget": compute_member_space_budget(space)}
+
+    @api.delete("/api/rules/my/{rule_id}")
+    def delete_my_rule(rule_id: str, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            rule_store.delete_member_rule(op_key, rule_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(actor, "save_personal_rule", started, title=f"删除我的规则 {rule_id}")
+        space = rule_store.get_member_space(op_key, actor.operator_name)
+        return {"ok": True, "budget": compute_member_space_budget(space)}
+
+    @api.delete("/api/rules/my/ban-words")
+    def delete_my_ban_word(inputs: BanWordRemovePayload, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            rule_store.remove_member_ban_word(op_key, inputs.list_name, inputs.word)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(actor, "save_personal_rule", started, title=f"移除个人禁用词：{inputs.word}")
+        space = rule_store.get_member_space(op_key, actor.operator_name)
+        return {"ok": True, "budget": compute_member_space_budget(space)}
+
+    @api.get("/api/rules/admin/members")
+    def admin_list_member_rules(request: Request):
+        require_rule_admin(request)
+        spaces = rule_store.list_member_spaces()
+        return {
+            "members": [
+                {
+                    "operator_key": s.operator_key,
+                    "display_name": s.display_name or s.operator_key,
+                    "updated_at": s.updated_at,
+                    "rules": [r.model_dump() for r in s.rules],
+                    "ban_word_lists": s.ban_word_lists.model_dump(),
+                    "budget": compute_member_space_budget(s),
+                }
+                for s in spaces
+            ]
+        }
+
+    @api.patch("/api/rules/admin/members/{operator_key}/rules/{rule_id}")
+    def admin_toggle_member_rule(operator_key: str, rule_id: str, inputs: L1RuleTogglePayload, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            rule_store.toggle_member_rule(operator_key, rule_id, inputs.enabled)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(actor, "publish_rule", started, title=f"管理员{'启用' if inputs.enabled else '停用'}成员规则 {operator_key}/{rule_id}")
+        return {"ok": True}
+
+    @api.delete("/api/rules/admin/members/{operator_key}/rules/{rule_id}")
+    def admin_delete_member_rule(operator_key: str, rule_id: str, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            rule_store.delete_member_rule(operator_key, rule_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(actor, "publish_rule", started, title=f"管理员删除成员规则 {operator_key}/{rule_id}")
+        return {"ok": True}
+
+    @api.delete("/api/rules/admin/members/{operator_key}/ban-words")
+    def admin_delete_member_ban_word(operator_key: str, inputs: BanWordRemovePayload, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            rule_store.remove_member_ban_word(operator_key, inputs.list_name, inputs.word)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(actor, "publish_rule", started, title=f"管理员移除成员禁用词 {operator_key}: {inputs.word}")
+        return {"ok": True}
+
+    @api.post("/api/rules/admin/members/{operator_key}/rules/{rule_id}/promote")
+    def admin_promote_member_rule(operator_key: str, rule_id: str, request: Request):
+        started = time.perf_counter()
+        actor = require_rule_admin(request)
+        try:
+            updated = rule_store.promote_member_rule_to_global(
+                operator_key, rule_id, admin_name=actor.operator_name or "管理员"
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(actor, "publish_rule", started, title=f"提升成员规则为全站全局规则：{operator_key}/{rule_id}", detail=f"v{updated.active_version}")
+        return {"ok": True, "active_version": updated.active_version, "budget": compute_budget_summary(updated)}
 
     @api.post("/api/rule-agent/extract")
     def extract_rule_proposal(inputs: RuleExtractPayload, request: Request):
@@ -852,7 +1012,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             if not diff_check and not inputs.user_note.strip():
                 raise HTTPException(400, "方式 B（并排微调直改）请先在右侧编辑框修改内容后再沉淀规则")
 
-        bundle = rule_store.load()
+        raw_bundle = rule_store.load()
+        # 普通成员仅以自身隔离规则空间为上下文，绝不读取或泄露管理员全局规则/其他成员规则
+        bundle = raw_bundle if actor.is_admin else build_member_scoped_bundle(raw_bundle, op_key, actor.operator_name)
         agent = RuleEvolutionAgent()
         with _model_errors(mode):
             result = agent.extract(
@@ -870,7 +1032,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 architecture_id=inputs.architecture_id,
                 style_profile_id=inputs.style_profile_id,
                 operator_key=op_key,
-                local_kb_repo=repo,
+                local_kb_repo=repo if actor.is_admin else None,
                 mode=mode,  # type: ignore[arg-type]
             )
         log_action(
@@ -890,7 +1052,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         op_key = _operator_key(actor)
         mode = _mode(inputs.mode)
         try:
-            preview_bundle = rule_store.preview_operations(inputs.operations, operator_key=op_key)
+            if actor.is_admin:
+                preview_bundle = rule_store.preview_operations(inputs.operations, operator_key=op_key)
+            else:
+                preview_bundle = apply_operations_to_member_space(
+                    rule_store.load(), op_key, actor.operator_name, inputs.operations
+                )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
@@ -943,7 +1110,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         )
         return {
             "sandbox_result": sandbox_result.model_dump(),
-            "budget_preview": compute_budget_summary(preview_bundle, operator_key=op_key),
+            "budget_preview": (
+                compute_budget_summary(preview_bundle, operator_key=op_key)
+                if actor.is_admin
+                else compute_member_space_budget(
+                    preview_bundle.member_rule_spaces.get(op_key)
+                    or rule_store.get_member_space(op_key, actor.operator_name)
+                )
+            ),
             "mode_used": mode,
         }
 
@@ -952,12 +1126,69 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
         op_key = _operator_key(actor)
+
+        # V2.2 强门禁：方式 A（Word 批注）必须先完成沙盒同题重跑对比！
+        all_l3 = all(op.target_scope == "l3" for op in inputs.operations)
+        if not all_l3 and inputs.source_mode == "annotations" and inputs.sandbox_result is None:
+            raise HTTPException(400, "方式 A（Word 批注）必须先完成「沙盒试跑对比」确认效果后，才可保存生效")
+
+        diff_hunks = inputs.diff_hunks
+        if inputs.source_mode == "direct_edit" and not diff_hunks and inputs.revised_body:
+            diff_hunks = compute_script_diff_hunks(
+                inputs.original_title, inputs.original_body,
+                inputs.revised_title or inputs.original_title, inputs.revised_body,
+            )
+
+        # 普通成员：严格隔离，跑完沙盒确认后直接写入该成员自己的规则空间并仅对本人立即生效（绝不影响他人与全局）
+        if not actor.is_admin:
+            try:
+                updated = rule_store.apply_member_operations(
+                    op_key, actor.operator_name or actor.username or "成员", inputs.operations
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            proposal = proposal_store.create(RuleProposal(
+                status="approved",
+                source_mode=inputs.source_mode,
+                proposer_name=actor.operator_name or actor.username or "成员",
+                proposer_username=actor.username,
+                proposer_key=op_key,
+                reviewed_by="自动生效（仅本人隔离空间）",
+                review_note="普通成员独立规则空间生效，不影响其他成员与全局基线",
+                source_topic=inputs.source_topic,
+                original_title=inputs.original_title,
+                original_body=inputs.original_body,
+                annotations=inputs.annotations,
+                revised_title=inputs.revised_title,
+                revised_body=inputs.revised_body,
+                diff_hunks=diff_hunks,
+                user_note=inputs.user_note,
+                summary=inputs.summary or inputs.user_note[:60],
+                operations=inputs.operations,
+                conflict_report=inputs.conflict_report,
+                agent_trace=inputs.agent_trace,
+                sandbox_result=inputs.sandbox_result,
+            ))
+            log_action(
+                actor, "save_personal_rule", started,
+                title=inputs.summary or "沉淀我的隔离写稿规则",
+                topic=inputs.source_topic,
+                detail=f"{inputs.source_mode} | 仅本人隔离生效",
+            )
+            space = updated.member_rule_spaces[op_key]
+            return {
+                "applied_directly": True,
+                "scope": "member_isolated",
+                "active_version": updated.active_version,
+                "proposal": proposal.model_dump(),
+                "budget": compute_member_space_budget(space),
+            }
+
         try:
             rule_store.preview_operations(inputs.operations, operator_key=op_key)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
-        all_l3 = all(op.target_scope == "l3" for op in inputs.operations)
         if all_l3:
             updated = rule_store.save_personal_rules(op_key, inputs.operations)
             log_action(
@@ -972,17 +1203,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 "active_version": updated.active_version,
                 "budget": compute_budget_summary(updated, operator_key=op_key),
             }
-
-        # V2.2 强门禁：方式 A（Word 批注）非 L3 提案必须先完成沙盒同题重跑对比！
-        if inputs.source_mode == "annotations" and inputs.sandbox_result is None:
-            raise HTTPException(400, "方式 A（Word 批注）必须先完成「沙盒试跑对比」确认效果后，才可提交审批或发布")
-
-        diff_hunks = inputs.diff_hunks
-        if inputs.source_mode == "direct_edit" and not diff_hunks and inputs.revised_body:
-            diff_hunks = compute_script_diff_hunks(
-                inputs.original_title, inputs.original_body,
-                inputs.revised_title or inputs.original_title, inputs.revised_body,
-            )
 
         if inputs.publish_immediately and actor.is_admin:
             updated = rule_store.apply_and_publish(
@@ -1484,14 +1704,29 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
     @api.get("/api/history")
-    def history() -> list[StoredScriptRecord]:
-        return HistoryStore(history_path).list_scripts()
+    def history(request: Request) -> list[StoredScriptRecord]:
+        actor = extract_actor(request, accounts)
+        all_records = HistoryStore(history_path).list_scripts()
+        if actor.is_admin:
+            return all_records
+        op_key = _operator_key(actor)
+        return [r for r in all_records if r.ownerKey == op_key]
 
     @api.post("/api/history")
     def save(record: StoredScriptRecord, request: Request) -> StoredScriptRecord:
         started = time.perf_counter()
-        saved = HistoryStore(history_path).upsert_script(record)
-        log_action(extract_actor(request, accounts), "save_script", started, title=saved.title,
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        store = HistoryStore(history_path)
+        existing = store.get_script(record.id)
+        if existing is not None and not actor.is_admin and existing.ownerKey != op_key:
+            raise HTTPException(403, "无权修改其他成员的历史文稿")
+        stamped = record.model_copy(update={
+            "ownerKey": existing.ownerKey if (existing and existing.ownerKey) else op_key,
+            "ownerName": existing.ownerName if (existing and existing.ownerName) else (actor.operator_name or actor.username or "成员"),
+        })
+        saved = store.upsert_script(stamped)
+        log_action(actor, "save_script", started, title=saved.title,
                    topic=saved.topic, script_body=_body(saved.paragraphs),
                    architecture_id=saved.architectureId, detail=f"V{saved.currentVersion}")
         return saved
@@ -1499,11 +1734,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.delete("/api/history/{script_id}")
     def delete(script_id: str, request: Request):
         started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
         store = HistoryStore(history_path)
         prior = store.get_script(script_id)
-        if not store.delete_script(script_id):
+        if prior is None:
             raise HTTPException(404, "找不到历史文稿")
-        log_action(extract_actor(request, accounts), "delete_script", started, title=prior.title if prior else script_id,
+        if not actor.is_admin and prior.ownerKey != op_key:
+            raise HTTPException(403, "无权删除其他成员的历史文稿")
+        store.delete_script(script_id)
+        log_action(actor, "delete_script", started, title=prior.title if prior else script_id,
                    topic=prior.topic if prior else "", script_body=_body(prior.paragraphs) if prior else "",
                    architecture_id=prior.architectureId if prior else "")
         return {"deleted": True}

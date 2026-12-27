@@ -105,6 +105,21 @@ class L3PersonalRule(BaseModel):
     updated_at: str = Field(default_factory=_now_iso)
 
 
+class MemberRuleSpace(BaseModel):
+    """单个成员完全隔离的专属规则空间（成员间互不可见，仅本人写稿生效，管理员可全局查看与管理）。"""
+    operator_key: str
+    display_name: str = ""
+    rules: list[L1GlobalRule] = Field(default_factory=list)
+    ban_word_lists: BanWordLists = Field(
+        default_factory=lambda: BanWordLists(
+            written_jargon=[],
+            unexplained_jargon=[],
+            prompt_example_echo=[],
+        )
+    )
+    updated_at: str = Field(default_factory=_now_iso)
+
+
 class RuleSnapshot(BaseModel):
     numeric_limits: NumericLimits
     ban_word_lists: BanWordLists
@@ -129,6 +144,7 @@ class DynamicRuleBundle(BaseModel):
     l1_global_rules: list[L1GlobalRule] = Field(default_factory=list)
     l2_style_profiles: list[L2StyleProfile] = Field(default_factory=list)
     l3_personal_rules: dict[str, list[L3PersonalRule]] = Field(default_factory=dict)
+    member_rule_spaces: dict[str, MemberRuleSpace] = Field(default_factory=dict)
     version_history: list[RuleVersionEntry] = Field(default_factory=list)
 
 
@@ -791,6 +807,7 @@ class DynamicRuleStore:
                 l1_global_rules=snap.l1_global_rules,
                 l2_style_profiles=snap.l2_style_profiles,
                 l3_personal_rules=current.l3_personal_rules,
+                member_rule_spaces=current.member_rule_spaces,
                 version_history=list(current.version_history),
             )
             restored.version_history.append(
@@ -805,6 +822,262 @@ class DynamicRuleStore:
             if len(restored.version_history) > MAX_VERSION_HISTORY:
                 restored.version_history = restored.version_history[-MAX_VERSION_HISTORY:]
             return self._write_locked(restored)
+
+    def get_member_space(self, operator_key: str, display_name: str = "") -> MemberRuleSpace:
+        current = self.load()
+        existing = current.member_rule_spaces.get(operator_key)
+        if existing is not None:
+            return existing.model_copy(deep=True)
+        return MemberRuleSpace(operator_key=operator_key, display_name=display_name or operator_key)
+
+    def list_member_spaces(self) -> list[MemberRuleSpace]:
+        current = self.load()
+        spaces = [space.model_copy(deep=True) for space in current.member_rule_spaces.values()]
+        spaces.sort(key=lambda s: s.updated_at, reverse=True)
+        return spaces
+
+    def apply_member_operations(
+        self,
+        operator_key: str,
+        display_name: str,
+        operations: list[RuleOperation],
+    ) -> DynamicRuleBundle:
+        with self._lock:
+            current = self._read_or_init_locked()
+            updated = apply_operations_to_member_space(current, operator_key, display_name, operations)
+            return self._write_locked(updated)
+
+    def toggle_member_rule(self, operator_key: str, rule_id: str, enabled: bool) -> DynamicRuleBundle:
+        with self._lock:
+            current = self._read_or_init_locked()
+            space = current.member_rule_spaces.get(operator_key)
+            if space is None:
+                raise KeyError(f"找不到成员规则空间：{operator_key}")
+            target = next((r for r in space.rules if r.id == rule_id), None)
+            if target is None:
+                raise KeyError(f"找不到规则 {rule_id}")
+            target.enabled = enabled
+            target.updated_at = _now_iso()
+            space.updated_at = _now_iso()
+            _validate_member_space_limits(space)
+            return self._write_locked(current)
+
+    def delete_member_rule(self, operator_key: str, rule_id: str) -> DynamicRuleBundle:
+        with self._lock:
+            current = self._read_or_init_locked()
+            space = current.member_rule_spaces.get(operator_key)
+            if space is None:
+                raise KeyError(f"找不到成员规则空间：{operator_key}")
+            before = len(space.rules)
+            space.rules = [r for r in space.rules if r.id != rule_id]
+            if len(space.rules) == before:
+                raise KeyError(f"找不到规则 {rule_id}")
+            space.updated_at = _now_iso()
+            return self._write_locked(current)
+
+    def remove_member_ban_word(self, operator_key: str, list_name: BanListName, word: str) -> DynamicRuleBundle:
+        with self._lock:
+            current = self._read_or_init_locked()
+            space = current.member_rule_spaces.get(operator_key)
+            if space is None:
+                raise KeyError(f"找不到成员规则空间：{operator_key}")
+            items = [w for w in getattr(space.ban_word_lists, list_name) if w != word.strip()]
+            setattr(space.ban_word_lists, list_name, items)
+            space.updated_at = _now_iso()
+            return self._write_locked(current)
+
+    def promote_member_rule_to_global(
+        self,
+        operator_key: str,
+        rule_id: str,
+        admin_name: str,
+    ) -> DynamicRuleBundle:
+        """管理员将成员沉淀的优秀规则提升同步为全站 L1 全局规则。"""
+        current = self.load()
+        space = current.member_rule_spaces.get(operator_key)
+        if space is None:
+            raise KeyError(f"找不到成员规则空间：{operator_key}")
+        target = next((r for r in space.rules if r.id == rule_id), None)
+        if target is None:
+            raise KeyError(f"找不到规则 {rule_id}")
+        op = RuleOperation(
+            op_type="upsert_l1_rule",
+            target_scope="l1",
+            tags=list(target.tags or ["all"]),
+            category=target.category or "style",
+            new_text=target.text,
+            rationale=f"管理员从成员 {space.display_name or operator_key} 的隔离规则提升为全站基线",
+        )
+        return self.apply_and_publish(
+            [op],
+            operator_name=admin_name or "管理员",
+            summary=f"从成员「{space.display_name or operator_key}」提升全局规则：{target.text[:30]}",
+        )
+
+
+def _validate_member_space_limits(space: MemberRuleSpace) -> None:
+    enabled_rules = [r for r in space.rules if r.enabled]
+    if len(enabled_rules) > MAX_L1_RULES:
+        raise ValueError(
+            f"个人规则启用条数已达 {len(enabled_rules)} 条，超过上限 {MAX_L1_RULES} 条，请先合并或删除旧规则。"
+        )
+    total_chars = sum(len(r.text.strip()) for r in enabled_rules)
+    if total_chars > MAX_L1_CHARS:
+        raise ValueError(
+            f"个人规则总字数已达 {total_chars} 字，超过上限 {MAX_L1_CHARS} 字，请先精简或合并旧规则。"
+        )
+
+
+def compute_member_space_budget(space: MemberRuleSpace) -> dict[str, Any]:
+    enabled_rules = [r for r in space.rules if r.enabled]
+    total_chars = sum(len(r.text.strip()) for r in enabled_rules)
+    total_ban = (
+        len(space.ban_word_lists.written_jargon)
+        + len(space.ban_word_lists.unexplained_jargon)
+        + len(space.ban_word_lists.prompt_example_echo)
+    )
+    return {
+        "rule_count": len(enabled_rules),
+        "max_rule_count": MAX_L1_RULES,
+        "rule_chars": total_chars,
+        "max_rule_chars": MAX_L1_CHARS,
+        "ban_words_count": total_ban,
+    }
+
+
+def build_member_scoped_bundle(
+    bundle: DynamicRuleBundle,
+    operator_key: str,
+    display_name: str = "",
+) -> DynamicRuleBundle:
+    """为普通成员构建完全隔离的虚拟规则视图：仅含本人规则与个人词表，绝不暴露管理员全局规则或他人规则。"""
+    space = bundle.member_rule_spaces.get(operator_key) or MemberRuleSpace(
+        operator_key=operator_key,
+        display_name=display_name or operator_key,
+    )
+    return DynamicRuleBundle(
+        active_version=bundle.active_version,
+        updated_at=space.updated_at,
+        updated_by=space.display_name or display_name or operator_key,
+        numeric_limits=bundle.numeric_limits.model_copy(deep=True),
+        ban_word_lists=space.ban_word_lists.model_copy(deep=True),
+        l1_global_rules=[r.model_copy(deep=True) for r in space.rules],
+        l2_style_profiles=[
+            L2StyleProfile(id=p.id, name=p.name, description=p.description, rules=[])
+            for p in bundle.l2_style_profiles
+        ],
+        l3_personal_rules={operator_key: list(bundle.l3_personal_rules.get(operator_key, []))},
+        member_rule_spaces={},
+        version_history=[],
+    )
+
+
+def apply_operations_to_member_space(
+    bundle: DynamicRuleBundle,
+    operator_key: str,
+    display_name: str,
+    operations: list[RuleOperation],
+) -> DynamicRuleBundle:
+    """将普通成员的规则操作安全落入该成员自己的隔离空间（绝不改动全站 L1 / L2 / 他人规则）。"""
+    next_bundle = bundle.model_copy(deep=True)
+    now = _now_iso()
+    space = next_bundle.member_rule_spaces.get(operator_key)
+    if space is None:
+        space = MemberRuleSpace(
+            operator_key=operator_key,
+            display_name=display_name or operator_key,
+            updated_at=now,
+        )
+        next_bundle.member_rule_spaces[operator_key] = space
+    elif display_name:
+        space.display_name = display_name
+
+    for op in operations:
+        if op.op_type == "add_ban_words":
+            list_name = op.ban_list_name or "written_jargon"
+            current_words = list(getattr(space.ban_word_lists, list_name))
+            for word in op.new_words:
+                cleaned = word.strip()
+                if cleaned and cleaned not in current_words:
+                    current_words.append(cleaned)
+            setattr(space.ban_word_lists, list_name, current_words)
+
+        elif op.op_type == "remove_ban_words":
+            list_name = op.ban_list_name or "written_jargon"
+            to_remove = {w.strip() for w in op.new_words if w.strip()}
+            current_words = [w for w in getattr(space.ban_word_lists, list_name) if w not in to_remove]
+            setattr(space.ban_word_lists, list_name, current_words)
+
+        elif op.op_type in {"upsert_l1_rule", "upsert_l2_rule", "upsert_l3_rule"}:
+            text = op.new_text.strip()
+            if not text:
+                raise ValueError("规则内容不能为空。")
+            tags = _clean_tags(op.tags)
+            target_id = op.target_rule_ids[0] if op.target_rule_ids else ""
+            existing = next((r for r in space.rules if r.id == target_id), None) if target_id else None
+            if existing is not None:
+                existing.text = text
+                existing.tags = tags
+                existing.category = op.category or existing.category
+                existing.enabled = True
+                existing.updated_at = now
+            else:
+                new_id = target_id if (target_id and not any(r.id == target_id for r in space.rules)) else _next_rule_id(
+                    "M", {r.id for r in space.rules}
+                )
+                space.rules.append(
+                    L1GlobalRule(
+                        id=new_id,
+                        category=op.category or "style",
+                        text=text,
+                        tags=tags,
+                        enabled=True,
+                        updated_at=now,
+                    )
+                )
+
+        elif op.op_type == "merge_l1_rules":
+            text = op.new_text.strip()
+            if not text:
+                raise ValueError("合并后的规则内容不能为空。")
+            existing_ids = {r.id for r in space.rules}
+            target_set = set(op.target_rule_ids)
+            if not target_set or not target_set.issubset(existing_ids):
+                new_id = _next_rule_id("M", existing_ids)
+                space.rules.append(
+                    L1GlobalRule(id=new_id, category=op.category or "style", text=text, tags=_clean_tags(op.tags), enabled=True, updated_at=now)
+                )
+            else:
+                kept: list[L1GlobalRule] = []
+                merged_tags: list[str] = []
+                inserted = False
+                primary_id = op.target_rule_ids[0]
+                for rule in space.rules:
+                    if rule.id in target_set:
+                        merged_tags.extend(rule.tags)
+                        if not inserted:
+                            final_tags = _clean_tags(op.tags if op.tags and op.tags != ["all"] else (merged_tags or ["all"]))
+                            kept.append(L1GlobalRule(id=primary_id, category=op.category or rule.category, text=text, tags=final_tags, enabled=True, updated_at=now))
+                            inserted = True
+                    else:
+                        kept.append(rule)
+                space.rules = kept
+
+        elif op.op_type in {"delete_l1_rule", "delete_l2_rule", "delete_l3_rule"}:
+            target_set = set(op.target_rule_ids)
+            space.rules = [r for r in space.rules if r.id not in target_set]
+
+        elif op.op_type == "update_limit":
+            # 普通成员不允许修改全站数值硬红线，自动转为一条个人写作偏好规则
+            if op.new_text.strip():
+                new_id = _next_rule_id("M", {r.id for r in space.rules})
+                space.rules.append(
+                    L1GlobalRule(id=new_id, category="style", text=op.new_text.strip(), tags=["all"], enabled=True, updated_at=now)
+                )
+
+    space.updated_at = now
+    _validate_member_space_limits(space)
+    return next_bundle
 
 
 class RuleProposalStore:

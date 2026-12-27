@@ -50,6 +50,8 @@ class StoredScriptRecord(BaseModel):
     criticPassed: bool = True
     modeUsed: str = "mock"
     costCny: float | None = None
+    ownerKey: str = ""
+    ownerName: str = ""
 
 
 def _benchmark() -> StoredScriptRecord:
@@ -133,7 +135,11 @@ class HistoryStore:
                     paragraphs=record.paragraphs,
                 ))
             saved = record.model_copy(update={
-                "currentVersion": number, "updatedAt": now, "versions": versions,
+                "currentVersion": number,
+                "updatedAt": now,
+                "versions": versions,
+                "ownerKey": record.ownerKey or (prior.ownerKey if prior else ""),
+                "ownerName": record.ownerName or (prior.ownerName if prior else ""),
             }, deep=True)
             self._write([saved, *(r for r in records if r.id != saved.id)])
             return saved

@@ -174,7 +174,13 @@ export function RuleProposalModal({
         publish_immediately: publishImmediately,
       });
       if (res.applied_directly) {
-        onNotify?.(res.scope === "l3" ? "已保存个人偏好" : "新规则已发布生效");
+        onNotify?.(
+          res.scope === "member_isolated"
+            ? "已保存到「我的规则」，下一次起仅对你自己写稿生效"
+            : res.scope === "l3"
+              ? "已保存个人偏好"
+              : "新规则已发布生效",
+        );
       } else {
         onNotify?.("已提交管理员审批");
       }
@@ -224,7 +230,9 @@ export function RuleProposalModal({
         <section className="wb-rule-proposal-card">
           <div className="wb-rule-proposal-head">
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <span className="wb-rule-scope-badge" data-tone={scopeMeta.tone}>{scopeMeta.label}</span>
+              <span className="wb-rule-scope-badge" data-tone={isAdmin ? scopeMeta.tone : "blue"}>
+                {isAdmin ? scopeMeta.label : "仅本人隔离生效"}
+              </span>
               {extraction.self_healed && (
                 <span className="wb-rule-scope-badge" data-tone="purple">已自动精简合并</span>
               )}
@@ -249,7 +257,7 @@ export function RuleProposalModal({
           ) : null}
 
           <div className="wb-rule-budget-line">
-            <span>全局规则：{extraction.budget_after.l1_count} / {extraction.budget_after.l1_max_count} 条</span>
+            <span>{isAdmin ? "全局规则" : "我的规则"}：{extraction.budget_after.l1_count} / {extraction.budget_after.l1_max_count} 条</span>
             {extraction.preview_error && <span style={{ color: "var(--status-error)" }}>{extraction.preview_error}</span>}
           </div>
 
@@ -373,8 +381,8 @@ export function RuleProposalModal({
             <button type="button" className="wb-primary" style={{ minHeight: 34 }}
               disabled={!canSubmit || submitting || sandboxRunning}
               title={!sandboxSatisfied ? "请先点击试写对比" : undefined}
-              onClick={() => void handleSubmit(false)}>
-              {submitting ? "提交中…" : (sandboxSatisfied ? "提交审批" : "请先试写对比")}
+              onClick={() => void handleSubmit(true)}>
+              {submitting ? "保存中…" : (sandboxSatisfied ? "保存并仅对我生效" : "请先试写对比")}
             </button>
           )}
         </div>
