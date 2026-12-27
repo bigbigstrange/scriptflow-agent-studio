@@ -231,6 +231,10 @@ export default function WorkbenchPage() {
       setIsAdmin(false);
       setAuthenticatedMember(false);
       setKbOverview(null);
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
       setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       if (requiresPassword) {
         setOperatorName("");
@@ -244,6 +248,7 @@ export default function WorkbenchPage() {
       }
       setAccountSwitchOpen(false);
       setAdminPasscodeInput("");
+      void refreshHistory();
       notify("已切换为成员账号" + (name ? " · " + name : ""));
     } catch (reason) {
       notify(reason instanceof Error ? reason.message : "切换成员账号失败");
@@ -263,14 +268,19 @@ export default function WorkbenchPage() {
       setIsAdmin(nextIsAdmin);
       setAuthenticatedMember(true);
       setOperatorName(label);
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
       if (!nextIsAdmin) {
-        setActivePage(page => page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        setKbOverview(null);
+        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       }
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
       void refreshHistory();
-      void refreshKnowledge();
+      if (nextIsAdmin) void refreshKnowledge();
       notify(nextIsAdmin ? "已登录管理员账号 · " + label : "已登录成员账号 · " + label);
     } catch (reason) {
       setMemberLoginError(reason instanceof Error ? reason.message : "成员账号登录失败");
@@ -288,6 +298,10 @@ export default function WorkbenchPage() {
       setIsAdmin(true);
       setAuthenticatedMember(false);
       setOperatorName(getStoredOperatorName());
+      setLoadedScript(null);
+      setCurrentCreateStep(0);
+      setCreateResetSignal(value => value + 1);
+      setMyRulesOpen(false);
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
