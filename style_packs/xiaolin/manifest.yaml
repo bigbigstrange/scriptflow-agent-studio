@@ -1,0 +1,33 @@
+schema_version: "1.0"
+pack_id: "xiaolin"
+display_name: "小Lin说｜单人深度知识拆解（基准）"
+tenant_id: "default"
+industry_tags:
+  - "study_abroad"
+archetype: "solo_deep_knowledge"
+format_type: "solo_teleprompter"
+source_summary:
+  platform: "xiaohongshu"
+  sample_total: 100
+  sample_selected: 100
+  sample_filtered_out: 0
+  disassembled_at: "2026-12-27"
+length_policy:
+  min_chars: 550
+  target_min_chars: 700
+  target_max_chars: 850
+  max_chars: 1000
+  max_sentence_chars: 25
+  max_title_chars: 19
+forbidden_identity_terms:
+  - "小Lin"
+  - "小林"
+  - "小Lin说"
+  - "小林奶茶店"
+  - "老王开奶茶店"
+  - "量子瘦身奶茶"
+stripped_risk_patterns:
+  - "AI 报幕词（第一层/第二层/搭积木/案发现场/案子破到这儿）"
+  - "原博主专属沙盘梗与个人身份自称"
+  - "保录/包过/不卡分/全包等高危违规承诺话术"
+notes: "单人深度知识拆解基准风格：前3秒反差数据/痛点钩子 + 极简模型逐层加变量 + 先人话后术语 + 6槽口语动态轮换，适合700–850字政策解读、专业科普与ROI算账。"

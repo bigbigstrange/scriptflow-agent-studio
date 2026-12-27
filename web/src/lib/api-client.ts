@@ -139,6 +139,46 @@ export interface StyleProfileMeta {
   description: string;
   rule_count: number;
 }
+export interface StylePackLengthPolicy {
+  min_chars: number;
+  target_min_chars: number;
+  target_max_chars: number;
+  max_chars: number;
+  max_sentence_chars: number;
+  max_title_chars: number;
+}
+export interface StylePackArchitectureMeta {
+  id: string;
+  name: string;
+  best_for: string;
+  preview_summary: string;
+  stages: string[];
+  example_title: string;
+  example_paragraphs: string[];
+}
+export interface StylePackTransitionSlotMeta {
+  slot_id: string;
+  name: string;
+  phrases: string[];
+}
+export interface StylePackMeta {
+  pack_id: string;
+  display_name: string;
+  short_name: string;
+  tenant_id: string;
+  industry_tags: string[];
+  archetype: "solo_deep_knowledge" | "short_sharp_pain" | "story_dialogue_reversal" | "structured_carousel_note";
+  archetype_label: string;
+  format_type: "solo_teleprompter" | "multi_role_script" | "carousel_cards";
+  format_label: string;
+  notes: string;
+  is_default: boolean;
+  length_policy: StylePackLengthPolicy;
+  forbidden_identity_terms: string[];
+  stripped_risk_patterns: string[];
+  transition_slots: StylePackTransitionSlotMeta[];
+  architectures: StylePackArchitectureMeta[];
+}
 export interface DynamicNumericLimits {
   max_title_chars_exclusive: number;
   min_body_chars: number;
@@ -153,6 +193,8 @@ export interface DynamicBanWordLists {
 export interface MetaResponse {
   countries: (Omit<Country, "schools"> & { schools: (School & { admissions_urls: string[] })[] })[];
   architectures: { id: string; name: string; best_for: string; stages: string[]; xiaolin_examples: string[] }[];
+  default_style_pack_id?: string;
+  style_packs?: StylePackMeta[];
   hooks: { id: string; name: string; approx_count: number; psychology: string; examples: string[]; template: string; study_abroad_adaptation: string }[];
   bridges: { id: string; name: string; solves_flaw: string; logic: string; examples: string[] }[];
   cases_count: number;
@@ -174,6 +216,7 @@ export interface PrepareHooksPayload extends TopicFields {
   preferred_architecture?: string;
   preferred_hook_id?: string;
   preferred_bridge_id?: string;
+  style_pack_id?: string | null;
 }
 export interface KBFileItem {
   file_id: string;
@@ -288,6 +331,7 @@ export interface HotNewsContext {
 export interface GenerateBatchPayload extends TopicFields {
   architecture_ids: string[];
   style_profile_id?: string | null;
+  style_pack_id?: string | null;
   hot_news_context?: HotNewsContext | null;
 }
 export interface BatchGeneratedScript {
@@ -296,6 +340,9 @@ export interface BatchGeneratedScript {
   body: string;
   architecture_id: string;
   architecture_name: string;
+  style_pack_id?: string;
+  style_pack_name?: string;
+  format_type?: string;
   conversation_id?: string | null;
   mode_used: EngineMode;
   active_model?: string;
@@ -319,6 +366,9 @@ export interface BatchJobResponse {
   topic: string;
   mode_used: EngineMode;
   active_model: string;
+  style_pack_id?: string;
+  style_pack_name?: string;
+  format_type?: string;
   status: "running" | "done" | "error";
   items: BatchItemState[];
 }
@@ -328,6 +378,7 @@ export interface ReviseScriptPayload {
   instruction: string;
   architecture_id?: string;
   style_profile_id?: string | null;
+  style_pack_id?: string | null;
   conversation_id?: string | null;
   mode?: ApiMode;
 }
@@ -335,6 +386,9 @@ export interface ReviseScriptResponse {
   cost_usage?: CostUsage;
   title: string;
   body: string;
+  style_pack_id?: string;
+  style_pack_name?: string;
+  format_type?: string;
   conversation_id?: string | null;
   mode_used: EngineMode;
   paragraphs: ScriptParagraph[];
@@ -343,6 +397,7 @@ export interface ReviseScriptResponse {
 export interface GenerateScriptPayload extends TopicFields {
   session_id?: string;
   architecture_id?: string;
+  style_pack_id?: string | null;
   selected_hook_option_id: HookId;
   locked_opening_text?: string;
   lock_opening?: boolean;
@@ -352,6 +407,9 @@ export interface GenerateScriptResponse {
   title: string;
   architecture_id: string;
   architecture_name: string;
+  style_pack_id?: string;
+  style_pack_name?: string;
+  format_type?: string;
   mode_used: EngineMode;
   revision_rounds: number;
   paragraphs: ScriptParagraph[];
@@ -413,6 +471,7 @@ interface ExportPayload {
   title: string;
   topic?: string;
   architecture_id?: string;
+  style_pack_id?: string | null;
   paragraphs: ScriptParagraph[];
   official_findings?: OfficialFinding[];
 }
@@ -462,6 +521,7 @@ export function fetchAuditLogs(filters: {
 export const fetchAuditLogDetail = (recordId: string) =>
   json<AuditLogRecord>("/api/audit/logs/" + encodeURIComponent(recordId));
 export const fetchMeta = () => json<MetaResponse>("/api/meta");
+export const fetchStylePacks = () => json<{ default_pack_id: string; style_packs: StylePackMeta[] }>("/api/style-packs");
 export const fetchHotNews = (autoFetch = true) =>
   json<HotNewsFeed>("/api/hot-news?auto_fetch=" + (autoFetch ? "true" : "false"));
 export const refreshHotNews = () => json<HotNewsFeed>("/api/hot-news/refresh", "POST");
@@ -489,7 +549,8 @@ export const pollGenerateBatch = (jobId: string) => json<BatchJobResponse>("/api
 export const reviseScript = (payload: ReviseScriptPayload) => json<ReviseScriptResponse>("/api/revise-script", "POST", payload);
 export const generateScript = (payload: GenerateScriptPayload) => json<GenerateScriptResponse>("/api/generate", "POST", payload);
 export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<RewriteParagraphResponse>("/api/rewrite-paragraph", "POST", payload);
-export const checkRedlinesApi = (title: string, body: string) => json<BackendCriticReport>("/api/check-redlines", "POST", { title, body });
+export const checkRedlinesApi = (title: string, body: string, style_pack_id?: string) =>
+  json<BackendCriticReport>("/api/check-redlines", "POST", { title, body, style_pack_id });
 export const exportDocxBlob = async (payload: ExportPayload) => (await request("/api/export/docx", "POST", payload)).blob();
 export const fetchHistory = () => json<StoredScriptRecordPayload[]>("/api/history");
 export const saveHistory = (record: StoredScriptRecordPayload) => json<StoredScriptRecordPayload>("/api/history", "POST", record);
@@ -692,6 +753,7 @@ export interface RuleExtractPayload {
   previous_sandbox_result?: SandboxComparisonResult | null;
   architecture_id?: string;
   style_profile_id?: string | null;
+  style_pack_id?: string | null;
   mode?: ApiMode;
 }
 export interface RuleExtractionResult {
@@ -720,6 +782,7 @@ export interface RuleSandboxRerunPayload {
   target_audience?: string;
   architecture_id?: string;
   style_profile_id?: string | null;
+  style_pack_id?: string | null;
   operations: RuleOperation[];
   mode?: ApiMode;
 }

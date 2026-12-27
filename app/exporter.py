@@ -8,26 +8,59 @@ from docx.document import Document as WordDocument
 from docx.shared import Pt
 
 from app.pipeline.models import PipelineRunResult
+from app.style_packs import FORMAT_LABELS, get_style_pack_registry
 
 
 __all__ = [
     "export_result_to_markdown", "build_teleprompter_document",
-    "export_result_to_docx", "read_script_file",
+    "export_result_to_docx", "read_script_file", "append_formatted_script_lines",
 ]
 
 _FACT_COLUMNS = ("字段", "最终采用值", "来源状态", "是否冲突", "官网来源 URL")
 _SCORE_COLUMNS = ("红线名称", "通过与否", "分数", "修改建议")
+_ROLE_LINE_RE = re.compile(r"^(\[[^\]]{1,12}\])\s*(.*)$")
+
+
+def append_formatted_script_lines(doc: WordDocument, text: str, format_type: str = "solo_teleprompter") -> None:
+    """按风格包呈现形态输出 Word 提词器或分角色台本段落。"""
+    if format_type == "multi_role_script":
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            paragraph = doc.add_paragraph()
+            paragraph.paragraph_format.line_spacing = 1.5
+            match = _ROLE_LINE_RE.match(line)
+            if match:
+                role_run = paragraph.add_run(match.group(1) + " ")
+                role_run.bold = True
+                role_run.font.size = Pt(14)
+                body_run = paragraph.add_run(match.group(2))
+                body_run.font.size = Pt(14)
+            else:
+                paragraph.add_run(line).font.size = Pt(14)
+        return
+    for sentence in re.split(r"\r?\n|(?<=[。！？])(?=[^。！？\s])", text):
+        if sentence.strip():
+            paragraph = doc.add_paragraph()
+            paragraph.paragraph_format.line_spacing = 1.5
+            paragraph.add_run(sentence.strip()).font.size = Pt(14)
 
 
 def _metadata(result: PipelineRunResult):
     draft = result.final_draft
     hook = result.outline.selected_hook
     report = result.critic_report
+    pack_id = getattr(result.request, "style_pack_id", "xiaolin") or "xiaolin"
+    pack = get_style_pack_registry().get_pack(pack_id)
+    format_label = FORMAT_LABELS.get(pack.manifest.format_type, pack.manifest.format_type)
     return [
         ("选题", result.request.topic),
         ("平台", result.request.platform),
+        ("对标博主风格", f"{pack.display_name}（{pack.pack_id}）"),
+        ("呈现形态", format_label),
         ("时长", f"{result.request.target_duration_minutes} 分钟"),
-        ("小Lin说架构", f"{result.router.architecture_name}（{result.router.architecture_id}）"),
+        ("叙事架构", f"{result.router.architecture_name}（{result.router.architecture_id}）"),
         ("选定钩子", f"{hook.option_id}（{hook.hook_type_id}）"),
         ("4+1 质检", f"{'通过' if report.passed else '未通过'}，总分 {report.overall_score}/100"),
         ("重写轮次", str(result.revision_rounds)),
@@ -108,18 +141,18 @@ def build_teleprompter_document(result: PipelineRunResult) -> WordDocument:
     for note in _conflict_notes(result):
         doc.add_paragraph(note)
 
-    doc.add_heading("口播提词器正文", level=1)
+    pack_id = getattr(result.request, "style_pack_id", "xiaolin") or "xiaolin"
+    pack = get_style_pack_registry().get_pack(pack_id)
+    doc.add_heading("口播提词器正文" if pack.manifest.format_type != "multi_role_script" else "多角色口播台本", level=1)
     for label, text in [
         ("【前3秒钩子】", result.outline.selected_hook.opening_3s_text),
         ("【核心生活化比喻】", result.outline.core_metaphor),
         ("【完整口播正文】", result.final_draft.body),
     ]:
+        if not text.strip():
+            continue
         doc.add_heading(label, level=2)
-        for sentence in re.split(r"\r?\n|(?<=[。！？])(?=[^。！？\s])", text):
-            if sentence.strip():
-                paragraph = doc.add_paragraph()
-                paragraph.paragraph_format.line_spacing = 1.5
-                paragraph.add_run(sentence.strip()).font.size = Pt(14)
+        append_formatted_script_lines(doc, text, format_type=pack.manifest.format_type)
 
     doc.add_heading("4+1 出厂红线质检报告", level=1)
     _add_table(doc, _SCORE_COLUMNS, _score_rows(result))

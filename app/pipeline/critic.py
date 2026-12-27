@@ -10,8 +10,11 @@ from app.pipeline.critic_models import (
     ScriptMetrics, SemanticJudgment,
 )
 from app.pipeline.writing_rules import check_python_writing_rules
+from app.style_packs import StylePack
 
 __all__ = ["ScriptCritic", "evaluate_script"]
+
+_ROLE_TAG_RE = re.compile(r"\[(?:学生|家长|顾问|顾问旁白|客户|面试官|HR|角色[A-Z0-9一二三]?)\]")
 
 _ENDS = "。！？!?；;\n"
 _SENTENCES = re.compile(r"[^。！？!?；;\n]+[。！？!?；;\n]*")
@@ -131,8 +134,38 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
 def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
                  replacements: dict[str, list[str]], stage_ban_phrases: list[str],
                  oral_transition_slots: list[tuple[str, list[str]]] | None = None,
-                 rule_bundle=None) -> None:
+                 rule_bundle=None, style_pack: StylePack | None = None) -> None:
     text = draft.body
+    combined = f"{draft.title}\n{draft.body}"
+    if style_pack is not None and style_pack.manifest.forbidden_identity_terms:
+        identity_hits = _hits(combined, style_pack.manifest.forbidden_identity_terms)
+        if identity_hits:
+            check.add(
+                "STYLE_PACK_IDENTITY_LEAK",
+                f"命中对标风格包「{style_pack.display_name}」的原博主防串台禁词。",
+                "、".join(identity_hits),
+                "立刻删去原博主姓名、自称或专属梗，100% 使用我方业务与人设表达。",
+            )
+    if style_pack is not None:
+        if style_pack.manifest.format_type == "solo_teleprompter":
+            role_tags = _ROLE_TAG_RE.findall(text)
+            if role_tags:
+                check.add(
+                    "MULTI_ROLE_TAG_IN_SOLO_SCRIPT",
+                    "当前风格包为纯单人口播提词器形态，但正文中残留了多人角色标签。",
+                    "、".join(dict.fromkeys(role_tags)),
+                    "去掉角色标签，改为单人第一人称口播自然转述。",
+                    "WARNING",
+                )
+        elif style_pack.manifest.format_type == "multi_role_script":
+            if not _ROLE_TAG_RE.search(text):
+                check.add(
+                    "MISSING_ROLE_TAGS_IN_MULTI_ROLE_SCRIPT",
+                    "当前风格包为多角色台本形态，但正文中缺少角色标签。",
+                    "未检出角色标签",
+                    "按台本规范补充 [学生]/[顾问] 等角色标签换行排版。",
+                    "WARNING",
+                )
     if metrics.ai_banned_hits:
         suggestions = [choice for key, choices in replacements.items()
                        if any(hit in key.split("/") for hit in metrics.ai_banned_hits)
@@ -151,12 +184,25 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
     if metrics.old_script_hits:
         check.add("OLD_SCRIPT_PHRASE_HIT", "命中旧稿隔离话术。", "、".join(metrics.old_script_hits),
                   "删去旧稿称呼或关注引导，用本篇主题直接收束。")
-    max_chars = check.rule.numeric_thresholds.get("recommended_max_total_chars", 1000)
+    use_pack_limits = style_pack is not None and not style_pack.is_default
+    max_chars = (
+        style_pack.manifest.length_policy.max_chars
+        if use_pack_limits and style_pack is not None
+        else check.rule.numeric_thresholds.get("recommended_max_total_chars", 1000)
+    )
     if metrics.total_chars > max_chars:
+        target_hint = (
+            f"{style_pack.manifest.length_policy.target_min_chars}–{style_pack.manifest.length_policy.target_max_chars}"
+            if use_pack_limits and style_pack is not None else "550–850"
+        )
         check.add("SCRIPT_TOO_LONG_WARNING", f"口播正文共 {metrics.total_chars} 字，超过建议上限 {max_chars} 字。",
-                  f"{metrics.total_chars}字", "删去重复铺垫和多余过渡，把正文压到 550–850 字左右。", "WARNING")
+                  f"{metrics.total_chars}字", f"删去重复铺垫和多余过渡，把正文压到 {target_hint} 字左右。", "WARNING")
     evidence = f"{metrics.long_sentence_count}/{metrics.sentence_count}"
-    limit = check.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
+    limit = (
+        style_pack.manifest.length_policy.max_sentence_chars
+        if use_pack_limits and style_pack is not None
+        else check.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
+    )
     fix = f"自然口语可按逗号停顿；如朗读拗口，可酌情把超长句拆到 {limit} 字左右。"
     if metrics.long_sentence_ratio > 0.35:
         check.add("LONG_SENTENCE_WARNING", "较长句占比超过 35%（仅参考，按逗号停顿朗读顺口即可）。", evidence, fix, "WARNING")
@@ -165,6 +211,7 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
     for code, msg, ev, suggestion in check_python_writing_rules(
         draft.title, draft.body, draft.referenced_case_ids,
         oral_transition_slots=oral_transition_slots, rule_bundle=rule_bundle,
+        style_pack=style_pack,
     ):
         check.add(code, msg, ev, suggestion, "WARNING")
 
@@ -223,13 +270,15 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
 
 
 class ScriptCritic:
-    def __init__(self, kb: KnowledgeBase | None = None, rule_bundle=None):
+    def __init__(self, kb: KnowledgeBase | None = None, rule_bundle=None, style_pack: StylePack | None = None):
         self.kb = load_knowledge_base() if kb is None else kb
         self.rule_bundle = rule_bundle
+        self.style_pack = style_pack
 
     def evaluate(self, draft: ScriptDraftInput, semantic_judgment: SemanticJudgment | None = None,
-                 rule_bundle=None) -> CriticReport:
+                 rule_bundle=None, style_pack: StylePack | None = None) -> CriticReport:
         active_bundle = rule_bundle if rule_bundle is not None else self.rule_bundle
+        active_pack = style_pack if style_pack is not None else self.style_pack
         style = self.kb.style_and_redlines
         dictionary = self.kb.xiaolin.de_ai_oral_dictionary
         checks = {rule.id: _Check(rule) for rule in style.four_plus_one_redlines}
@@ -239,7 +288,11 @@ class ScriptCritic:
         sentences = _sentences(draft.body)
         contents = [s.rstrip(_ENDS).strip() for s in sentences]
         lengths = [len(_compact(s)) for s in contents]
-        limit = conciseness.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
+        limit = (
+            active_pack.manifest.length_policy.max_sentence_chars
+            if active_pack is not None and not active_pack.is_default
+            else conciseness.rule.numeric_thresholds.get("recommended_max_sentence_characters", 28)
+        )
         long_count = sum(length > limit for length in lengths)
         opening_limit = hook.rule.numeric_thresholds.get("opening_characters", 25)
         first_limit = conclusion.rule.numeric_thresholds.get("max_sentences", 3)
@@ -260,10 +313,15 @@ class ScriptCritic:
         _check_hook(hook, draft.body, metrics.opening_25_chars, semantic_judgment)
         _check_conclusion(conclusion, sentences[:first_limit], len(sentences), semantic_judgment)
         _check_emotion(checks["emotion_and_metaphor"], sentences, metrics, semantic_judgment)
+        active_slots = (
+            [(slot.name, list(slot.phrases)) for slot in active_pack.oral_bank.transition_slots]
+            if active_pack is not None and active_pack.oral_bank.transition_slots
+            else [(slot.name, list(slot.phrases)) for slot in self.kb.oral_style_bank.transition_slots]
+        )
         _check_style(conciseness, draft, metrics, dictionary.connector_replacements,
                      style.ai_stage_direction_ban_phrases,
-                     [(slot.name, list(slot.phrases)) for slot in self.kb.oral_style_bank.transition_slots],
-                     rule_bundle=active_bundle)
+                     active_slots,
+                     rule_bundle=active_bundle, style_pack=active_pack)
         _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb)
 
         cards = [check.scorecard() for check in checks.values()]
@@ -278,5 +336,6 @@ class ScriptCritic:
 
 
 def evaluate_script(draft: ScriptDraftInput, kb: KnowledgeBase | None = None,
-                    semantic_judgment: SemanticJudgment | None = None, rule_bundle=None) -> CriticReport:
-    return ScriptCritic(kb, rule_bundle=rule_bundle).evaluate(draft, semantic_judgment)
+                    semantic_judgment: SemanticJudgment | None = None, rule_bundle=None,
+                    style_pack: StylePack | None = None) -> CriticReport:
+    return ScriptCritic(kb, rule_bundle=rule_bundle, style_pack=style_pack).evaluate(draft, semantic_judgment)

@@ -1,0 +1,40 @@
+schema_version: "1.0"
+pack_id: "yuanzhongxiaoxu"
+display_name: "冤种小徐｜短平快痛点犀利避坑（原型2）"
+tenant_id: "default"
+industry_tags:
+  - "study_abroad"
+archetype: "short_sharp_pain"
+format_type: "solo_teleprompter"
+source_summary:
+  platform: "douyin"
+  sample_total: 18
+  sample_selected: 14
+  sample_filtered_out: 4
+  disassembled_at: "2026-12-27"
+length_policy:
+  min_chars: 240
+  target_min_chars: 280
+  target_max_chars: 450
+  max_chars: 500
+  max_sentence_chars: 20
+  max_title_chars: 19
+forbidden_identity_terms:
+  - "冤种小徐"
+  - "徐立剑"
+  - "老徐"
+  - "鸡蛋灌饼"
+  - "灌饼悟道"
+  - "摆摊理论"
+  - "穿西装摆摊"
+  - "赏金流"
+  - "养老流"
+  - "三桶洗衣机"
+  - "冷冻蓝莓"
+  - "四平米隔断房"
+  - "老外团购"
+stripped_risk_patterns:
+  - "绝对化承诺话术（我敢保证/一定能拿到/手到擒来/这辈子稳了/随随便便月入过万）"
+  - "粗口与过激情绪词（牛逼/屁用没有/蠢猪/合作个蛋）"
+  - "无底线焦虑贩卖与拉踩同行"
+notes: "提纯适配小红书45–90秒短平快犀利避坑风格：3秒反常识暴击甩结论 + 密集短句自问自答嘴替连击 + 极接地气大实话破局招 + 扎心反转收口。"

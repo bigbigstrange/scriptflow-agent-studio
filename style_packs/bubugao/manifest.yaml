@@ -1,0 +1,42 @@
+schema_version: "1.0"
+pack_id: "bubugao"
+display_name: "布布糕｜单人案例反转与顶配顾问拆局（原型3）"
+tenant_id: "default"
+industry_tags:
+  - "study_abroad"
+archetype: "story_dialogue_reversal"
+format_type: "solo_teleprompter"
+source_summary:
+  platform: "xiaohongshu"
+  sample_total: 19
+  sample_selected: 15
+  sample_filtered_out: 4
+  disassembled_at: "2026-12-27"
+length_policy:
+  min_chars: 380
+  target_min_chars: 450
+  target_max_chars: 650
+  max_chars: 750
+  max_sentence_chars: 25
+  max_title_chars: 19
+forbidden_identity_terms:
+  - "布布糕"
+  - "糕老师"
+  - "糕总"
+  - "糕嫂"
+  - "Peter"
+  - "Patrick"
+  - "艾德"
+  - "Aiden"
+  - "人贩销冠"
+  - "卡通假头"
+  - "龙华寺"
+  - "修丽可"
+  - "科颜氏"
+  - "五大猎头"
+stripped_risk_patterns:
+  - "多人分角色标签（[学生]/[家长]/[顾问]/[顾问旁白]），全篇保持纯单人口播提词器形态"
+  - "原博主情景剧尾部的美妆/办公软广植入"
+  - "过多无必要的中英夹杂口癖（Anyway/credit/priority等）"
+  - "夸大保录/包赢/绝对化结果承诺话术"
+notes: "纯单人口播提词器形态的顾问复盘与案例反转风格：单人直接复述高压咨询现场的典型误判 → 礼貌但致命地冷静喊停 → 切换到审核方/对手方视角剥开底牌 → 递出前置筹码完成反转，克制利落不煽情。"
