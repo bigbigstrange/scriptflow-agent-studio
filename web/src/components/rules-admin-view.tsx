@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Check, History, RotateCcw, ShieldAlert, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, History, RotateCcw, ShieldAlert, Trash2, Users, X } from "lucide-react";
 import {
-  approveRuleProposal, deleteL1Rule, fetchActiveRules, fetchRuleProposals, fetchRuleVersions,
-  rejectRuleProposal, removeBanWord, rollbackRuleVersion, toggleL1Rule,
-  type ActiveRulesResponse, type BanListName, type RuleOperation, type RuleProposalRecord, type RuleVersionItem,
+  approveRuleProposal, deleteAdminMemberRule, deleteL1Rule, fetchActiveRules, fetchAdminMemberRules,
+  fetchRuleProposals, fetchRuleVersions, promoteAdminMemberRule, rejectRuleProposal,
+  removeAdminMemberBanWord, removeBanWord, rollbackRuleVersion, toggleAdminMemberRule, toggleL1Rule,
+  type ActiveRulesResponse, type AdminMemberRuleSpace, type BanListName, type RuleOperation,
+  type RuleProposalRecord, type RuleVersionItem,
 } from "@/lib/api-client";
 
 const BAN_LIST_LABELS: Record<BanListName, string> = {
@@ -42,10 +44,12 @@ export function RulesAdminView({
   onNotify?: (message: string) => void;
   onRulesChanged?: () => void | Promise<void>;
 }) {
-  const [tab, setTab] = useState<"proposals" | "active" | "versions">("proposals");
+  const [tab, setTab] = useState<"proposals" | "active" | "members" | "versions">("proposals");
   const [proposalFilter, setProposalFilter] = useState<"pending" | "processed">("pending");
+  const [selectedMemberKey, setSelectedMemberKey] = useState<string>("all");
   const [activeRules, setActiveRules] = useState<ActiveRulesResponse | null>(null);
   const [proposals, setProposals] = useState<RuleProposalRecord[]>([]);
+  const [memberSpaces, setMemberSpaces] = useState<AdminMemberRuleSpace[]>([]);
   const [versions, setVersions] = useState<RuleVersionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -55,14 +59,16 @@ export function RulesAdminView({
     setLoading(true);
     setError("");
     try {
-      const [rulesRes, propRes, verRes] = await Promise.all([
+      const [rulesRes, propRes, verRes, memRes] = await Promise.all([
         fetchActiveRules(),
         fetchRuleProposals(),
         fetchRuleVersions(),
+        fetchAdminMemberRules(),
       ]);
       setActiveRules(rulesRes);
       setProposals(propRes.proposals);
       setVersions(verRes.versions);
+      setMemberSpaces(memRes.members || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载写稿规则库失败");
     } finally {
@@ -136,7 +142,10 @@ export function RulesAdminView({
           待审批提案 {pendingCount > 0 ? `(${pendingCount})` : ""}
         </button>
         <button role="tab" aria-selected={tab === "active"} onClick={() => setTab("active")}>
-          当前生效规则
+          全站全局规则
+        </button>
+        <button role="tab" aria-selected={tab === "members"} onClick={() => setTab("members")}>
+          成员独立规则 ({memberSpaces.length})
         </button>
         <button role="tab" aria-selected={tab === "versions"} onClick={() => setTab("versions")}>
           版本历史与回滚 ({versions.length})
@@ -356,6 +365,151 @@ export function RulesAdminView({
               </div>
             ))}
           </article>
+        </div>
+      )}
+
+      {tab === "members" && (
+        <div className="wb-rules-stack">
+          <div className="wb-chips" role="group" aria-label="按成员筛选">
+            <button
+              type="button"
+              className="wb-chip"
+              aria-pressed={selectedMemberKey === "all"}
+              onClick={() => setSelectedMemberKey("all")}
+            >
+              全部成员 ({memberSpaces.length})
+            </button>
+            {memberSpaces.map(space => (
+              <button
+                key={space.operator_key}
+                type="button"
+                className="wb-chip"
+                aria-pressed={selectedMemberKey === space.operator_key}
+                onClick={() => setSelectedMemberKey(space.operator_key)}
+              >
+                {space.display_name} ({space.budget.rule_count}条)
+              </button>
+            ))}
+          </div>
+
+          {memberSpaces
+            .filter(s => selectedMemberKey === "all" || s.operator_key === selectedMemberKey)
+            .map(space => (
+              <article key={space.operator_key} className="wb-panel" style={{ display: "grid", gap: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <h2 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: 6 }}>
+                    <Users size={15} />
+                    {space.display_name}
+                  </h2>
+                  <small style={{ color: "var(--text-muted)" }}>
+                    个人规则 {space.budget.rule_count}/{space.budget.max_rule_count} 条 · {space.budget.rule_chars} 字 · 禁用词 {space.budget.ban_words_count} 个
+                  </small>
+                </div>
+
+                {space.rules.length > 0 ? (
+                  <div className="wb-table-wrap">
+                    <table className="wb-table">
+                      <thead>
+                        <tr><th>编号</th><th>成员个人规则（仅本人可见生效）</th><th>状态</th><th>管理</th></tr>
+                      </thead>
+                      <tbody>
+                        {space.rules.map(rule => (
+                          <tr key={rule.id} style={{ opacity: rule.enabled ? 1 : 0.55 }}>
+                            <td><strong>{rule.id}</strong></td>
+                            <td style={{ whiteSpace: "normal", maxWidth: 460 }}>{rule.text}</td>
+                            <td>{rule.enabled ? "已生效" : "已停用"}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              <div className="wb-chips">
+                                <button
+                                  className="wb-chip"
+                                  disabled={busyId !== null}
+                                  onClick={() =>
+                                    void runAction(
+                                      `promote:${space.operator_key}:${rule.id}`,
+                                      () => promoteAdminMemberRule(space.operator_key, rule.id),
+                                      `已将「${space.display_name}」的规则提升为全站全局规则`,
+                                    )
+                                  }
+                                >
+                                  <ArrowUpRight size={13} />提升为全站规则
+                                </button>
+                                <button
+                                  className="wb-chip"
+                                  disabled={busyId !== null}
+                                  onClick={() =>
+                                    void runAction(
+                                      `mtog:${space.operator_key}:${rule.id}`,
+                                      () => toggleAdminMemberRule(space.operator_key, rule.id, !rule.enabled),
+                                      rule.enabled ? "已停用该成员规则" : "已启用该成员规则",
+                                    )
+                                  }
+                                >
+                                  {rule.enabled ? "停用" : "启用"}
+                                </button>
+                                <button
+                                  className="wb-chip"
+                                  disabled={busyId !== null}
+                                  onClick={() => {
+                                    if (window.confirm(`确认删除成员「${space.display_name}」的规则 ${rule.id}？`)) {
+                                      void runAction(
+                                        `mdel:${space.operator_key}:${rule.id}`,
+                                        () => deleteAdminMemberRule(space.operator_key, rule.id),
+                                        "已删除该成员规则",
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <Trash2 size={13} />删除
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="wb-empty" style={{ padding: "10px 0" }}>暂无文字规则</div>
+                )}
+
+                {space.budget.ban_words_count > 0 && (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <strong style={{ fontSize: 13 }}>成员个人禁用词</strong>
+                    {(["written_jargon", "unexplained_jargon", "prompt_example_echo"] as BanListName[]).map(listName => {
+                      const words = space.ban_word_lists[listName] || [];
+                      if (!words.length) return null;
+                      return (
+                        <div key={listName} className="wb-chips">
+                          {words.map(word => (
+                            <span key={word} className="wb-ban-tag">
+                              {word}
+                              <button
+                                type="button"
+                                aria-label={`移除 ${word}`}
+                                disabled={busyId !== null}
+                                onClick={() =>
+                                  void runAction(
+                                    `mban:${space.operator_key}:${listName}:${word}`,
+                                    () => removeAdminMemberBanWord(space.operator_key, listName, word),
+                                    `已移除成员「${space.display_name}」禁用词「${word}」`,
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </article>
+            ))}
+
+          {!memberSpaces.length && !loading && (
+            <div className="wb-empty">暂无成员沉淀独立规则</div>
+          )}
         </div>
       )}
 

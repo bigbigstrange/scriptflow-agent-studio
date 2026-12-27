@@ -141,8 +141,8 @@ def test_p1_mode_a_annotations_mandatory_sandbox_gate_and_self_heal(tmp_path: Pa
         "original_title": "澳洲一年制硕士", "original_body": "正文内容", "annotations": [],
     }).status_code == 400
 
-    # 方式 A 正常 Word 批注 + 触发 L1 满额自愈 + 按需查历史工具 Tool 2
-    res = client.post("/api/rule-agent/extract", headers=MEMBER, json={
+    # 方式 A 正常 Word 批注 + 触发全局 L1 满额自愈 + 按需查历史工具 Tool 2（管理员视角对全局 L1 12条校验自愈）
+    res = client.post("/api/rule-agent/extract", headers=ADMIN, json={
         "mode": "mock",
         "source_mode": "annotations",
         "topic": "澳洲留学一年制硕士",
@@ -167,8 +167,8 @@ def test_p1_mode_a_annotations_mandatory_sandbox_gate_and_self_heal(tmp_path: Pa
     assert tool_names.count("validate_and_simulate_rule_ops") == 2
     assert extracted["agent_trace"][-1]["valid"] is True
 
-    # V2.2 强门禁：方式 A 未跑沙盒直接提交审批 -> 必须被后端 400 拦截！
-    blocked = client.post("/api/rule-agent/proposals", headers=MEMBER, json={
+    # V2.2 强门禁：方式 A 未跑沙盒直接提交 -> 必须被后端 400 拦截！
+    blocked = client.post("/api/rule-agent/proposals", headers=ADMIN, json={
         "source_mode": "annotations",
         "source_topic": "澳洲留学一年制硕士",
         "original_title": "一年制硕士能省四十万",
@@ -181,9 +181,9 @@ def test_p1_mode_a_annotations_mandatory_sandbox_gate_and_self_heal(tmp_path: Pa
     assert blocked.status_code == 400
     assert "沙盒" in blocked.text
 
-    # 跑完沙盒对比（不改线上版本）后，允许提交审批
-    version_before = client.get("/api/rules/active", headers=MEMBER).json()["active_version"]
-    sbx = client.post("/api/rule-agent/sandbox-rerun", headers=MEMBER, json={
+    # 跑完沙盒对比（不改线上版本）后，允许暂存待审
+    version_before = client.get("/api/rules/active", headers=ADMIN).json()["active_version"]
+    sbx = client.post("/api/rule-agent/sandbox-rerun", headers=ADMIN, json={
         "mode": "mock",
         "topic": "澳洲留学一年制硕士",
         "architecture_id": "onion_four_layers",
@@ -191,9 +191,9 @@ def test_p1_mode_a_annotations_mandatory_sandbox_gate_and_self_heal(tmp_path: Pa
     })
     assert sbx.status_code == 200, sbx.text
     sandbox_result = sbx.json()["sandbox_result"]
-    assert client.get("/api/rules/active", headers=MEMBER).json()["active_version"] == version_before
+    assert client.get("/api/rules/active", headers=ADMIN).json()["active_version"] == version_before
 
-    submitted = client.post("/api/rule-agent/proposals", headers=MEMBER, json={
+    submitted = client.post("/api/rule-agent/proposals", headers=ADMIN, json={
         "source_mode": "annotations",
         "source_topic": "澳洲留学一年制硕士",
         "original_title": "一年制硕士能省四十万",
@@ -204,6 +204,7 @@ def test_p1_mode_a_annotations_mandatory_sandbox_gate_and_self_heal(tmp_path: Pa
         "conflict_report": extracted["conflict_report"],
         "agent_trace": extracted["agent_trace"],
         "sandbox_result": sandbox_result,
+        "publish_immediately": False,
     })
     assert submitted.status_code == 200, submitted.text
     assert submitted.json()["applied_directly"] is False
@@ -274,7 +275,8 @@ def test_p2_rbac_approval_publish_rollback_and_audit(tmp_path: Path):
         "user_note": "不要再出现“维度穿透力”这种书面词",
     }).json()
 
-    submitted = client.post("/api/rule-agent/proposals", headers=MEMBER, json={
+    # 普通成员提交规则 -> 直接落入该成员隔离空间（绝不改全站全局版本）
+    member_sub = client.post("/api/rule-agent/proposals", headers=MEMBER, json={
         "source_mode": "direct_edit",
         "source_topic": "英国避坑",
         "original_title": "英国申请",
@@ -285,7 +287,26 @@ def test_p2_rbac_approval_publish_rollback_and_audit(tmp_path: Path):
         "summary": diag["summary"],
         "operations": diag["operations"],
         "conflict_report": diag["conflict_report"],
-        "publish_immediately": True,  # 普通成员传 True 也不能绕过审批
+        "publish_immediately": True,
+    }).json()
+    assert member_sub["applied_directly"] is True
+    assert member_sub["scope"] == "member_isolated"
+    assert "维度穿透力" not in client.get("/api/meta", headers=ADMIN).json()["dynamic_ban_words"]["written_jargon"]
+
+    # 管理员暂存待审全局提案（publish_immediately=False）-> 验证审批发布与一键回滚
+    named_admin = {**ADMIN, "X-Operator-Name": "%E7%AE%A1%E7%90%86%E5%91%98"}
+    submitted = client.post("/api/rule-agent/proposals", headers=named_admin, json={
+        "source_mode": "direct_edit",
+        "source_topic": "英国避坑",
+        "original_title": "英国申请",
+        "original_body": "别信所谓的“维度穿透力”。",
+        "revised_title": "英国留学申请",
+        "revised_body": "别信虚头巴脑的包装。",
+        "diff_hunks": diag["diff_hunks"],
+        "summary": diag["summary"],
+        "operations": diag["operations"],
+        "conflict_report": diag["conflict_report"],
+        "publish_immediately": False,
     }).json()
     assert submitted["applied_directly"] is False
     proposal_id = submitted["proposal"]["proposal_id"]
@@ -299,7 +320,7 @@ def test_p2_rbac_approval_publish_rollback_and_audit(tmp_path: Path):
     assert client.patch("/api/rules/l1/L1-01", headers=MEMBER, json={"enabled": False}).status_code == 403
     assert client.delete("/api/rules/l1/L1-01", headers=MEMBER).status_code == 403
 
-    # 成员 L3 个人偏好免审批直接生效（即使来自方式 A 也无需沙盒）
+    # 成员个人偏好直接生效
     l3_res = client.post("/api/rule-agent/proposals", headers=MEMBER, json={
         "source_mode": "annotations",
         "source_topic": "英国避坑",
@@ -308,10 +329,9 @@ def test_p2_rbac_approval_publish_rollback_and_audit(tmp_path: Path):
     })
     assert l3_res.status_code == 200
     assert l3_res.json()["applied_directly"] is True
-    assert l3_res.json()["scope"] == "l3"
+    assert l3_res.json()["scope"] == "member_isolated"
 
     # 管理员（具名非本机）一键批准发布 -> 免重启热生效
-    named_admin = {**ADMIN, "X-Operator-Name": "%E7%AE%A1%E7%90%86%E5%91%98"}
     approved = client.post(f"/api/rules/proposals/{proposal_id}/approve", headers=named_admin).json()
     assert approved["active_version"] == 2
     assert "维度穿透力" in client.get("/api/meta", headers=MEMBER).json()["dynamic_ban_words"]["written_jargon"]

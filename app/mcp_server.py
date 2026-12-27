@@ -199,6 +199,8 @@ def build_mcp_server(
             return None, f"找不到今日热点新闻 ID：{nid}，请先调用 get_today_hot_news 获取最新热点列表。"
         return HotNewsContext(
             news_id=match.id,
+            platform=match.platform,
+            platform_label=match.platform_label,
             category=match.category,
             date=match.date,
             headline=match.headline,
@@ -232,13 +234,18 @@ def build_mcp_server(
             ],
         }
 
-    @mcp.tool(description="获取今日缓存的热门借势新闻（6~8条，覆盖财经职场/AI科技/留学政策），每条含新闻摘要、留学切入角与推荐选题。category 可选 all/finance_jobs/ai_tech/study_policy。")
+    @mcp.tool(description="获取今日缓存的全平台热门借势新闻（覆盖小红书/抖音/微博/今日头条/知乎/快手热榜及全网权威热闻，不限领域）。category 可选 all 或任意题材，platform 可选 all/xiaohongshu/douyin/weibo/toutiao/zhihu/kuaishou/web_news。")
     async def get_today_hot_news(
-        category: Literal["all", "finance_jobs", "ai_tech", "study_policy"] = "all",
+        category: str = "all",
+        platform: str = "all",
         auto_fetch: bool = True,
     ) -> dict[str, Any]:
         feed = await asyncio.to_thread(hot_news_store.get_today_feed, auto_fetch=auto_fetch)
-        items = feed.items if category == "all" else [it for it in feed.items if it.category == category]
+        items = list(feed.items)
+        if category and category != "all":
+            items = [it for it in items if it.category == category or it.category_label == category]
+        if platform and platform != "all":
+            items = [it for it in items if it.platform == platform or it.platform_label == platform]
         return {
             "date": feed.date,
             "updated_at": feed.updated_at,
@@ -246,6 +253,7 @@ def build_mcp_server(
             "source_mode": feed.source_mode,
             "cost_cny": feed.cost_cny,
             "notice": feed.notice,
+            "platforms_fetched": feed.platforms_fetched,
             "count": len(items),
             "items": [it.model_dump() for it in items],
         }
