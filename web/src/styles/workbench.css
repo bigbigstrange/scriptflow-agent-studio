@@ -372,6 +372,127 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
 .wb-style-pack-pill[aria-checked="true"] span {
   color: var(--text-secondary);
 }
+.wb-disassembly-page {
+  display: grid;
+  gap: 16px;
+}
+.wb-disassembly-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  padding: 18px 20px;
+}
+.wb-disassembly-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.wb-disassembly-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.wb-disassembly-field {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.wb-disassembly-textarea {
+  font-family: var(--font-sans);
+  line-height: 1.65;
+  resize: vertical;
+  min-height: 150px;
+}
+.wb-disassembly-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color var(--duration-fast), color var(--duration-fast);
+}
+.wb-disassembly-dropzone:hover {
+  border-color: var(--action-primary);
+  color: var(--text-primary);
+}
+.wb-disassembly-workspace {
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .wb-disassembly-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+.wb-disassembly-job-list {
+  display: grid;
+  gap: 8px;
+}
+.wb-disassembly-job-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-input);
+  cursor: pointer;
+  transition: border-color var(--duration-fast), background-color var(--duration-fast);
+}
+.wb-disassembly-job-item[data-active="true"] {
+  border-color: var(--action-primary);
+  background: var(--bg-card);
+  box-shadow: 0 0 0 1px var(--action-primary);
+}
+.wb-disassembly-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+.wb-disassembly-stats > div {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-input);
+  display: grid;
+  gap: 4px;
+}
+.wb-disassembly-stats span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.wb-disassembly-stats strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.wb-disassembly-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-input);
+}
+.wb-disassembly-box h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.wb-disassembly-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
 .wb-batch-header {
   max-width: 820px; margin: 0 auto 16px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;

@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "audit" | "members" | "rules";
+export type NavPageId = "create" | "knowledge" | "history" | "disassembly" | "audit" | "members" | "rules";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -48,6 +48,7 @@ const memberPages = [
 
 const adminPages = [
   { id: "create", name: "创作文稿", icon: PenLine },
+  { id: "disassembly", name: "博主拆解工坊", icon: Sparkles },
   { id: "knowledge", name: "知识库", icon: BookOpen },
   { id: "history", name: "历史文稿", icon: FileClock },
   { id: "rules", name: "写稿规则库", icon: SlidersHorizontal },

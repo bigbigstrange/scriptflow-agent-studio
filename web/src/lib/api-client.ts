@@ -91,7 +91,9 @@ export type AuditAction =
   | "sandbox_rerun"
   | "publish_rule"
   | "rollback_rule"
-  | "save_personal_rule";
+  | "save_personal_rule"
+  | "disassemble_creator"
+  | "publish_style_pack";
 export interface AuditLogRecord {
   id: string;
   has_content?: boolean;
@@ -950,4 +952,141 @@ export const promoteAdminMemberRule = (operatorKey: string, ruleId: string) =>
   json<{ ok: boolean; active_version: number; budget: RuleBudgetSummary }>(
     "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/rules/" + encodeURIComponent(ruleId) + "/promote",
     "POST",
+  );
+
+export interface DisassemblyFilteredSample {
+  note_id: string;
+  title: string;
+  reason: string;
+}
+export interface DisassemblyRiskFinding {
+  pattern_label: string;
+  matched_text: string;
+  sample_title: string;
+}
+export interface DisassemblyCheckupReport {
+  creator_nickname: string;
+  platform: string;
+  sample_total: number;
+  sample_selected: number;
+  sample_filtered_out: number;
+  transcribed_count: number;
+  asr_cache_hits: number;
+  filtered_samples: DisassemblyFilteredSample[];
+  median_chars: number;
+  p25_chars: number;
+  p75_chars: number;
+  avg_sentence_chars: number;
+  recommended_archetype: StylePackMeta["archetype"];
+  recommended_archetype_label: string;
+  recommended_format_type: StylePackMeta["format_type"];
+  recommended_format_label: string;
+  archetype_scores: Record<string, number>;
+  diagnosis_reasons: string[];
+  suggested_forbidden_terms: string[];
+  stripped_risk_findings: DisassemblyRiskFinding[];
+  validation_errors: string[];
+  validation_warnings: string[];
+}
+export interface DisassemblyDraftStylePack {
+  manifest: {
+    pack_id: string;
+    display_name: string;
+    archetype: StylePackMeta["archetype"];
+    format_type: StylePackMeta["format_type"];
+    notes: string;
+    forbidden_identity_terms: string[];
+    stripped_risk_patterns: string[];
+    length_policy: StylePackLengthPolicy;
+  };
+  patterns: {
+    architectures: {
+      id: string;
+      name: string;
+      best_for: string;
+      preview_summary: string;
+      stages: string[];
+    }[];
+  };
+}
+export interface DisassemblyJobRecord {
+  job_id: string;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+  source_adapter: string;
+  mode_used: string;
+  status: "queued" | "transcribing" | "diagnosing" | "extracting" | "awaiting_confirmation" | "published" | "error";
+  stage: string;
+  progress_percent: number;
+  creator_nickname: string;
+  profile_url: string;
+  preferred_format_type: StylePackMeta["format_type"];
+  error?: string | null;
+  checkup?: DisassemblyCheckupReport | null;
+  draft_pack?: DisassemblyDraftStylePack | null;
+  published_pack_id?: string | null;
+  published_at?: string | null;
+}
+
+export const fetchDisassemblyJobs = () =>
+  json<{
+    jobs: DisassemblyJobRecord[];
+    asr_queue: { max_workers: number; pending_tasks: number; cache_dir: string; cached_transcripts: number };
+    socialdatax_configured: boolean;
+  }>("/api/disassembly/jobs");
+export const pollDisassemblyJob = (jobId: string) =>
+  json<DisassemblyJobRecord>("/api/disassembly/jobs/" + encodeURIComponent(jobId));
+export const startDisassemblyFromText = (payload: {
+  creator_nickname: string;
+  raw_text: string;
+  platform?: string;
+  profile_url?: string;
+  creator_bio?: string;
+  preferred_format_type?: "solo_teleprompter" | "multi_role_script" | "carousel_cards";
+  mode?: ApiMode;
+}) => json<DisassemblyJobRecord>("/api/disassembly/jobs/from-text", "POST", payload);
+export function startDisassemblyFromMedia(payload: {
+  creator_nickname: string;
+  platform?: string;
+  profile_url?: string;
+  preferred_format_type?: "solo_teleprompter" | "multi_role_script" | "carousel_cards";
+  mode?: ApiMode;
+  files: File[];
+}) {
+  const form = new FormData();
+  form.set("creator_nickname", payload.creator_nickname);
+  form.set("platform", payload.platform || "xiaohongshu");
+  form.set("profile_url", payload.profile_url || "");
+  form.set("preferred_format_type", payload.preferred_format_type || "solo_teleprompter");
+  form.set("mode", payload.mode || "auto");
+  for (const file of payload.files) {
+    form.append("files", file);
+  }
+  return json<DisassemblyJobRecord>("/api/disassembly/jobs/from-media", "POST", form);
+}
+export const publishDisassemblyJob = (
+  jobId: string,
+  overrides: {
+    pack_id?: string;
+    display_name?: string;
+    archetype?: StylePackMeta["archetype"];
+    format_type?: StylePackMeta["format_type"];
+    notes?: string;
+    forbidden_identity_terms?: string[];
+    selected_architecture_ids?: string[];
+    overwrite?: boolean;
+  },
+) =>
+  json<{ job: DisassemblyJobRecord; style_pack: StylePackMeta; style_packs: StylePackMeta[] }>(
+    "/api/disassembly/jobs/" + encodeURIComponent(jobId) + "/publish",
+    "POST",
+    overrides,
+  );
+export const deleteDisassemblyJob = (jobId: string) =>
+  json<{ deleted: boolean; job_id: string }>("/api/disassembly/jobs/" + encodeURIComponent(jobId), "DELETE");
+export const deleteStylePack = (packId: string) =>
+  json<{ deleted: boolean; pack_id: string; style_packs: StylePackMeta[] }>(
+    "/api/style-packs/" + encodeURIComponent(packId),
+    "DELETE",
   );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditLogView } from "@/components/audit-log-view";
 import { AuthLoginCard } from "@/components/auth-login-card";
 import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
+import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
@@ -172,7 +173,7 @@ export default function WorkbenchPage() {
           && !dismissedThisVisit.current && !hasDismissedOperatorPrompt());
         if (!health.is_admin) {
           setKbOverview(null);
-          setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
+          setActivePage(page => page === "knowledge" || page === "disassembly" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
         }
       } catch {
         if (!active) return;
@@ -180,7 +181,7 @@ export default function WorkbenchPage() {
         historyRequest.current++;
         knowledgeRequest.current++;
         setIsAdmin(false);
-        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        setActivePage(page => page === "knowledge" || page === "disassembly" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
         setApiConnected(false);
         setKbOverview(null);
       } finally {
@@ -238,7 +239,7 @@ export default function WorkbenchPage() {
       setCurrentCreateStep(0);
       setCreateResetSignal(value => value + 1);
       setMyRulesOpen(false);
-      setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
+      setActivePage(page => page === "knowledge" || page === "disassembly" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       if (requiresPassword) {
         setOperatorName("");
         openAccountSwitch();
@@ -277,7 +278,7 @@ export default function WorkbenchPage() {
       setMyRulesOpen(false);
       if (!nextIsAdmin) {
         setKbOverview(null);
-        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
+        setActivePage(page => page === "knowledge" || page === "disassembly" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       }
       setMemberLoginPass("");
       setAdminPasscodeInput("");
@@ -488,6 +489,8 @@ export default function WorkbenchPage() {
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
+    {activePage === "disassembly" && isAdmin && <DisassemblyStudioView stylePacks={stylePacks}
+      apiMode={apiMode} onStylePacksChanged={refreshMeta} onNotify={notify} />}
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}

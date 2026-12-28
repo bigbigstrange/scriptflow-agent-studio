@@ -29,6 +29,10 @@ from app.audit_store import (
     ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
     extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
+from app.disassembly_studio import (
+    ALLOWED_MEDIA_EXTS, CreatorInfo, CreatorSampleBundle, CreatorSampleItem, DisassemblyStudioManager,
+    FunASRQueueService, MAX_MEDIA_UPLOAD_BYTES, PublishStylePackOverrides, parse_pasted_or_json_samples,
+)
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
@@ -207,6 +211,16 @@ class Check(BaseModel):
     title: str = ""
     body: str
     style_pack_id: str | None = None
+
+
+class DisassemblyFromTextPayload(BaseModel):
+    creator_nickname: str = Field(min_length=1, max_length=60)
+    raw_text: str = Field(min_length=10)
+    platform: str = "xiaohongshu"
+    profile_url: str = ""
+    creator_bio: str = ""
+    preferred_format_type: Literal["solo_teleprompter", "multi_role_script", "carousel_cards"] = "solo_teleprompter"
+    mode: Mode = "auto"
 
 
 class Export(BaseModel):
@@ -613,7 +627,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                hot_news_fetcher: HotNewsFetcher | None = None,
                mcp_guard_path: Path | None = None,
                mcp_guard: McpCostGuard | None = None,
-               style_packs_dir: Path | None = None) -> FastAPI:
+               style_packs_dir: Path | None = None,
+               disassembly_jobs_path: Path | None = None,
+               disassembly_uploads_dir: Path | None = None,
+               asr_cache_dir: Path | None = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
     @asynccontextmanager
@@ -641,6 +658,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     )
     kb: KnowledgeBase = load_knowledge_base()
     style_pack_registry = StylePackRegistry(style_packs_dir)
+    disassembly_studio = DisassemblyStudioManager(
+        registry=style_pack_registry,
+        jobs_path=disassembly_jobs_path,
+        uploads_dir=disassembly_uploads_dir,
+        asr_service=FunASRQueueService(asr_cache_dir),
+    )
     repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
     arch_names = {a.id: a.name for a in kb.xiaolin.architectures}
@@ -849,6 +872,168 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "default_pack_id": DEFAULT_STYLE_PACK_ID,
             "style_packs": [pack.to_api_summary() for pack in packs],
         }
+
+    def require_disassembly_admin(request: Request) -> ActorContext:
+        actor = extract_actor(request, accounts)
+        if not actor.is_admin:
+            raise HTTPException(403, "博主拆解工坊当前仅对管理员开放")
+        return actor
+
+    @api.delete("/api/style-packs/{pack_id}")
+    def delete_style_pack_endpoint(pack_id: str, request: Request):
+        actor = require_disassembly_admin(request)
+        started = time.perf_counter()
+        try:
+            deleted = disassembly_studio.delete_style_pack(pack_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not deleted:
+            raise HTTPException(404, f"找不到风格包：{pack_id}")
+        log_action(actor, "publish_style_pack", started, title=f"下线风格包：{pack_id}", detail="delete_style_pack")
+        return {
+            "deleted": True,
+            "pack_id": pack_id,
+            "style_packs": [p.to_api_summary() for p in style_pack_registry.list_packs()],
+        }
+
+    @api.get("/api/disassembly/jobs")
+    def list_disassembly_jobs(request: Request):
+        require_disassembly_admin(request)
+        return {
+            "jobs": [job.model_dump(mode="json") for job in disassembly_studio.list_jobs()],
+            "asr_queue": disassembly_studio.asr_service.status(),
+            "socialdatax_configured": bool(os.getenv("SOCIALDATAX_API_KEY", "").strip()),
+        }
+
+    @api.get("/api/disassembly/jobs/{job_id}")
+    def get_disassembly_job(job_id: str, request: Request):
+        require_disassembly_admin(request)
+        job = disassembly_studio.get_job(job_id)
+        if job is None:
+            raise HTTPException(404, "找不到该拆解任务")
+        return job.model_dump(mode="json")
+
+    @api.post("/api/disassembly/jobs/from-text")
+    def start_disassembly_from_text(inputs: DisassemblyFromTextPayload, request: Request):
+        started = time.perf_counter()
+        actor = require_disassembly_admin(request)
+        resolved_mode = _mode(inputs.mode)
+        try:
+            bundle = parse_pasted_or_json_samples(
+                creator_nickname=inputs.creator_nickname,
+                raw_text=inputs.raw_text,
+                platform=inputs.platform,
+                profile_url=inputs.profile_url,
+                creator_bio=inputs.creator_bio,
+            )
+            job = disassembly_studio.start_job(
+                bundle,
+                created_by=actor.operator_name or actor.username or "管理员",
+                preferred_format_type=inputs.preferred_format_type,
+                mode=resolved_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(
+            actor, "disassemble_creator", started,
+            title=f"拆解博主：{bundle.creator.nickname}",
+            detail=f"samples={len(bundle.samples)} | source={bundle.source_adapter} | mode={resolved_mode}",
+        )
+        return job.model_dump(mode="json")
+
+    @api.post("/api/disassembly/jobs/from-media")
+    def start_disassembly_from_media(
+        request: Request,
+        creator_nickname: str = Form(...),
+        platform: str = Form("xiaohongshu"),
+        profile_url: str = Form(""),
+        preferred_format_type: Literal["solo_teleprompter", "multi_role_script", "carousel_cards"] = Form("solo_teleprompter"),
+        mode: Mode = Form("auto"),
+        files: list[UploadFile] = File(...),
+    ):
+        started = time.perf_counter()
+        actor = require_disassembly_admin(request)
+        resolved_mode = _mode(mode)
+        if not files:
+            raise HTTPException(400, "请至少上传 1 个视频或音频文件")
+
+        batch_dir = disassembly_studio.uploads_dir / f"upload_{uuid4().hex[:10]}"
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        samples: list[CreatorSampleItem] = []
+        for idx, up in enumerate(files, 1):
+            orig_name = Path(up.filename or f"media_{idx}.mp4").name
+            ext = Path(orig_name).suffix.lower()
+            if ext not in ALLOWED_MEDIA_EXTS:
+                raise HTTPException(400, f"不支持的音视频格式：{orig_name}（支持 {', '.join(sorted(ALLOWED_MEDIA_EXTS))}）")
+            content = up.file.read(MAX_MEDIA_UPLOAD_BYTES + 1)
+            if len(content) > MAX_MEDIA_UPLOAD_BYTES:
+                raise HTTPException(400, f"文件 {orig_name} 超过单文件 200MB 限制")
+            if not content:
+                continue
+            saved_path = batch_dir / f"{idx:02d}_{re.sub(r'[^a-zA-Z0-9._-]+', '_', orig_name)}"
+            saved_path.write_bytes(content)
+            import hashlib as _hashlib
+            note_id = f"media_{_hashlib.sha256(content).hexdigest()[:16]}"
+            samples.append(CreatorSampleItem(
+                note_id=note_id,
+                note_type="video",
+                title=Path(orig_name).stem[:80],
+                local_media_path=str(saved_path),
+                like_count=max(100, 1000 - idx * 20),
+            ))
+
+        if not samples:
+            raise HTTPException(400, "未读取到有效的音视频文件内容")
+
+        bundle = CreatorSampleBundle(
+            source_adapter="local_upload",
+            creator=CreatorInfo(
+                platform=platform,
+                nickname=creator_nickname.strip(),
+                profile_url=profile_url.strip(),
+            ),
+            samples=samples,
+        )
+        job = disassembly_studio.start_job(
+            bundle,
+            created_by=actor.operator_name or actor.username or "管理员",
+            preferred_format_type=preferred_format_type,
+            mode=resolved_mode,
+        )
+        log_action(
+            actor, "disassemble_creator", started,
+            title=f"FunASR 拆解博主：{bundle.creator.nickname}",
+            detail=f"media_files={len(samples)} | mode={resolved_mode}",
+        )
+        return job.model_dump(mode="json")
+
+    @api.post("/api/disassembly/jobs/{job_id}/publish")
+    def publish_disassembly_job(job_id: str, overrides: PublishStylePackOverrides, request: Request):
+        started = time.perf_counter()
+        actor = require_disassembly_admin(request)
+        try:
+            job, pack = disassembly_studio.publish_job(job_id, overrides)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(
+            actor, "publish_style_pack", started,
+            title=f"上线风格包：{pack.display_name}",
+            detail=f"pack_id={pack.pack_id} | archetype={pack.manifest.archetype} | format={pack.manifest.format_type}",
+        )
+        return {
+            "job": job.model_dump(mode="json"),
+            "style_pack": pack.to_api_summary(),
+            "style_packs": [p.to_api_summary() for p in style_pack_registry.list_packs()],
+        }
+
+    @api.delete("/api/disassembly/jobs/{job_id}")
+    def delete_disassembly_job(job_id: str, request: Request):
+        require_disassembly_admin(request)
+        if not disassembly_studio.delete_job(job_id):
+            raise HTTPException(404, "找不到该拆解任务")
+        return {"deleted": True, "job_id": job_id}
 
     @api.get("/api/meta")
     def meta():
