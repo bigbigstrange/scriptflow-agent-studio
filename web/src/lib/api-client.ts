@@ -28,6 +28,7 @@ export function markDismissedOperatorPrompt(): void {
   writeStorage(OPERATOR_SKIPPED_STORAGE_KEY, "1");
 }
 export type ApiMode = "auto" | "live" | "mock";
+export type TrafficMode = "pure_organic" | "organic_soft_hook";
 type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
@@ -225,6 +226,7 @@ interface TopicFields {
   target_countries?: string[];
   target_schools?: string[];
   target_audience?: string;
+  traffic_mode?: TrafficMode;
   mode?: ApiMode;
 }
 export interface PrepareHooksPayload extends TopicFields {

@@ -58,7 +58,7 @@ class ScriptPipelineEngine:
         rounds = 0
         while True:
             draft.resolved_facts = list(research.resolved_facts)
-            report = self.critic.evaluate(draft, style_pack=pack)
+            report = self.critic.evaluate(draft, style_pack=pack, traffic_mode=request.traffic_mode)
             history.append(report)
             if report.passed or rounds >= self.max_polish_rounds:
                 break
@@ -138,7 +138,7 @@ class ScriptPipelineEngine:
         rounds = 0
         while True:
             draft.resolved_facts = list(research.resolved_facts)
-            report = self.critic.evaluate(draft, style_pack=pack)
+            report = self.critic.evaluate(draft, style_pack=pack, traffic_mode=request.traffic_mode)
             history.append(report)
             if report.passed or rounds >= self.max_polish_rounds:
                 break

@@ -42,7 +42,7 @@ from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
-from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
+from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest, TrafficMode
 from app.pipeline.providers import (
     AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider, GeminiScriptProvider,
     resolve_agy_binary, resolve_llm_provider_name,
@@ -93,6 +93,7 @@ class TopicFields(BaseModel):
     target_countries: list[str] = Field(default_factory=list)
     target_schools: list[str] = Field(default_factory=list)
     target_audience: str = "留学申请学生及家长"
+    traffic_mode: TrafficMode = "pure_organic"
     mode: Mode = "auto"
 
 
@@ -210,6 +211,7 @@ class Check(BaseModel):
     title: str = ""
     body: str
     style_pack_id: str | None = None
+    traffic_mode: TrafficMode | None = None
 
 
 class DisassemblyFromUrlPayload(BaseModel):
@@ -1653,6 +1655,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         hot_news_context: HotNewsContext | None,
         mode: Mode,
         style_pack_id: str | None = None,
+        traffic_mode: TrafficMode = "pure_organic",
         on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
@@ -1712,6 +1715,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         preferred_architecture=unique_archs[0],
                         style_profile_id=style_profile_id,
                         style_pack_id=pack.pack_id,
+                        traffic_mode=traffic_mode,
                         hot_news_context=hot_news_context,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
@@ -1762,6 +1766,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     preferred_architecture=item.architecture_id,
                     style_profile_id=style_profile_id,
                     style_pack_id=pack.pack_id,
+                    traffic_mode=traffic_mode,
                     hot_news_context=hot_news_context,
                 )
                 result = engine.run_direct(
@@ -1826,6 +1831,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             target_audience=inputs.target_audience,
             style_profile_id=inputs.style_profile_id,
             style_pack_id=inputs.style_pack_id,
+            traffic_mode=inputs.traffic_mode,
             hot_news_context=inputs.hot_news_context,
             mode=inputs.mode,
         )
@@ -1927,7 +1933,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                        target_schools=inputs.target_schools, target_audience=inputs.target_audience,
                                        preferred_architecture=inputs.architecture_id,
                                        style_profile_id=inputs.style_profile_id,
-                                       style_pack_id=pack.pack_id)
+                                       style_pack_id=pack.pack_id,
+                                       traffic_mode=inputs.traffic_mode)
                 research, router = engine.prepare_hooks(topic_request)
                 session = Session(mode, topic_request, research, router,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
@@ -1946,7 +1953,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     official_findings=_findings(session),
-                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(final, style_pack=pack))
+                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(
+                        final, style_pack=pack, traffic_mode=session.request.traffic_mode
+                    ))
 
     @api.post("/api/rewrite-paragraph")
     def rewrite(inputs: Rewrite, request: Request):
@@ -1973,6 +1982,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             kb,
             rule_bundle=rule_store.load(),
             style_pack=pack,
+            traffic_mode=inputs.traffic_mode,
         )
 
     @api.post("/api/export/docx")

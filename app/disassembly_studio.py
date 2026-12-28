@@ -84,13 +84,38 @@ HIGH_RISK_PATTERNS: tuple[tuple[str, str], ...] = (
 HARD_AD_SIGNALS = (
     "评论区领券",
     "点击左下角",
+    "点击下方链接",
     "小黄车",
     "团购链接",
+    "同款链接",
     "限时秒杀",
+    "限时优惠",
+    "下单立减",
+    "立刻下单",
+    "专属优惠券",
+    "直播间拍",
+    "扫码报名",
+    "报名费仅需",
     "抽奖送",
     "品牌方赞助",
     "广告合作",
 )
+
+_SOFT_HOOK_TAIL_RE = re.compile(
+    r"(?:私信我|私信问我|私信聊|后台私信|评论区(?:留言|评论|聊聊|问我|告诉我|打出来|扣)|"
+    r"有问题.{0,10}(?:私信|评论区)|欢迎.{0,8}(?:私信|评论区))"
+)
+
+
+def classify_sample_traffic_type(text: str) -> tuple[Literal["organic_pure", "organic_soft_hook", "paid_ad"], str]:
+    """按老板三类视频口径自动分类：1.纯自然流无钩子 / 2.自然流轻互动钩子 / 3.纯信息流广告。"""
+    ad_hit = next((kw for kw in HARD_AD_SIGNALS if kw in (text or "")), None)
+    if ad_hit:
+        return "paid_ad", ad_hit
+    tail = (text or "")[-140:]
+    if match := _SOFT_HOOK_TAIL_RE.search(tail):
+        return "organic_soft_hook", match.group(0)
+    return "organic_pure", ""
 
 _MULTI_ROLE_TAG_RE = re.compile(r"(?m)^\s*\[[^\]]{1,12}\]\s*")
 
@@ -190,6 +215,7 @@ class SelectedSampleSummary(_BaseModel):
     collect_count: int = 0
     char_count: int = 0
     note_url: str = ""
+    traffic_type: Literal["organic_pure", "organic_soft_hook"] = "organic_pure"
 
 
 class RiskFinding(_BaseModel):
@@ -208,6 +234,7 @@ class DisassemblyCheckupReport(_BaseModel):
     transcribed_count: int = 0
     asr_cache_hits: int = 0
     collection_meta: dict[str, Any] = Field(default_factory=dict)
+    traffic_type_breakdown: dict[str, int] = Field(default_factory=dict)
     selected_samples: list[SelectedSampleSummary] = Field(default_factory=list)
     filtered_samples: list[FilteredSampleNotice] = Field(default_factory=list)
     median_chars: int = 0
@@ -547,20 +574,20 @@ def _clean_and_dedup_samples(
                 reason="视频笔记缺少真实口播逐字稿（已按工程底线拒绝用配文替代）",
             ))
             continue
+        traffic_type, hit_signal = classify_sample_traffic_type(text)
+        if traffic_type == "paid_ad":
+            filtered.append(FilteredSampleNotice(
+                note_id=item.note_id,
+                title=item.title or item.note_id,
+                reason=f"第3类·纯信息流/广告样本（命中「{hit_signal}」，已隔离不混入自然流拆解）",
+            ))
+            continue
         char_len = _clean_chars_count(text)
         if char_len < 80:
             filtered.append(FilteredSampleNotice(
                 note_id=item.note_id,
                 title=item.title or item.note_id,
                 reason=f"有效正文仅 {char_len} 字，低于 80 字水贴阈值",
-            ))
-            continue
-        ad_hit = next((kw for kw in HARD_AD_SIGNALS if kw in text), None)
-        if ad_hit:
-            filtered.append(FilteredSampleNotice(
-                note_id=item.note_id,
-                title=item.title or item.note_id,
-                reason=f"疑似纯硬广/带货贴（命中「{ad_hit}」）",
             ))
             continue
         toks = _token_set(text)
@@ -827,14 +854,14 @@ def _build_deterministic_pack_draft(
                 name="泼冷水反问+硬核行动令",
                 best_for="留学避坑、选错专业、预算踩雷、反常识真相",
                 preview_summary="前3秒泼冷水破幻想 → 替观众反问再戳穿 → 亮真实代价 → 给1条死盯行动令。",
-                stages=["反常识冷水暴击开场", "自问自答拆穿常见借口", "亮官网门槛与真实代价", "给死盯一条的硬核行动令", "轻量化私信诊断收口"],
+                stages=["反常识冷水暴击开场", "自问自答拆穿常见借口", "亮官网门槛与真实代价", "给死盯一条的硬核行动令", "一句扎心反转金句自然收刀"],
             ),
             StylePackArchitecture(
                 id="three_traps_rapid",
                 name="三连避坑短刀快拆",
                 best_for="择校雷区、中介常见套路、申请时间线陷阱",
                 preview_summary="开场点名最容易踩的坑 → 连续三记短刀拆解后果 → 结尾直给替代路线。",
-                stages=["开场点名高频踩坑人群", "第一刀戳破表面光环", "第二刀算清隐性成本账", "第三刀给出可落地替代解", "紧扣卡点引导私信核对"],
+                stages=["开场点名高频踩坑人群", "第一刀戳破表面光环", "第二刀算清隐性成本账", "第三刀给出可落地替代解", "一句直白现实原则干脆定音"],
             ),
             StylePackArchitecture(
                 id="myth_vs_reality_flip",
@@ -873,7 +900,7 @@ def _build_deterministic_pack_draft(
                     "官网白纸黑字写着不同学院的录取门槛和先修课要求，同一个学校，隔壁项目的录取率能差出好几倍。\n"
                     "我见过太多均分八十出头的同学，死磕纯泛商科全军覆没，回头一看，同校交叉专业课表更硬、竞争小了一半。\n"
                     "你就死盯一条：提交前先把官网课程模块和近两届真实去向翻透，再决定交不交申请费。\n"
-                    "把你的本科背景、均分和预算私信发我，我直接帮你把坑划掉。"
+                    "记住，花钱是为了给自己买出路，不是为了给面子买单。"
                 ),
             ),
             StylePackGoldenAnchor(
@@ -887,7 +914,7 @@ def _build_deterministic_pack_draft(
                     "醒醒吧，账不是这么算的！第一刀别碰盲目追高，第二刀别乱报跟本科毫无关联的热门专业。\n"
                     "真想提高胜率，得把核心高分课程、匹配度高的交叉方向和可验证实习摆到前面。\n"
                     "回去先查这三项：目标学院历年偏好、必修先修课、以及你成绩单里最硬的三门课。\n"
-                    "把成绩单核心均分和目标专业发我，咱们先把最稳的梯度排出来。"
+                    "选专业拿不准的，评论区聊聊或者私信问我都行。"
                 ),
             ),
         ]
@@ -929,7 +956,7 @@ def _build_deterministic_pack_draft(
                 name="冷静拆局+顺序重排",
                 best_for="策略规划、背景短板弥补、多Offer二选一",
                 preview_summary="不制造焦虑，用冷静顾问口吻拆出“顺序做反了”的本质，给出三步重排解法。",
-                stages=["点出看似合理却暗藏风险的做法", "拆解为什么顺序反了会失主动权", "给出三步前置核对解法", "温和引导私信排查风险"],
+                stages=["点出看似合理却暗藏风险的做法", "拆解为什么顺序反了会失主动权", "给出三步前置核对解法", "一句克制专业原则自然收口"],
             ),
         ]
         valves = [
@@ -961,7 +988,7 @@ def _build_deterministic_pack_draft(
                     "站到审核方对面看一眼：同样均分八十五的申请人一抓一大把，对方真正筛的是你的专业课结构和研究方向对不对口。\n"
                     "后来我们把顺序调了一下，先逐条核对官网先修课清单，撤掉两个纯粹凑数的热门方向，换上跟他定量课程高度贴合的交叉项目。\n"
                     "前期把规则核对透，少一点想当然的假设，整套材料的说服力才立得住。\n"
-                    "把你的本科院校、专业课均分和打算申的方向私信发我，咱们先把容易踩空的点提前排掉。"
+                    "把能控的变量先控住，比临门一脚赌运气稳得多。"
                 ),
             ),
             StylePackGoldenAnchor(
@@ -974,7 +1001,7 @@ def _build_deterministic_pack_draft(
                     "先别急着按自己的直觉拍板。把位置换一下就全通了：审核官拿到申请材料，先看院校背景和核心课匹配度，语言只是达标门槛。\n"
                     "如果前期没核对清楚各学院的真实门槛和课程偏好，后面花再多时间包装文书，也很难弥补方向偏差。\n"
                     "真正稳妥的节奏是倒推着走：先看官网公开门槛，再对照自己的成绩单挑最契合的梯度项目，最后再围绕这个项目打磨经历。\n"
-                    "把主动权留在自己手里，比盲目广撒网省心太多。把你的基本背景私信发我，我帮你一起把申请顺序理顺。"
+                    "把主动权留在自己手里，比盲目广撒网省心太多。如果正好卡在选校顺序上，有疑问可以评论区聊聊或者私信问我。"
                 ),
             ),
         ]
@@ -1051,7 +1078,7 @@ def _build_deterministic_pack_draft(
                     "咱们算笔账：把一年制紧缩项目、高性价比地区以及奖学金减免口径并排放到一起看，很多时候换个地区或细分专业，总花费能直接降下来一大块。\n"
                     "之前帮一位理工科同学梳理方案时，他原本只盯着最贵的单一城市，后来按官网数据对照完总投入和课程设置，转去同梯队另一所院校，既省了预算，课程含金量还更高。\n"
                     "我的建议很简单：做选校表之前，先把学费、生活费、附加费和目标就业出口写进同一张表，别只看单一榜单做决定。\n"
-                    "把你的总预算、本科专业和意向地区私信发我，我帮你按最新官网口径把真实花费和可行梯队先算清楚。"
+                    "提前把账算在前面，比交完定金再后悔踏实得多。"
                 ),
             ),
             StylePackGoldenAnchor(
@@ -1067,7 +1094,7 @@ def _build_deterministic_pack_draft(
                     "打个比方，同样是参加比赛，硬挤进高手扎堆的赛道容易陪跑，选一个跟自己核心优势完全贴合的分组，胜算会高出很多。\n"
                     "之前有位均分中等的同学，一开始非热门大类不申，后来把成绩单拆开逐门核对，转申同校一个强调数据分析的交叉项目，顺利拿到理想录取。\n"
                     "先从这步来：别光看专业名字好不好听，把目标学院的官网课程表和近两年录取偏好逐条对齐。\n"
-                    "把你的本科专业、核心课分数和意向院校私信发我，我帮你筛出匹配度更高的细分方向。"
+                    "对细分专业课表还有疑问的，评论区聊聊或者私信问我都行。"
                 ),
             ),
         ]
@@ -1090,11 +1117,11 @@ def _build_deterministic_pack_draft(
     ]
     endings = [
         StylePackEndingExample(topic_type="选校定校", decision_point="背景与梯队不匹配",
-                               ending_example="把你的本科院校、均分和预算私信发我，我帮你把最稳的申请梯队排清楚。"),
+                               ending_example="拿不准梯度怎么搭的，可以在评论区聊聊，或者私信问我。"),
         StylePackEndingExample(topic_type="政策费用", decision_point="担心涨价或规则变化影响自己这届",
-                               ending_example="把你的入学年份和意向地区发我，我按最新官网口径帮你核对一遍。"),
+                               ending_example="对新政适用时间线还有疑问的，评论区留言或者私信问我都行。"),
         StylePackEndingExample(topic_type="低分逆袭", decision_point="不确定短板能不能靠选专业绕开",
-                               ending_example="把成绩单核心课分数发我，咱们看看哪些交叉方向最能放大你的优势。"),
+                               ending_example="还在纠结交叉方向怎么挑的，欢迎评论区说说，或者私信聊聊。"),
     ]
 
     for anchor in anchors:
@@ -1139,7 +1166,7 @@ def _build_deterministic_pack_draft(
         ],
         anchors=anchors,
         topic_specific_ending_examples=endings,
-        ending_anti_copy_rule="严禁照抄示范结尾，必须紧扣当前选题的核心卡点现写自然私信收口。",
+        ending_anti_copy_rule="严禁照抄示范结尾；纯自然流模式零私信零推销以观点金句收刀，轻钩子模式仅末尾 1 句自然带评论或私信互动。",
     )
     return StylePack(
         manifest=manifest,
@@ -1190,7 +1217,8 @@ def _refine_draft_with_skill_llm(
         f"3. 架构与口语骨架必须跨行业通用（industry_agnostic=true），不得把原博主领域专有词写进架构名或口语槽；\n"
         f"4. 严禁在输出中出现任何原博主防串台词：{forbidden_str}；严禁出现保录/包过/100%录取/加我微信等违规词；\n"
         f"5. 黄金示范稿（anchors）必须 100% 套用我方「高端留学规划师」真实业务底座，严格符合字数边界 "
-        f"{base_draft.manifest.length_policy.target_min_chars}–{base_draft.manifest.length_policy.target_max_chars} 字。\n\n"
+        f"{base_draft.manifest.length_policy.target_min_chars}–{base_draft.manifest.length_policy.target_max_chars} 字；"
+        f"严禁把私信/留资推销写死进 architectures 骨架步骤里；2 篇 anchors 固定为 1 篇纯自然流无钩子结尾 + 1 篇自然流极轻 1 句互动收尾。\n\n"
         f"请仅输出一个合法 JSON 对象，结构如下：\n"
         f'{{"public_persona_label":"去名化商业人格名(4-8字，不含博主真名)",'
         f'"persona_axes":{{"sharpness":3,"warmth":3,"authority":4,"storytelling":4}},'
@@ -1205,7 +1233,7 @@ def _refine_draft_with_skill_llm(
         f'"cadence_moves":[{{"id":"move_1","name":"微动作名","technique":"怎么用","example":"基于留学改写的自然示例"}}],'
         f'"written_to_oral_pairs":[{{"before":"书面表达","after":"该风格口语表达"}}],'
         f'"anchors":[{{"anchor_id":"anchor_01","title":"19字内强钩子标题","architecture_id":"对应架构id","avoid_keywords":["词1","词2"],"body":"完整单人口播示范稿"}}],'
-        f'"topic_specific_ending_examples":[{{"topic_type":"选题类型","decision_point":"听众卡点","ending_example":"1-3句自然私信收口"}}]}}\n'
+        f'"topic_specific_ending_examples":[{{"topic_type":"选题类型","decision_point":"听众卡点","ending_example":"仅1句自然流轻互动收尾（严禁硬广服务推销）"}}]}}\n'
         f"数量硬要求：hooks>=3，bridges>=2，architectures 3-5套，transition_slots>={min_slots}(每槽>=3词)，"
         f"cadence_moves>=3，written_to_oral_pairs>=6，anchors=2，topic_specific_ending_examples>=3。\n\n"
         f"真实高赞口播逐字稿样本：\n{excerpts}"
@@ -1857,6 +1885,22 @@ class DisassemblyStudioManager:
                 draft = _refine_draft_with_skill_llm(draft, selected, skill_docs)
 
             val_errors, val_warnings = validate_style_pack_model(draft)
+            classified_selected = [
+                (item, text, classify_sample_traffic_type(text)[0])
+                for item, text in selected
+            ]
+            pure_cnt = sum(1 for _, _, t in classified_selected if t == "organic_pure")
+            soft_cnt = sum(1 for _, _, t in classified_selected if t == "organic_soft_hook")
+            ad_filtered_cnt = sum(1 for f in filtered if "第3类·纯信息流/广告" in f.reason)
+            traffic_breakdown = {
+                "organic_pure": pure_cnt,
+                "organic_soft_hook": soft_cnt,
+                "paid_ad_filtered": ad_filtered_cnt,
+            }
+            reasons.append(
+                f"样本三分类统计：第1类纯自然流（无钩子）{pure_cnt} 篇、第2类自然流（轻互动钩子）{soft_cnt} 篇、"
+                f"已自动隔离第3类纯信息流/广告 {ad_filtered_cnt} 篇。"
+            )
             checkup = DisassemblyCheckupReport(
                 creator_nickname=bundle.creator.nickname,
                 platform=bundle.creator.platform,
@@ -1867,6 +1911,7 @@ class DisassemblyStudioManager:
                 transcribed_count=transcribed_count,
                 asr_cache_hits=cache_hits,
                 collection_meta=collection_meta,
+                traffic_type_breakdown=traffic_breakdown,
                 selected_samples=[
                     SelectedSampleSummary(
                         note_id=item.note_id,
@@ -1875,8 +1920,9 @@ class DisassemblyStudioManager:
                         collect_count=item.collect_count,
                         char_count=_clean_chars_count(text),
                         note_url=item.note_url,
+                        traffic_type="organic_soft_hook" if t == "organic_soft_hook" else "organic_pure",
                     )
-                    for item, text in selected
+                    for item, text, t in classified_selected
                 ],
                 filtered_samples=filtered,
                 median_chars=stats["median_chars"],

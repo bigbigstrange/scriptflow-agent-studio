@@ -317,3 +317,37 @@ def test_url_disassembly_uses_funasr_cache_and_skill_files_exist(tmp_path: Path)
         assert errors == [], f"{pack.pack_id} 校验失败: {errors}"
         assert pack.manifest.public_persona_label
         assert pack.manifest.industry_agnostic is True
+
+
+def test_disassembly_three_category_traffic_classification():
+    from app.disassembly_studio import _clean_and_dedup_samples, classify_sample_traffic_type
+
+    pure_text = (
+        "前几天有位客户急匆匆问我能不能跨申热门方向？听到这儿我直接叫停了他。"
+        "站在审核方对面看一眼，你的成绩单和核心先修课压根没对齐。"
+        "把顺序调一下，前期把规则核对透，少一点想当然的假设，结果自然稳很多。"
+    )
+    soft_hook_text = (
+        "预算只有四五十万的普通家庭听我一句劝！选专业第一步就是先戒掉名校光环。"
+        "什么？你说发朋友圈有面子？市场只看结果不看面子。"
+        "如果还有拿不准的地方，可以在评论区评论或者私信问我。"
+    )
+    paid_ad_text = (
+        "今天给大家推荐一款超好用的限时秒杀好物，点击下方链接直接领专属优惠券下单立减！"
+        "原价999今天直播间拍只要199，赶紧冲小黄车！"
+    )
+
+    assert classify_sample_traffic_type(pure_text)[0] == "organic_pure"
+    assert classify_sample_traffic_type(soft_hook_text)[0] == "organic_soft_hook"
+    assert classify_sample_traffic_type(paid_ad_text)[0] == "paid_ad"
+
+    samples = [
+        CreatorSampleItem(note_id="n1", title="纯自然流", transcript=pure_text, like_count=5000),
+        CreatorSampleItem(note_id="n2", title="自然流轻钩子", transcript=soft_hook_text, like_count=4000),
+        CreatorSampleItem(note_id="n3", title="纯信息流广告", transcript=paid_ad_text, like_count=9999),
+    ]
+    kept, filtered = _clean_and_dedup_samples(samples)
+    assert [item.note_id for item, _ in kept] == ["n1", "n2"]
+    assert len(filtered) == 1
+    assert filtered[0].note_id == "n3"
+    assert "第3类·纯信息流/广告" in filtered[0].reason

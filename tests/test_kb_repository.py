@@ -166,5 +166,8 @@ def test_local_kb_fact_snippets_inject_into_researcher_and_writer_prompt(repo):
     assert "英国商业预科升学率约65%" in prompt
     assert "720-820 字" in prompt and "850 字" in prompt
     assert "严格对齐" in prompt and "交叉出现" in prompt and "一题一收尾" in prompt
-    assert "公司合规结尾服务与私信钩子参考" in prompt
+    assert "纯自然流（无钩子）" in prompt
+    assert "公司合规结尾服务与私信钩子参考" not in prompt
+    soft_prompt = build_writer_system_prompt(kb, bundle, traffic_mode="organic_soft_hook")
+    assert "轻互动软钩子" in soft_prompt
     assert "MAGNET-01" not in prompt

@@ -220,3 +220,55 @@ def test_history_store_backward_compatible_with_legacy_records(tmp_path: Path):
     assert records[0].stylePackId == "xiaolin"
     assert records[0].tenantId == "default"
     assert records[0].industryId == "study_abroad"
+
+
+def test_pure_organic_vs_soft_hook_traffic_mode_and_critic_veto(tmp_path: Path):
+    kb = load_knowledge_base()
+    registry = StylePackRegistry()
+    critic = ScriptCritic(kb)
+    xiaoxu = registry.get_pack("yuanzhongxiaoxu")
+
+    # 1) 纯自然流（无钩子）模式：末尾出现私信/留资话术直接 VETO 拦截
+    leaked_draft = ScriptDraftInput(
+        title="预算50万别乱冲水硕",
+        body=(
+            "预算有限的家庭听我一句劝！选专业先戒掉名校光环。\n"
+            "官网白纸黑字写清了就业去向，别光看排名。\n"
+            "把你的预算、背景和想申的专业私信发我，我帮你把坑划掉。"
+        ),
+    )
+    pure_report = critic.evaluate(leaked_draft, style_pack=xiaoxu, traffic_mode="pure_organic")
+    assert not pure_report.passed
+    assert "PURE_ORGANIC_HOOK_LEAK" in {v.code for v in pure_report.violations}
+
+    # 同稿在轻互动钩子模式下不触发 PURE_ORGANIC_HOOK_LEAK
+    soft_report = critic.evaluate(leaked_draft, style_pack=xiaoxu, traffic_mode="organic_soft_hook")
+    assert "PURE_ORGANIC_HOOK_LEAK" not in {v.code for v in soft_report.violations}
+
+    # 2) 纯自然流批量生成（mock）应自动收尾无私信词，且默认 L1 规则数未增加
+    from app.rule_store import DEFAULT_L1_GLOBAL_RULES
+    assert len(DEFAULT_L1_GLOBAL_RULES) == 10
+    assert any(r["id"] == "L1-08" and "纯自然流" in r["text"] for r in DEFAULT_L1_GLOBAL_RULES)
+
+    client = _make_client(tmp_path)
+    resp = client.post(
+        "/api/generate-batch",
+        json={
+            "topic": "低GPA如何冲英国G5",
+            "target_countries": ["UK"],
+            "style_pack_id": "bubugao",
+            "architecture_ids": ["scene_freeze_reversal"],
+            "traffic_mode": "pure_organic",
+            "mode": "mock",
+        },
+    )
+    assert resp.status_code == 200
+    job = resp.json()
+    deadline = time.monotonic() + 15
+    while job["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        job = client.get(f"/api/generate-batch/{job['job_id']}").json()
+    assert job["status"] == "done"
+    body = job["items"][0]["script"]["body"]
+    assert "私信" not in body and "评论区" not in body
+    assert job["items"][0]["script"]["critic_report"]["passed"] is True
