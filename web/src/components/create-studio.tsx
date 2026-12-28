@@ -16,6 +16,7 @@ import {
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta,
 } from "@/lib/api-client";
 import { HotNewsStrip } from "@/components/hot-news-strip";
+import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { RuleProposalModal } from "@/components/rule-proposal-modal";
 import { ScriptAnnotationWorkspace } from "@/components/script-annotation-workspace";
 import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-workspace";
@@ -296,6 +297,7 @@ function StudioSession({
   const initialPackId = loadedScript?.stylePackId || "xiaolin";
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
   const [step, setStep] = useState(loadedScript ? 2 : 0);
+  const [homeMode, setHomeMode] = useState<"write" | "disassemble">("write");
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
   const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
   const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
@@ -793,9 +795,38 @@ function StudioSession({
 
     {step === 0 && <>
       <header className="wb-home-hero">
-        <h1>今天，想创作什么？</h1>
-        <p>输入留学选题，选择架构，一键生成可编辑口播稿</p>
+        <h1>{homeMode === "write" ? "今天，想创作什么？" : "一键拆解对标博主架构"}</h1>
+        <p>
+          {homeMode === "write"
+            ? "输入选题，选择已沉淀的博主风格与架构，一键生成单人口播稿"
+            : "粘贴小红书/抖音博主主页链接，按点赞量自动读取转写，调用成熟 Skill 拆解并存入我的知识库"}
+        </p>
+        <div className="wb-home-mode-switch" role="tablist" aria-label="选择首页工作模式">
+          <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "write"}
+            onClick={() => setHomeMode("write")}>
+            ✍️ 写口播稿
+          </button>
+          <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "disassemble"}
+            onClick={() => setHomeMode("disassemble")}>
+            🔬 拆解对标博主
+          </button>
+        </div>
       </header>
+      {homeMode === "disassemble" ? (
+        <DisassemblyStudioView
+          embedded
+          stylePacks={availableStylePacks}
+          apiMode={apiMode}
+          isAdmin={isAdmin}
+          onStylePacksChanged={async () => { await onRulesChanged?.(); }}
+          onUseStylePack={packId => {
+            handleSelectStylePack(packId);
+            setHomeMode("write");
+            onNotify?.("已切换至该博主风格，输入选题即可出稿");
+          }}
+          onNotify={msg => onNotify?.(msg)}
+        />
+      ) : <>
       <div className="wb-fusion-intake">
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
           placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
@@ -823,7 +854,10 @@ function StudioSession({
                     onClick={() => handleSelectStylePack(pack.pack_id)}>
                     <div className="wb-style-pack-option-top">
                       <strong>{pack.short_name || pack.display_name}</strong>
-                      <span className="wb-arch-badge">{pack.archetype_label}</span>
+                      <div style={{ display: "inline-flex", gap: 4 }}>
+                        {pack.visibility === "personal" && <span className="wb-arch-badge">个人</span>}
+                        <span className="wb-arch-badge">{pack.archetype_label}</span>
+                      </div>
                     </div>
                     <div className="wb-style-pack-option-meta">
                       <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
@@ -896,6 +930,7 @@ function StudioSession({
           <button disabled={!onOpenHistoryScript} onClick={() => onOpenHistoryScript?.(script)}><FileText size={16} />{script.title}</button>
         </li>)}</ul> : <p className="wb-empty">暂无历史文稿</p>}
       </section>
+      </>}
     </>}
 
     {step === 1 && <>

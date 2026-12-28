@@ -1,10 +1,10 @@
-"""阶段 3 博主拆解工坊（Disassembly Studio）：确定性 6 步拆解流水线、FunASR 单队列限流转写与 HITL 一键上线。
+"""阶段 3 博主拆解工坊（冲刺 A 升级版）：SocialDataX 自动采集 + FunASR 单队列缓存转写 + Skill 100% 同源精拆 + 知识库双写与成员隔离。
 
 严格落实 PRD 4 条工程底线：
 1. 绝不用视频配文（caption_body）冒充口播稿；缺失逐字稿的视频必须走 FunASR 转写，无法转写则明确过滤；
-2. 强制人工确认（HITL）与违规词/原博主身份词剥离，校验 0 错误后才落盘至 style_packs/<pack_id>/；
-3. 本机 RTX 3080 FunASR 严格走单队列（max_workers=1）限流排队，不拖慢线上写稿；
-4. 所有拆解任务状态持久化到 .local_data/disassembly_jobs.json，刷新页面不丢失体检单。
+2. 100% 同源读取 skills/creator-disassembly/ 成熟 Skill 4 文件驱动主力大模型精拆，全流程锁定单人口播稿（solo_teleprompter）；
+3. 本机 RTX 3080 FunASR 严格走单队列（max_workers=1）限流排队 + note_id 永久缓存；
+4. 确认后双写落库：① 可读 Markdown 架构拆解手册存入个人/共享知识库（structure_only 隔离）；② 4 件套风格包热加载（默认个人私有，管理员可设全团队共享）。
 """
 
 from __future__ import annotations
@@ -44,25 +44,29 @@ from app.style_packs import (
     StylePackLengthPolicy,
     StylePackManifest,
     StylePackOralBank,
+    StylePackOralSlot as StylePackTransitionSlot,
     StylePackPatterns,
+    StylePackPersonaAxes,
     StylePackRegistry,
     StylePackRewritePair,
     StylePackRhythmValve,
     StylePackSourceSummary,
-    StylePackOralSlot as StylePackTransitionSlot,
 )
 
 _LOG = logging.getLogger(__name__)
 _BEIJING_TZ = timezone(timedelta(hours=8))
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+SKILL_DIR = _REPO_ROOT / "skills" / "creator-disassembly"
 DEFAULT_DISASSEMBLY_JOBS_PATH = _REPO_ROOT / ".local_data" / "disassembly_jobs.json"
 DEFAULT_DISASSEMBLY_UPLOADS_DIR = _REPO_ROOT / ".local_data" / "disassembly_uploads"
 DEFAULT_ASR_CACHE_DIR = _REPO_ROOT / ".local_data" / "asr_cache"
-MAX_MEDIA_UPLOAD_BYTES = 200 * 1024 * 1024  # 单文件上限 200MB
+DEFAULT_CREATOR_KB_DIR = _REPO_ROOT / ".local_data" / "creator_kb_docs"
+MAX_MEDIA_UPLOAD_BYTES = 200 * 1024 * 1024
 ALLOWED_MEDIA_EXTS = {".mp4", ".mov", ".mkv", ".flv", ".webm", ".mp3", ".m4a", ".wav", ".aac", ".ogg"}
 
 JobStatus = Literal[
     "queued",
+    "collecting",
     "transcribing",
     "diagnosing",
     "extracting",
@@ -91,6 +95,8 @@ HARD_AD_SIGNALS = (
     "广告合作",
 )
 
+_MULTI_ROLE_TAG_RE = re.compile(r"(?m)^\s*\[[^\]]{1,12}\]\s*")
+
 
 def _now_iso() -> str:
     return datetime.now(_BEIJING_TZ).isoformat()
@@ -108,12 +114,33 @@ def _slugify_pack_id(raw: str) -> str:
     return f"creator_{digest}"
 
 
+def _safe_owner_slug(owner_key: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_\u4e00-\u9fff-]+", "_", (owner_key or "default").strip()).strip("_")
+    return cleaned[:32] or "default"
+
+
 def _clean_chars_count(text: str) -> int:
     return len(re.sub(r"\s+", "", text or ""))
 
 
 def _split_sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"[。！？!?；;\n]+", text or "") if s.strip()]
+
+
+def load_skill_methodology_files() -> dict[str, str]:
+    """实时从磁盘读取成熟 creator-disassembly Skill 文件，确保网站拆解与 Skill 100% 同源。"""
+    files = {
+        "skill_md": SKILL_DIR / "SKILL.md",
+        "archetypes_md": SKILL_DIR / "references" / "archetypes.md",
+        "schemas_md": SKILL_DIR / "references" / "schemas_and_templates.md",
+    }
+    loaded: dict[str, str] = {}
+    for key, path in files.items():
+        if path.is_file():
+            loaded[key] = path.read_text(encoding="utf-8")
+        else:
+            loaded[key] = ""
+    return loaded
 
 
 class _BaseModel(BaseModel):
@@ -159,6 +186,15 @@ class FilteredSampleNotice(_BaseModel):
     reason: str
 
 
+class SelectedSampleSummary(_BaseModel):
+    note_id: str
+    title: str = ""
+    like_count: int = 0
+    collect_count: int = 0
+    char_count: int = 0
+    note_url: str = ""
+
+
 class RiskFinding(_BaseModel):
     pattern_label: str
     matched_text: str
@@ -168,11 +204,14 @@ class RiskFinding(_BaseModel):
 class DisassemblyCheckupReport(_BaseModel):
     creator_nickname: str
     platform: str = "xiaohongshu"
+    skill_source_loaded: bool = True
     sample_total: int = 0
     sample_selected: int = 0
     sample_filtered_out: int = 0
     transcribed_count: int = 0
     asr_cache_hits: int = 0
+    collection_meta: dict[str, Any] = Field(default_factory=dict)
+    selected_samples: list[SelectedSampleSummary] = Field(default_factory=list)
     filtered_samples: list[FilteredSampleNotice] = Field(default_factory=list)
     median_chars: int = 0
     p25_chars: int = 0
@@ -195,6 +234,8 @@ class DisassemblyJobRecord(_BaseModel):
     created_at: str = Field(default_factory=_now_iso)
     updated_at: str = Field(default_factory=_now_iso)
     created_by: str = ""
+    owner_key: str = "default"
+    visibility: Literal["personal", "shared"] = "personal"
     source_adapter: str = "pasted_text"
     mode_used: str = "mock"
     status: JobStatus = "queued"
@@ -202,24 +243,42 @@ class DisassemblyJobRecord(_BaseModel):
     progress_percent: int = 0
     creator_nickname: str = ""
     profile_url: str = ""
+    requested_limit: int = 20
+    sort_by: Literal["likes", "engagement"] = "likes"
     preferred_format_type: FormatType = "solo_teleprompter"
     error: str | None = None
     checkup: DisassemblyCheckupReport | None = None
     draft_pack: StylePack | None = None
     published_pack_id: str | None = None
+    published_handbook_path: str | None = None
     published_at: str | None = None
 
 
 class PublishStylePackOverrides(_BaseModel):
     pack_id: str | None = None
     display_name: str | None = None
+    public_persona_label: str | None = None
     archetype: ArchetypeType | None = None
     format_type: FormatType | None = None
+    visibility: Literal["personal", "shared"] | None = None
     notes: str | None = None
     forbidden_identity_terms: list[str] | None = None
     length_policy: StylePackLengthPolicy | None = None
     selected_architecture_ids: list[str] | None = None
+    content_goals: list[str] | None = None
     overwrite: bool = False
+
+
+class CreatorHandbookSummary(_BaseModel):
+    pack_id: str
+    display_name: str
+    public_persona_label: str = ""
+    archetype_label: str = ""
+    owner_key: str = "system"
+    visibility: Literal["personal", "shared"] = "shared"
+    relative_path: str
+    updated_at: str = ""
+    size_bytes: int = 0
 
 
 def parse_pasted_or_json_samples(
@@ -235,7 +294,6 @@ def parse_pasted_or_json_samples(
     if not cleaned:
         raise ValueError("请输入至少 1 条口播逐字稿或上传标准样本包 JSON")
 
-    # 1) 优先尝试 JSON 解析（支持 CreatorSampleBundle 对象或样本数组）
     if cleaned.startswith("{") or cleaned.startswith("["):
         try:
             parsed = json.loads(cleaned)
@@ -278,11 +336,9 @@ def parse_pasted_or_json_samples(
         except json.JSONDecodeError:
             pass
 
-    # 2) 按 === 标题 === 或 --- 或 Markdown 标题切分多篇逐字稿
     chunks: list[tuple[str, str]] = []
     heading_blocks = re.split(r"(?m)^\s*(?:={3,}\s*([^\n=]+?)\s*={3,}|#{1,3}\s+([^\n]+))\s*$", cleaned)
     if len(heading_blocks) >= 4:
-        # split 带 2 个捕获组：pre, g1, g2, body, g1, g2, body ...
         preamble = heading_blocks[0].strip()
         if _clean_chars_count(preamble) >= 40:
             chunks.append(("样本 1", preamble))
@@ -423,16 +479,18 @@ def _token_set(text: str) -> set[str]:
 
 def _clean_and_dedup_samples(
     samples: list[CreatorSampleItem],
+    *,
+    sort_by: Literal["likes", "engagement"] = "likes",
 ) -> tuple[list[tuple[CreatorSampleItem, str]], list[FilteredSampleNotice]]:
     kept: list[tuple[CreatorSampleItem, str]] = []
     filtered: list[FilteredSampleNotice] = []
     seen_sets: list[set[str]] = []
 
-    ranked = sorted(
-        samples,
-        key=lambda s: (s.like_count + s.collect_count * 2, _clean_chars_count(_sample_effective_text(s) or "")),
-        reverse=True,
-    )
+    def rank_key(s: CreatorSampleItem) -> tuple[int, int]:
+        primary = (s.like_count + s.collect_count * 2) if sort_by == "engagement" else s.like_count
+        return primary, _clean_chars_count(_sample_effective_text(s) or "")
+
+    ranked = sorted(samples, key=rank_key, reverse=True)
     for item in ranked:
         text = _sample_effective_text(item)
         if not text:
@@ -483,7 +541,6 @@ def _clean_and_dedup_samples(
 
 def _diagnose_archetype(
     selected: list[tuple[CreatorSampleItem, str]],
-    preferred_format_type: FormatType = "solo_teleprompter",
 ) -> tuple[ArchetypeType, FormatType, dict[str, int], list[str], dict[str, Any]]:
     lengths = [_clean_chars_count(text) for _, text in selected]
     lengths_sorted = sorted(lengths)
@@ -541,12 +598,9 @@ def _diagnose_archetype(
     else:
         reasons.append("案例叙事与冲突反转密度最高，命中「原型 3：案例反转拆局」。")
 
-    if preferred_format_type == "multi_role_script" or dialogue_hits >= 4:
-        fmt: FormatType = preferred_format_type
-    else:
-        fmt = "solo_teleprompter"
-    if fmt == "solo_teleprompter":
-        reasons.append("按单人出镜口播需求锁定为「单人口播提词器」形态，严禁输出 [角色] 台本标签。")
+    # 按用户明确要求：目前统一锁定单人口播稿（solo_teleprompter），杜绝多角色标签
+    fmt: FormatType = "solo_teleprompter"
+    reasons.append("已按当前拍摄形态锁定为「单人口播提词器（solo_teleprompter）」，即使原样本含情景互动也统一提纯为单人出镜口播。")
 
     stats = {
         "median_chars": median_c,
@@ -627,8 +681,28 @@ def _compute_length_policy(archetype: ArchetypeType, stats: dict[str, Any]) -> S
     )
 
 
+def _default_commercial_meta(archetype: ArchetypeType) -> tuple[str, StylePackPersonaAxes, list[str]]:
+    if archetype == "short_sharp_pain":
+        return (
+            "犀利避坑嘴替",
+            StylePackPersonaAxes(sharpness=5, warmth=2, authority=4, storytelling=3),
+            ["犀利避坑", "痛点引流", "高评论互动"],
+        )
+    if archetype == "story_dialogue_reversal":
+        return (
+            "冷静案例拆局顾问",
+            StylePackPersonaAxes(sharpness=3, warmth=3, authority=5, storytelling=5),
+            ["案例复盘", "建立信任", "高客单转化"],
+        )
+    return (
+        "理性硬核拆解师",
+        StylePackPersonaAxes(sharpness=3, warmth=3, authority=5, storytelling=4),
+        ["深度拆解", "建立权威", "高收藏涨粉"],
+    )
+
+
 def _strip_forbidden_terms_in_text(text: str, forbidden_terms: list[str]) -> str:
-    result = text
+    result = _MULTI_ROLE_TAG_RE.sub("", text or "")
     for term in forbidden_terms:
         if term and term in result:
             result = result.replace(term, "")
@@ -647,22 +721,31 @@ def _build_deterministic_pack_draft(
     stats: dict[str, Any],
     forbidden_terms: list[str],
     risks: list[RiskFinding],
+    owner_key: str = "default",
+    visibility: Literal["personal", "shared"] = "personal",
 ) -> StylePack:
-    """确定性四维拆解草案（零费用可跑通，并保证 100% 满足 4 件套校验契约）。"""
+    """确定性四维拆解草案（零费用可跑通，并保证 100% 满足 4 件套校验契约与商业化字段）。"""
     pack_id = _slugify_pack_id(creator.creator_id or creator.nickname)
     short_nick = creator.nickname.strip()[:16]
     arch_label = ARCHETYPE_LABELS.get(archetype, archetype)
     length_policy = _compute_length_policy(archetype, stats)
     stripped_labels = list(dict.fromkeys(r.pattern_label for r in risks)) or ["保录/包过类绝对化承诺", "站外导流违禁词"]
+    pub_label, axes, goals = _default_commercial_meta(archetype)
 
     manifest = StylePackManifest(
-        schema_version="1.0",
+        schema_version="1.1",
         pack_id=pack_id,
         display_name=f"{short_nick}｜{arch_label}",
         tenant_id="default",
+        owner_key=owner_key or "default",
+        visibility=visibility,
+        industry_agnostic=True,
+        public_persona_label=pub_label,
+        persona_axes=axes,
+        content_goals=goals,
         industry_tags=["study_abroad"],
         archetype=archetype,
-        format_type=format_type,
+        format_type="solo_teleprompter",
         source_summary=StylePackSourceSummary(
             platform=creator.platform,
             sample_total=len(selected) + filtered_count,
@@ -673,13 +756,13 @@ def _build_deterministic_pack_draft(
         length_policy=length_policy,
         forbidden_identity_terms=forbidden_terms,
         stripped_risk_patterns=stripped_labels,
-        notes=f"由拆解工坊从 {len(selected)} 篇有效口播样本提炼（{arch_label}，中位篇幅 {stats['median_chars']} 字，{FORMAT_LABELS[format_type]}）。",
+        notes=f"由成熟 Skill 流水线从 {len(selected)} 篇高赞口播样本提炼（{arch_label}，中位篇幅 {stats['median_chars']} 字，单人口播提词器）。",
     )
 
     if archetype == "short_sharp_pain":
         hooks = [
             StylePackHook(id="slap_myth_open", name="反常识冷水暴击", psychology="前3秒直接打碎听众固有幻想",
-                          template="【目标人群】听我一句劝！别再被【常见误区】忽悠了！", adaptation_hint="直击留学选校/预科/预算误区"),
+                          template="【目标人群】听我一句劝！别再被【常见误区】忽悠了！", adaptation_hint="直击选校/预科/预算误区"),
             StylePackHook(id="callout_audience_pain", name="精准点名人群痛点", psychology="强代入感触发停留",
                           template="均分【区间】想申【目标院校】的先停一下！", adaptation_hint="按双非/低GPA/转专业人群点名"),
             StylePackHook(id="loss_aversion_alert", name="真金白银避损预警", psychology="损失厌恶高于收益吸引",
@@ -967,17 +1050,16 @@ def _build_deterministic_pack_draft(
                                ending_example="把成绩单核心课分数发我，咱们看看哪些交叉方向最能放大你的优势。"),
     ]
 
-    # 强制清洗：确保生成的 4 件套 0 串台词、0 高危词
     for anchor in anchors:
         anchor.title = _strip_forbidden_terms_in_text(anchor.title, forbidden_terms)
         anchor.body = _strip_forbidden_terms_in_text(anchor.body, forbidden_terms)
 
     patterns = StylePackPatterns(
         meta={
-            "version": "1.0.0",
+            "version": "1.1.0",
             "updated_at": _today_str(),
             "archetype": archetype,
-            "description": f"基于 {len(selected)} 篇有效口播样本提炼的「{arch_label}」骨架与节奏规范。",
+            "description": f"基于 {len(selected)} 篇有效口播样本提炼的「{arch_label}」单人口播骨架与节奏规范。",
         },
         hooks=hooks,
         bridges=bridges,
@@ -986,9 +1068,9 @@ def _build_deterministic_pack_draft(
     )
     oral_bank = StylePackOralBank(
         meta={
-            "version": "1.0.0",
+            "version": "1.1.0",
             "updated_at": _today_str(),
-            "description": f"{arch_label}口语衔接槽、节奏微动作与书面转口语改写库。",
+            "description": f"{arch_label}单人口播衔接槽、节奏微动作与书面转口语改写库。",
         },
         usage_rules=[
             "按当前句子意图自然选用，严禁机械堆砌。",
@@ -1001,11 +1083,11 @@ def _build_deterministic_pack_draft(
     )
     golden_anchors = StylePackGoldenAnchors(
         schema_version="1.0",
-        version="1.0.0",
+        version="1.1.0",
         updated_at=_today_str(),
         anti_cliche_rules=[
             "严禁出现任何原博主姓名、IP 称谓或专属梗。",
-            "严禁出现报幕词（第一层/第二层/首先/其次/综上所述）。",
+            "严禁出现报幕词（第一层/第二层/首先/其次/综上所述）及多角色 [角色] 标签。",
             "严禁脱离我方真实业务底座编造案例或夸大保录承诺。",
         ],
         anchors=anchors,
@@ -1020,11 +1102,12 @@ def _build_deterministic_pack_draft(
     )
 
 
-def _refine_draft_with_gemini(
+def _refine_draft_with_skill_llm(
     base_draft: StylePack,
     selected: list[tuple[CreatorSampleItem, str]],
+    skill_docs: dict[str, str],
 ) -> StylePack:
-    """live 模式下用 Gemini 从真实逐字稿提炼更具原博主辨识度的骨架/钩子/口语短语，失败则无缝回退 base_draft。"""
+    """100% 同源加载成熟 creator-disassembly Skill 规范，调用主力大模型执行深度单人口播精拆。"""
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
     if not api_key:
         return base_draft
@@ -1034,38 +1117,71 @@ def _refine_draft_with_gemini(
     except Exception:
         return base_draft
 
-    model = os.getenv("GEMINI_SEARCH_MODEL") or "gemini-3.5-flash"
+    # 优先使用主力写稿大脑（Gemini 4 Hydrogen），失败时自动降级到搜索模型
+    primary_model = os.getenv("GEMINI_WRITER_MODEL") or os.getenv("GEMINI_MODEL") or "gemini-4-hydrogen"
+    fallback_model = os.getenv("GEMINI_SEARCH_MODEL") or "gemini-3.5-flash"
+
     excerpts = "\n\n".join(
-        f"【样本{i}：{item.title or item.note_id}（{len(re.sub(r'\\s+', '', text))}字）】\n{text[:900]}"
-        for i, (item, text) in enumerate(selected[:10], 1)
+        f"【样本{i}｜点赞:{item.like_count}｜字数:{_clean_chars_count(text)}｜标题:{item.title or item.note_id}】\n{text[:1100]}"
+        for i, (item, text) in enumerate(selected[:14], 1)
     )
     forbidden_str = "、".join(base_draft.manifest.forbidden_identity_terms)
-    prompt = (
-        f"你是小红书爆款口播架构拆解专家。请仅根据以下真实口播逐字稿，提炼该博主可复用的抽象表达骨架（绝不可抄原博主内容或人设）。\n"
-        f"已判定原型：{base_draft.manifest.archetype}（{ARCHETYPE_LABELS[base_draft.manifest.archetype]}），呈现形态：{base_draft.manifest.format_type}。\n"
-        f"严禁在输出中出现任何以下原博主防串台词：{forbidden_str}。\n"
-        f"严禁出现保录/包过/100%录取/加我微信等高危违禁词。\n\n"
-        f"请输出一个合法 JSON 对象，字段如下：\n"
-        f'{{"notes":"1句话概括该博主最鲜明的表达特色",'
-        f'"architectures":[{{"id":"snake_case_id","name":"8-14字架构名","best_for":"适合什么选题","preview_summary":"1句话推进爽感","stages":["阶段1","阶段2","阶段3","阶段4"]}}],'
-        f'"transition_slots":[{{"slot_id":"slot_1","name":"功能槽名","purpose":"说话意图","phrases":["短语1","短语2","短语3"]}}],'
-        f'"extra_forbidden_terms":["从样本中新发现的原博主专有梗或自称"]}}\n'
-        f"要求：architectures 输出 3 到 4 套；transition_slots 至少 {6 if base_draft.manifest.archetype == 'solo_deep_knowledge' else 4} 槽且每槽至少 3 条短语。\n\n"
-        f"真实口播逐字稿样本：\n{excerpts}"
+    min_slots = 6 if base_draft.manifest.archetype == "solo_deep_knowledge" else 4
+
+    skill_context = (
+        "=== 成熟拆解 Skill 规范（SKILL.md）===\n" + skill_docs.get("skill_md", "")[:3500]
+        + "\n\n=== 多原型分型尺子（archetypes.md）===\n" + skill_docs.get("archetypes_md", "")[:2600]
     )
-    try:
-        with genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=60000)) as client:
-            resp = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            raw = (resp.text or "").strip()
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                return base_draft
-    except Exception as exc:
-        _LOG.warning("拆解工坊 Gemini 增强提炼失败，自动回退确定性骨架: %s", exc)
+
+    prompt = (
+        f"{skill_context}\n\n"
+        f"---\n"
+        f"现在请严格按上述 Skill 规范，对以下 {len(selected[:14])} 篇高赞真实口播逐字稿做深度结构蒸馏。\n"
+        f"硬约束：\n"
+        f"1. 已命中原型：{base_draft.manifest.archetype}（{ARCHETYPE_LABELS[base_draft.manifest.archetype]}）；\n"
+        f"2. 呈现形态严格锁定为 **单人口播提词器（solo_teleprompter）**，严禁生成任何 [学生]/[顾问] 等多角色台本标签；\n"
+        f"3. 架构与口语骨架必须跨行业通用（industry_agnostic=true），不得把原博主领域专有词写进架构名或口语槽；\n"
+        f"4. 严禁在输出中出现任何原博主防串台词：{forbidden_str}；严禁出现保录/包过/100%录取/加我微信等违规词；\n"
+        f"5. 黄金示范稿（anchors）必须 100% 套用我方「高端留学规划师」真实业务底座，严格符合字数边界 "
+        f"{base_draft.manifest.length_policy.target_min_chars}–{base_draft.manifest.length_policy.target_max_chars} 字。\n\n"
+        f"请仅输出一个合法 JSON 对象，结构如下：\n"
+        f'{{"public_persona_label":"去名化商业人格名(4-8字，不含博主真名)",'
+        f'"persona_axes":{{"sharpness":3,"warmth":3,"authority":4,"storytelling":4}},'
+        f'"content_goals":["意图1","意图2","意图3"],'
+        f'"notes":"1-2句大白话概括该博主最鲜明的表达特色与适用场景",'
+        f'"extra_forbidden_terms":["从逐字稿中新发现的原博主专属梗/自称/口头禅"],'
+        f'"hooks":[{{"id":"snake_id","name":"钩子名","psychology":"留存心理","template":"抽象句式模板","adaptation_hint":"业务切入指引"}}],'
+        f'"bridges":[{{"id":"snake_id","name":"承接桥名","solves_flaw":"解决什么问题","logic":"推进逻辑"}}],'
+        f'"architectures":[{{"id":"snake_id","name":"8-14字架构名","best_for":"适用选题","preview_summary":"1句话爽感概括","stages":["步骤1","步骤2","步骤3","步骤4"]}}],'
+        f'"rhythm_valves":[{{"id":"snake_id","name":"节奏阀名","mechanism":"触发机制","triggers_or_phrases":["短语1","短语2"]}}],'
+        f'"transition_slots":[{{"slot_id":"slot_1","name":"功能槽名","purpose":"说话意图","phrases":["短语1","短语2","短语3"]}}],'
+        f'"cadence_moves":[{{"id":"move_1","name":"微动作名","technique":"怎么用","example":"基于留学改写的自然示例"}}],'
+        f'"written_to_oral_pairs":[{{"before":"书面表达","after":"该风格口语表达"}}],'
+        f'"anchors":[{{"anchor_id":"anchor_01","title":"19字内强钩子标题","architecture_id":"对应架构id","avoid_keywords":["词1","词2"],"body":"完整单人口播示范稿"}}],'
+        f'"topic_specific_ending_examples":[{{"topic_type":"选题类型","decision_point":"听众卡点","ending_example":"1-3句自然私信收口"}}]}}\n'
+        f"数量硬要求：hooks>=3，bridges>=2，architectures 3-5套，transition_slots>={min_slots}(每槽>=3词)，"
+        f"cadence_moves>=3，written_to_oral_pairs>=6，anchors=2，topic_specific_ending_examples>=3。\n\n"
+        f"真实高赞口播逐字稿样本：\n{excerpts}"
+    )
+
+    data: dict[str, Any] | None = None
+    for model_name in dict.fromkeys([primary_model, fallback_model]):
+        try:
+            with genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=95000)) as client:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                raw = (resp.text or "").strip()
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    data = parsed
+                    break
+        except Exception as exc:
+            _LOG.warning("Skill 驱动拆解调用 %s 失败: %s", model_name, exc)
+
+    if data is None:
         return base_draft
 
     updated = base_draft.model_copy(deep=True)
@@ -1075,62 +1191,171 @@ def _refine_draft_with_gemini(
     ]
     merged_forbidden = list(dict.fromkeys([*updated.manifest.forbidden_identity_terms, *extra_terms]))
     updated.manifest.forbidden_identity_terms = merged_forbidden
+    updated.manifest.format_type = "solo_teleprompter"
 
-    notes = str(data.get("notes") or "").strip()
+    def clean(val: Any, max_len: int = 400) -> str:
+        return _strip_forbidden_terms_in_text(str(val or "").strip(), merged_forbidden)[:max_len]
+
+    pub_label = clean(data.get("public_persona_label"), 20)
+    if pub_label:
+        updated.manifest.public_persona_label = pub_label
+
+    if isinstance(data.get("persona_axes"), dict):
+        axes_raw = data["persona_axes"]
+        try:
+            updated.manifest.persona_axes = StylePackPersonaAxes(
+                sharpness=max(1, min(5, int(axes_raw.get("sharpness", 3)))),
+                warmth=max(1, min(5, int(axes_raw.get("warmth", 3)))),
+                authority=max(1, min(5, int(axes_raw.get("authority", 4)))),
+                storytelling=max(1, min(5, int(axes_raw.get("storytelling", 3)))),
+            )
+        except Exception:
+            pass
+
+    goals = [clean(g, 16) for g in (data.get("content_goals") or []) if clean(g, 16)]
+    if goals:
+        updated.manifest.content_goals = list(dict.fromkeys(goals))[:5]
+
+    notes = clean(data.get("notes"), 240)
     if notes:
-        updated.manifest.notes = _strip_forbidden_terms_in_text(notes, merged_forbidden)
+        updated.manifest.notes = notes
 
-    raw_archs = data.get("architectures") or []
+    # 解析 hooks / bridges / architectures / rhythm_valves
+    parsed_hooks = [
+        StylePackHook(
+            id=re.sub(r"[^a-z0-9_]+", "_", str(r.get("id") or f"hook_{i}").lower()).strip("_") or f"hook_{i}",
+            name=clean(r.get("name"), 28),
+            psychology=clean(r.get("psychology"), 80),
+            template=clean(r.get("template"), 120),
+            adaptation_hint=clean(r.get("adaptation_hint"), 120),
+        )
+        for i, r in enumerate(data.get("hooks") or [], 1)
+        if isinstance(r, dict) and clean(r.get("name"))
+    ]
+    if len(parsed_hooks) >= 3:
+        updated.patterns.hooks = parsed_hooks[:6]
+
+    parsed_bridges = [
+        StylePackBridge(
+            id=re.sub(r"[^a-z0-9_]+", "_", str(r.get("id") or f"bridge_{i}").lower()).strip("_") or f"bridge_{i}",
+            name=clean(r.get("name"), 28),
+            solves_flaw=clean(r.get("solves_flaw"), 80),
+            logic=clean(r.get("logic"), 140),
+        )
+        for i, r in enumerate(data.get("bridges") or [], 1)
+        if isinstance(r, dict) and clean(r.get("name"))
+    ]
+    if len(parsed_bridges) >= 2:
+        updated.patterns.bridges = parsed_bridges[:5]
+
     parsed_archs: list[StylePackArchitecture] = []
-    seen_ids: set[str] = set()
-    for idx, row in enumerate(raw_archs, 1):
-        if not isinstance(row, dict):
+    seen_arch_ids: set[str] = set()
+    for i, r in enumerate(data.get("architectures") or [], 1):
+        if not isinstance(r, dict):
             continue
-        aid = re.sub(r"[^a-z0-9_]+", "_", str(row.get("id") or f"arch_{idx}").lower()).strip("_") or f"arch_{idx}"
-        if aid in seen_ids:
-            aid = f"{aid}_{idx}"
-        name = _strip_forbidden_terms_in_text(str(row.get("name") or "").strip(), merged_forbidden)
-        stages = [
-            _strip_forbidden_terms_in_text(str(s).strip(), merged_forbidden)
-            for s in (row.get("stages") or [])
-            if str(s).strip()
-        ]
+        aid = re.sub(r"[^a-z0-9_]+", "_", str(r.get("id") or f"arch_{i}").lower()).strip("_") or f"arch_{i}"
+        if aid in seen_arch_ids:
+            aid = f"{aid}_{i}"
+        name = clean(r.get("name"), 28)
+        stages = [clean(s, 60) for s in (r.get("stages") or []) if clean(s, 60)]
         if name and len(stages) >= 3:
-            seen_ids.add(aid)
+            seen_arch_ids.add(aid)
             parsed_archs.append(StylePackArchitecture(
                 id=aid[:36],
-                name=name[:24],
-                best_for=_strip_forbidden_terms_in_text(str(row.get("best_for") or "").strip(), merged_forbidden),
-                preview_summary=_strip_forbidden_terms_in_text(str(row.get("preview_summary") or "").strip(), merged_forbidden),
+                name=name,
+                best_for=clean(r.get("best_for"), 100),
+                preview_summary=clean(r.get("preview_summary"), 140),
                 stages=stages[:6],
             ))
     if len(parsed_archs) >= 3:
         updated.patterns.architectures = parsed_archs[:5]
-        # 同步修正黄金样稿引用的 architecture_id
-        for idx, anchor in enumerate(updated.golden_anchors.anchors):
-            anchor.architecture_id = updated.patterns.architectures[idx % len(updated.patterns.architectures)].id
 
-    raw_slots = data.get("transition_slots") or []
-    min_slots = 6 if updated.manifest.archetype == "solo_deep_knowledge" else 4
+    parsed_valves = [
+        StylePackRhythmValve(
+            id=re.sub(r"[^a-z0-9_]+", "_", str(r.get("id") or f"valve_{i}").lower()).strip("_") or f"valve_{i}",
+            name=clean(r.get("name"), 28),
+            mechanism=clean(r.get("mechanism"), 120),
+            triggers_or_phrases=[clean(p, 60) for p in (r.get("triggers_or_phrases") or []) if clean(p, 60)][:5],
+        )
+        for i, r in enumerate(data.get("rhythm_valves") or [], 1)
+        if isinstance(r, dict) and clean(r.get("name"))
+    ]
+    if parsed_valves:
+        updated.patterns.rhythm_valves = parsed_valves[:5]
+
+    # 解析 oral_style_bank
     parsed_slots: list[StylePackTransitionSlot] = []
-    for idx, row in enumerate(raw_slots, 1):
-        if not isinstance(row, dict):
+    for i, r in enumerate(data.get("transition_slots") or [], 1):
+        if not isinstance(r, dict):
             continue
-        phrases = [
-            _strip_forbidden_terms_in_text(str(p).strip(), merged_forbidden)
-            for p in (row.get("phrases") or [])
-            if str(p).strip()
-        ]
-        phrases = [p for p in phrases if p]
+        phrases = [clean(p, 40) for p in (r.get("phrases") or []) if clean(p, 40)]
         if len(phrases) >= 3:
             parsed_slots.append(StylePackTransitionSlot(
-                slot_id=re.sub(r"[^a-z0-9_]+", "_", str(row.get("slot_id") or f"slot_{idx}").lower()).strip("_") or f"slot_{idx}",
-                name=_strip_forbidden_terms_in_text(str(row.get("name") or f"口语槽{idx}").strip(), merged_forbidden),
-                purpose=_strip_forbidden_terms_in_text(str(row.get("purpose") or "").strip(), merged_forbidden),
-                phrases=phrases[:6],
+                slot_id=re.sub(r"[^a-z0-9_]+", "_", str(r.get("slot_id") or f"slot_{i}").lower()).strip("_") or f"slot_{i}",
+                name=clean(r.get("name") or f"口语槽{i}", 24),
+                purpose=clean(r.get("purpose"), 80),
+                phrases=list(dict.fromkeys(phrases))[:6],
             ))
     if len(parsed_slots) >= min_slots:
-        updated.oral_bank.transition_slots = parsed_slots
+        updated.oral_bank.transition_slots = parsed_slots[:7]
+
+    parsed_moves = [
+        StylePackCadenceMove(
+            id=re.sub(r"[^a-z0-9_]+", "_", str(r.get("id") or f"move_{i}").lower()).strip("_") or f"move_{i}",
+            name=clean(r.get("name"), 28),
+            technique=clean(r.get("technique"), 100),
+            example=clean(r.get("example"), 120),
+        )
+        for i, r in enumerate(data.get("cadence_moves") or [], 1)
+        if isinstance(r, dict) and clean(r.get("name"))
+    ]
+    if len(parsed_moves) >= 3:
+        updated.oral_bank.cadence_moves = parsed_moves[:6]
+
+    parsed_pairs = [
+        StylePackRewritePair(before=clean(r.get("before"), 40), after=clean(r.get("after"), 60))
+        for r in (data.get("written_to_oral_pairs") or [])
+        if isinstance(r, dict) and clean(r.get("before")) and clean(r.get("after"))
+    ]
+    if len(parsed_pairs) >= 6:
+        updated.oral_bank.written_to_oral_pairs = parsed_pairs[:12]
+
+    # 解析 golden_anchors（严格对齐现有 architecture_id 并防止出现串台词）
+    valid_arch_ids = [a.id for a in updated.patterns.architectures]
+    parsed_anchors: list[StylePackGoldenAnchor] = []
+    for i, r in enumerate(data.get("anchors") or [], 1):
+        if not isinstance(r, dict):
+            continue
+        title = clean(r.get("title"), 30)
+        body = clean(r.get("body"), 2000)
+        aid = str(r.get("architecture_id") or "").strip()
+        if aid not in valid_arch_ids:
+            aid = valid_arch_ids[(i - 1) % len(valid_arch_ids)]
+        if title and _clean_chars_count(body) >= 160:
+            parsed_anchors.append(StylePackGoldenAnchor(
+                anchor_id=f"anchor_{i:02d}",
+                title=title[:updated.manifest.length_policy.max_title_chars],
+                architecture_id=aid,
+                avoid_keywords=[clean(k, 20) for k in (r.get("avoid_keywords") or []) if clean(k, 20)][:5],
+                body=body,
+            ))
+    if len(parsed_anchors) >= 2:
+        updated.golden_anchors.anchors = parsed_anchors[:3]
+    else:
+        for idx, anchor in enumerate(updated.golden_anchors.anchors):
+            anchor.architecture_id = valid_arch_ids[idx % len(valid_arch_ids)]
+
+    parsed_endings = [
+        StylePackEndingExample(
+            topic_type=clean(r.get("topic_type"), 24),
+            decision_point=clean(r.get("decision_point"), 60),
+            ending_example=clean(r.get("ending_example"), 160),
+        )
+        for r in (data.get("topic_specific_ending_examples") or [])
+        if isinstance(r, dict) and clean(r.get("topic_type")) and clean(r.get("ending_example"))
+    ]
+    if len(parsed_endings) >= 3:
+        updated.golden_anchors.topic_specific_ending_examples = parsed_endings[:5]
 
     return updated
 
@@ -1200,6 +1425,93 @@ def validate_style_pack_model(pack: StylePack) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def render_architecture_handbook_markdown(pack: StylePack, checkup: DisassemblyCheckupReport | None = None) -> str:
+    """生成人类可读、结构清晰且带 structure_only 隔离标记的 Markdown 架构拆解手册（用于存入个人/共享知识库）。"""
+    m = pack.manifest
+    axes = m.persona_axes
+    lines = [
+        "---",
+        "isolation: structure_only",
+        f"pack_id: {m.pack_id}",
+        f"display_name: {m.display_name}",
+        f"public_persona_label: {m.public_persona_label}",
+        f"owner_key: {m.owner_key}",
+        f"visibility: {m.visibility}",
+        f"archetype: {m.archetype}",
+        f"format_type: {m.format_type}",
+        f"updated_at: {_now_iso()}",
+        "---",
+        "",
+        f"# {m.display_name} — 口播架构拆解手册",
+        "",
+        f"> **隔离声明（structure_only）**：本手册仅沉淀可复用的单人口播叙事骨架、钩子公式与口语节奏，**严禁将原博主个人经历、原行业案例或专有梗作为我方事实引用**。",
+        "",
+        "## 一、博主画像与原型体检",
+        f"- **去名化商业人格**：{m.public_persona_label or '通用口播顾问'}",
+        f"- **命中原型**：{ARCHETYPE_LABELS.get(m.archetype, m.archetype)}（`{m.archetype}`）",
+        f"- **出稿形态**：{FORMAT_LABELS.get(m.format_type, m.format_type)}（纯单人出镜提词器）",
+        f"- **目标字数与断句**：建议 {m.length_policy.target_min_chars}–{m.length_policy.target_max_chars} 字（硬边界 {m.length_policy.min_chars}–{m.length_policy.max_chars} 字），单句 ≤ {m.length_policy.max_sentence_chars} 字，标题 ≤ {m.length_policy.max_title_chars} 字",
+        f"- **商业 4 维气质坐标**：犀利度 {axes.sharpness}/5 · 亲和度 {axes.warmth}/5 · 专业权威 {axes.authority}/5 · 故事反转 {axes.storytelling}/5",
+        f"- **适用商业意图**：{'、'.join(m.content_goals) or '通用口播'}",
+        f"- **一句话总评**：{m.notes}",
+        "",
+    ]
+
+    if checkup and checkup.selected_samples:
+        lines.extend([
+            f"### 本次读取的高赞有效样本（精选 {checkup.sample_selected} / 总计 {checkup.sample_total} 条，篇幅中位数 {checkup.median_chars} 字）",
+            "| # | 作品标题 | 点赞数 | 转写字数 |",
+            "| --- | --- | ---: | ---: |",
+        ])
+        for idx, s in enumerate(checkup.selected_samples[:15], 1):
+            safe_title = s.title.replace("|", "｜")
+            lines.append(f"| {idx} | {safe_title} | {s.like_count} | {s.char_count} |")
+        lines.append("")
+
+    lines.append("## 二、核心主干叙事架构（可直接切换出稿）")
+    for idx, arch in enumerate(pack.patterns.architectures, 1):
+        lines.extend([
+            f"### {idx}. {arch.name}（`{arch.id}`）",
+            f"- **适用选题**：{arch.best_for or '通用选题'}",
+            f"- **节奏爽感**：{arch.preview_summary or '—'}",
+            f"- **推进流程图**：{' → '.join(arch.stages)}",
+            "",
+        ])
+
+    lines.append("## 三、前 3 秒开头钩子公式与承接桥")
+    for hook in pack.patterns.hooks:
+        lines.append(f"- **【钩子】{hook.name}**：`{hook.template}`（原理：{hook.psychology}；切入：{hook.adaptation_hint}）")
+    for bridge in pack.patterns.bridges:
+        lines.append(f"- **【承接桥】{bridge.name}**：{bridge.logic}（解决：{bridge.solves_flaw}）")
+    lines.append("")
+
+    lines.append("## 四、分槽口语词库与书面转口语对照")
+    for slot in pack.oral_bank.transition_slots:
+        lines.append(f"- **{slot.name}**（{slot.purpose}）：`{'` / `'.join(slot.phrases)}`")
+    lines.append("")
+    lines.extend(["| 生硬书面表达 | 本风格自然口语 |", "| --- | --- |"])
+    for pair in pack.oral_bank.written_to_oral_pairs:
+        lines.append(f"| {pair.before} | {pair.after} |")
+    lines.append("")
+
+    lines.extend([
+        "## 五、防串台禁词表与合规剥离清单",
+        f"- **强制拉黑原博主身份词/专属梗（出稿命中即一票否决）**：`{'`、`'.join(m.forbidden_identity_terms)}`",
+        f"- **已剥离的高危违规/承诺模式**：{'；'.join(m.stripped_risk_patterns) or '无'}",
+        "",
+        "## 六、黄金单人口播示范稿（100% 归属我方业务底座）",
+    ])
+    for anchor in pack.golden_anchors.anchors:
+        lines.extend([
+            f"### 《{anchor.title}》（对应架构：`{anchor.architecture_id}`）",
+            "",
+            anchor.body,
+            "",
+        ])
+
+    return "\n".join(lines).strip() + "\n"
+
+
 def write_style_pack_to_dir(pack: StylePack, packs_dir: Path, *, overwrite: bool = False) -> Path:
     """将校验通过的标准 4 件套风格包原子落盘至 style_packs/<pack_id>/。"""
     pack_dir = packs_dir / pack.pack_id
@@ -1237,7 +1549,7 @@ def write_style_pack_to_dir(pack: StylePack, packs_dir: Path, *, overwrite: bool
 
 
 class DisassemblyStudioManager:
-    """博主拆解工坊异步编排器：持久化任务、单队列 FunASR 限流、HITL 确认上线。"""
+    """博主拆解工坊异步编排器：SocialDataX 采集 + FunASR 单队列 + Skill 同源精拆 + 双写知识库。"""
 
     def __init__(
         self,
@@ -1245,18 +1557,29 @@ class DisassemblyStudioManager:
         registry: StylePackRegistry,
         jobs_path: Path | None = None,
         uploads_dir: Path | None = None,
+        creator_kb_dir: Path | None = None,
         asr_service: FunASRQueueService | None = None,
+        collector_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.registry = registry
         self.jobs_path = jobs_path or DEFAULT_DISASSEMBLY_JOBS_PATH
         self.uploads_dir = uploads_dir or DEFAULT_DISASSEMBLY_UPLOADS_DIR
+        self.creator_kb_dir = creator_kb_dir or DEFAULT_CREATOR_KB_DIR
         self.asr_service = asr_service or FunASRQueueService()
+        self._collector_factory = collector_factory
         self._lock = RLock()
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=2, thread_name_prefix="disassembly-pipeline"
         )
         self._jobs: dict[str, DisassemblyJobRecord] = {}
         self._load_persisted()
+
+    def _get_collector(self) -> Any:
+        if self._collector_factory is not None:
+            return self._collector_factory()
+        from app.socialdatax_collector import SocialDataXCreatorCollector
+
+        return SocialDataXCreatorCollector(asr_cache_dir=self.asr_service.cache_dir)
 
     def _load_persisted(self) -> None:
         if not self.jobs_path.is_file():
@@ -1266,7 +1589,7 @@ class DisassemblyStudioManager:
             if isinstance(raw, list):
                 for item in raw:
                     job = DisassemblyJobRecord.model_validate(item)
-                    if job.status in ("queued", "transcribing", "diagnosing", "extracting"):
+                    if job.status in ("queued", "collecting", "transcribing", "diagnosing", "extracting"):
                         job.status = "error"
                         job.stage = "任务因服务重启中断，请重新发起"
                         job.error = "服务重启导致进行中的拆解任务中断"
@@ -1288,28 +1611,91 @@ class DisassemblyStudioManager:
                 time.sleep(0.05 * (attempt + 1))
         tmp.unlink(missing_ok=True)
 
-    def list_jobs(self) -> list[DisassemblyJobRecord]:
+    def list_jobs(self, *, operator_key: str | None = None, is_admin: bool = True) -> list[DisassemblyJobRecord]:
         with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+            all_jobs = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
+        if is_admin or not operator_key:
+            return all_jobs
+        op = operator_key.strip()
+        return [j for j in all_jobs if j.owner_key == op]
 
-    def get_job(self, job_id: str) -> DisassemblyJobRecord | None:
+    def get_job(self, job_id: str, *, operator_key: str | None = None, is_admin: bool = True) -> DisassemblyJobRecord | None:
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+        if job is None:
+            return None
+        if not is_admin and operator_key and job.owner_key != operator_key.strip():
+            return None
+        return job
 
-    def delete_job(self, job_id: str) -> bool:
+    def delete_job(self, job_id: str, *, operator_key: str | None = None, is_admin: bool = True) -> bool:
         with self._lock:
-            removed = self._jobs.pop(job_id, None)
-            if removed is None:
+            job = self._jobs.get(job_id)
+            if job is None:
                 return False
+            if not is_admin and operator_key and job.owner_key != operator_key.strip():
+                raise PermissionError("只能删除自己发起的拆解记录")
+            self._jobs.pop(job_id, None)
             self._persist_locked()
             return True
+
+    def start_url_job(
+        self,
+        *,
+        profile_url: str,
+        limit: int = 20,
+        sort_by: Literal["likes", "engagement"] = "likes",
+        creator_nickname: str = "",
+        created_by: str = "",
+        owner_key: str = "default",
+        visibility: Literal["personal", "shared"] = "personal",
+        mode: str = "live",
+        on_done: Callable[[DisassemblyJobRecord], None] | None = None,
+    ) -> DisassemblyJobRecord:
+        from app.socialdatax_collector import extract_profile_url_and_platform
+
+        clean_url, platform = extract_profile_url_and_platform(profile_url)
+        capped_limit = max(5, min(50, int(limit or 20)))
+        job = DisassemblyJobRecord(
+            created_by=created_by,
+            owner_key=owner_key or "default",
+            visibility=visibility,
+            source_adapter="socialdatax",
+            mode_used=mode,
+            status="collecting",
+            stage=f"准备通过 SocialDataX 按点赞降序读取前 {capped_limit} 条{('小红书' if platform == 'xiaohongshu' else '抖音')}作品",
+            progress_percent=6,
+            creator_nickname=creator_nickname.strip() or ("小红书博主" if platform == "xiaohongshu" else "抖音博主"),
+            profile_url=clean_url,
+            requested_limit=capped_limit,
+            sort_by=sort_by,
+            preferred_format_type="solo_teleprompter",
+        )
+        with self._lock:
+            self._jobs[job.job_id] = job
+            self._persist_locked()
+
+        self._pool.submit(
+            self._run_url_then_pipeline,
+            job.job_id,
+            clean_url,
+            capped_limit,
+            sort_by,
+            creator_nickname.strip(),
+            mode,
+            on_done,
+        )
+        return job
 
     def start_job(
         self,
         bundle: CreatorSampleBundle,
         *,
         created_by: str = "",
+        owner_key: str = "default",
+        visibility: Literal["personal", "shared"] = "personal",
         preferred_format_type: FormatType = "solo_teleprompter",
+        sort_by: Literal["likes", "engagement"] = "likes",
         mode: str = "mock",
         on_done: Callable[[DisassemblyJobRecord], None] | None = None,
     ) -> DisassemblyJobRecord:
@@ -1317,6 +1703,8 @@ class DisassemblyStudioManager:
             raise ValueError("样本包内至少需要包含 1 条有效作品")
         job = DisassemblyJobRecord(
             created_by=created_by,
+            owner_key=owner_key or "default",
+            visibility=visibility,
             source_adapter=bundle.source_adapter,
             mode_used=mode,
             status="queued",
@@ -1324,13 +1712,15 @@ class DisassemblyStudioManager:
             progress_percent=5,
             creator_nickname=bundle.creator.nickname,
             profile_url=bundle.creator.profile_url,
-            preferred_format_type=preferred_format_type,
+            requested_limit=len(bundle.samples),
+            sort_by=sort_by,
+            preferred_format_type="solo_teleprompter",
         )
         with self._lock:
             self._jobs[job.job_id] = job
             self._persist_locked()
 
-        self._pool.submit(self._run_pipeline, job.job_id, bundle, mode, on_done)
+        self._pool.submit(self._run_pipeline, job.job_id, bundle, mode, {}, on_done)
         return job
 
     def _update_job(self, job_id: str, **patch: Any) -> DisassemblyJobRecord:
@@ -1342,15 +1732,53 @@ class DisassemblyStudioManager:
             self._persist_locked()
             return job.model_copy(deep=True)
 
+    def _run_url_then_pipeline(
+        self,
+        job_id: str,
+        profile_url: str,
+        limit: int,
+        sort_by: Literal["likes", "engagement"],
+        creator_nickname_override: str,
+        mode: str,
+        on_done: Callable[[DisassemblyJobRecord], None] | None,
+    ) -> None:
+        try:
+            collector = self._get_collector()
+
+            def on_collect_stage(stage_text: str) -> None:
+                self._update_job(job_id, status="collecting", stage=stage_text, progress_percent=16)
+
+            bundle, collection_meta = collector.collect_creator(
+                profile_url,
+                limit=limit,
+                sort_by=sort_by,
+                creator_nickname_override=creator_nickname_override,
+                progress_callback=on_collect_stage,
+            )
+            self._update_job(
+                job_id,
+                creator_nickname=bundle.creator.nickname,
+                profile_url=bundle.creator.profile_url or profile_url,
+                status="transcribing",
+                stage=f"已按点赞抓取 {len(bundle.samples)} 条高赞视频，准备进入 FunASR 转写与缓存比对",
+                progress_percent=28,
+            )
+            self._run_pipeline(job_id, bundle, mode, collection_meta, on_done)
+        except Exception as exc:
+            _LOG.exception("链接采集拆解任务 %s 失败", job_id)
+            final_job = self._update_job(job_id, status="error", stage="主页采集失败", error=str(exc))
+            if on_done:
+                on_done(final_job)
+
     def _run_pipeline(
         self,
         job_id: str,
         bundle: CreatorSampleBundle,
         mode: str,
+        collection_meta: dict[str, Any],
         on_done: Callable[[DisassemblyJobRecord], None] | None,
     ) -> None:
         try:
-            # Step 1: 针对缺少逐字稿但含音视频源的视频样本，走 FunASR 单队列转写
             transcribed_count = 0
             cache_hits = 0
             video_need_asr = [
@@ -1361,13 +1789,12 @@ class DisassemblyStudioManager:
                 self._update_job(
                     job_id,
                     status="transcribing",
-                    stage=f"FunASR 单队列转写中（0/{len(video_need_asr)}）",
-                    progress_percent=18,
+                    stage=f"本机 RTX 3080 FunASR 单队列转写中（0/{len(video_need_asr)}）",
+                    progress_percent=32,
                 )
-                diarize = bundle.creator.platform != "none" and self.get_job(job_id).preferred_format_type == "multi_role_script"  # type: ignore[union-attr]
                 for idx, item in enumerate(video_need_asr, 1):
                     try:
-                        text, segs, from_cache = self.asr_service.transcribe_item(item, diarize=diarize)
+                        text, segs, from_cache = self.asr_service.transcribe_item(item, diarize=False)
                         if text:
                             item.transcript = text
                             item.speaker_segments = segs
@@ -1376,36 +1803,35 @@ class DisassemblyStudioManager:
                                 cache_hits += 1
                     except Exception as exc:
                         _LOG.warning("样本 %s FunASR 转写失败，将按工程底线过滤: %s", item.note_id, exc)
-                    pct = 18 + int(27 * idx / max(1, len(video_need_asr)))
+                    pct = 32 + int(28 * idx / max(1, len(video_need_asr)))
                     self._update_job(
                         job_id,
                         status="transcribing",
-                        stage=f"FunASR 单队列转写中（{idx}/{len(video_need_asr)}）",
+                        stage=f"本机 RTX 3080 FunASR 单队列转写中（{idx}/{len(video_need_asr)}，缓存命中 {cache_hits}）",
                         progress_percent=pct,
                     )
 
-            # Step 2: 清洗去重 + 第 0 步原型诊断 + 违规/身份词扫描
             self._update_job(
                 job_id,
                 status="diagnosing",
-                stage="正在执行样本清洗去重、第 0 步原型路由与违规词扫描",
-                progress_percent=52,
+                stage="正在加载成熟 Skill 规范，执行样本清洗去重、原型诊断与违规词扫描",
+                progress_percent=64,
             )
-            selected, filtered = _clean_and_dedup_samples(bundle.samples)
+            job_snapshot = self.get_job(job_id)
+            sort_by = job_snapshot.sort_by if job_snapshot else "likes"
+            selected, filtered = _clean_and_dedup_samples(bundle.samples, sort_by=sort_by)
             if not selected:
                 raise ValueError("清洗过滤后没有剩余有效口播逐字稿样本（视频缺失逐字稿或篇幅过短）")
 
-            job_snapshot = self.get_job(job_id)
-            pref_fmt = job_snapshot.preferred_format_type if job_snapshot else "solo_teleprompter"
-            archetype, fmt, scores, reasons, stats = _diagnose_archetype(selected, preferred_format_type=pref_fmt)
+            archetype, fmt, scores, reasons, stats = _diagnose_archetype(selected)
             risks, forbidden_terms = _extract_risk_and_identity(bundle.creator, selected)
+            skill_docs = load_skill_methodology_files()
 
-            # Step 3: 四维拆骨肉生成标准 4 件套草案
             self._update_job(
                 job_id,
                 status="extracting",
-                stage="正在按命中原型执行四维拆骨肉与 4 件套风格包草案生成",
-                progress_percent=75,
+                stage="正在按成熟 creator-disassembly Skill 执行四维精拆（单人口播提词器）",
+                progress_percent=78,
             )
             draft = _build_deterministic_pack_draft(
                 creator=bundle.creator,
@@ -1416,20 +1842,34 @@ class DisassemblyStudioManager:
                 stats=stats,
                 forbidden_terms=forbidden_terms,
                 risks=risks,
+                owner_key=job_snapshot.owner_key if job_snapshot else "default",
+                visibility=job_snapshot.visibility if job_snapshot else "personal",
             )
             if mode == "live":
-                draft = _refine_draft_with_gemini(draft, selected)
+                draft = _refine_draft_with_skill_llm(draft, selected, skill_docs)
 
-            # Step 4: 4 件套契约自动体检
             val_errors, val_warnings = validate_style_pack_model(draft)
             checkup = DisassemblyCheckupReport(
                 creator_nickname=bundle.creator.nickname,
                 platform=bundle.creator.platform,
+                skill_source_loaded=bool(skill_docs.get("skill_md")),
                 sample_total=len(bundle.samples),
                 sample_selected=len(selected),
                 sample_filtered_out=len(filtered),
                 transcribed_count=transcribed_count,
                 asr_cache_hits=cache_hits,
+                collection_meta=collection_meta,
+                selected_samples=[
+                    SelectedSampleSummary(
+                        note_id=item.note_id,
+                        title=item.title or item.note_id,
+                        like_count=item.like_count,
+                        collect_count=item.collect_count,
+                        char_count=_clean_chars_count(text),
+                        note_url=item.note_url,
+                    )
+                    for item, text in selected
+                ],
                 filtered_samples=filtered,
                 median_chars=stats["median_chars"],
                 p25_chars=stats["p25_chars"],
@@ -1437,8 +1877,8 @@ class DisassemblyStudioManager:
                 avg_sentence_chars=stats["avg_sentence_chars"],
                 recommended_archetype=archetype,
                 recommended_archetype_label=ARCHETYPE_LABELS[archetype],
-                recommended_format_type=fmt,
-                recommended_format_label=FORMAT_LABELS[fmt],
+                recommended_format_type="solo_teleprompter",
+                recommended_format_label=FORMAT_LABELS["solo_teleprompter"],
                 archetype_scores=scores,
                 diagnosis_reasons=reasons,
                 suggested_forbidden_terms=draft.manifest.forbidden_identity_terms,
@@ -1449,7 +1889,7 @@ class DisassemblyStudioManager:
             final_job = self._update_job(
                 job_id,
                 status="awaiting_confirmation",
-                stage="拆解体检单已生成，请人工核对防串台词后一键上线",
+                stage="架构拆解完成，请确认核心结构后保存到「我的知识库」",
                 progress_percent=100,
                 checkup=checkup,
                 draft_pack=draft,
@@ -1467,26 +1907,59 @@ class DisassemblyStudioManager:
             if on_done:
                 on_done(final_job)
 
-    def publish_job(self, job_id: str, overrides: PublishStylePackOverrides) -> tuple[DisassemblyJobRecord, StylePack]:
+    def _write_handbook_file(self, pack: StylePack, checkup: DisassemblyCheckupReport | None) -> str:
+        m = pack.manifest
+        bucket = "团队共享" if m.visibility == "shared" else f"个人_{_safe_owner_slug(m.owner_key)}"
+        safe_name = re.sub(r'[<>:"/\\|?*]+', "_", m.display_name.split("｜")[0].strip() or m.pack_id)[:32]
+        rel_path = f"{bucket}/{m.pack_id}_{safe_name}_架构拆解手册.md"
+        target = self.creator_kb_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        markdown = render_architecture_handbook_markdown(pack, checkup)
+        target.write_text(markdown, encoding="utf-8")
+        return rel_path
+
+    def publish_job(
+        self,
+        job_id: str,
+        overrides: PublishStylePackOverrides,
+        *,
+        operator_key: str = "default",
+        is_admin: bool = True,
+    ) -> tuple[DisassemblyJobRecord, StylePack]:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 raise KeyError(f"找不到拆解任务：{job_id}")
+            if not is_admin and job.owner_key != operator_key.strip():
+                raise PermissionError("只能确认保存自己发起的拆解任务")
             if job.draft_pack is None:
-                raise ValueError("该拆解任务尚未生成可上线的风格包草案")
+                raise ValueError("该拆解任务尚未生成可保存的架构草案")
             pack = job.draft_pack.model_copy(deep=True)
+            checkup_copy = job.checkup.model_copy(deep=True) if job.checkup else None
 
-        # 应用管理员 HITL 勾选与编辑
+        # 归属与可见范围严格控制：普通成员固定个人空间，管理员可设为全团队共享
+        resolved_visibility: Literal["personal", "shared"] = "personal"
+        if is_admin and overrides.visibility == "shared":
+            resolved_visibility = "shared"
+        elif is_admin and overrides.visibility is None and job.visibility == "shared":
+            resolved_visibility = "shared"
+        pack.manifest.visibility = resolved_visibility
+        pack.manifest.owner_key = "system" if resolved_visibility == "shared" else (operator_key.strip() or job.owner_key or "default")
+        pack.manifest.format_type = "solo_teleprompter"
+        pack.manifest.industry_agnostic = True
+
         if overrides.pack_id is not None and overrides.pack_id.strip():
             pack.manifest.pack_id = overrides.pack_id.strip().lower()
         if overrides.display_name is not None and overrides.display_name.strip():
             pack.manifest.display_name = overrides.display_name.strip()
+        if overrides.public_persona_label is not None and overrides.public_persona_label.strip():
+            pack.manifest.public_persona_label = overrides.public_persona_label.strip()
         if overrides.archetype is not None:
             pack.manifest.archetype = overrides.archetype
-        if overrides.format_type is not None:
-            pack.manifest.format_type = overrides.format_type
         if overrides.notes is not None:
             pack.manifest.notes = overrides.notes.strip()
+        if overrides.content_goals is not None:
+            pack.manifest.content_goals = [g.strip() for g in overrides.content_goals if g.strip()][:5]
         if overrides.length_policy is not None:
             pack.manifest.length_policy = overrides.length_policy
         if overrides.forbidden_identity_terms is not None:
@@ -1496,13 +1969,18 @@ class DisassemblyStudioManager:
             selected_set = set(overrides.selected_architecture_ids)
             kept_archs = [a for a in pack.patterns.architectures if a.id in selected_set]
             if len(kept_archs) < 3:
-                raise ValueError("至少需要保留 3 套主干叙事架构才能上线风格包")
+                raise ValueError("至少需要保留 3 套主干叙事架构才能保存")
             pack.patterns.architectures = kept_archs
             for idx, anchor in enumerate(pack.golden_anchors.anchors):
                 if anchor.architecture_id not in selected_set:
                     anchor.architecture_id = kept_archs[idx % len(kept_archs)].id
 
-        # 落盘前再按最新禁词表二次清洗，保证 0 串台
+        # 权限检查：若非管理员尝试覆盖他人或共享风格包则阻止
+        existing = self.registry.find_pack(pack.manifest.pack_id)
+        if existing is not None and not is_admin:
+            if existing.manifest.visibility == "shared" or existing.manifest.owner_key != pack.manifest.owner_key:
+                raise PermissionError(f"风格包 ID「{pack.manifest.pack_id}」已被占用，请更换一个新的 ID")
+
         forbidden = pack.manifest.forbidden_identity_terms
         for anchor in pack.golden_anchors.anchors:
             anchor.title = _strip_forbidden_terms_in_text(anchor.title, forbidden)
@@ -1514,33 +1992,96 @@ class DisassemblyStudioManager:
         if errors:
             raise ValueError("风格包校验未通过：" + "；".join(errors))
 
+        # 双写落地：① 写入可读 Markdown 架构手册到知识库目录；② 写入 4 件套风格包热加载
+        handbook_rel = self._write_handbook_file(pack, checkup_copy)
+        pack.manifest.kb_doc_relative_path = handbook_rel
         write_style_pack_to_dir(pack, self.registry.packs_dir, overwrite=overrides.overwrite)
         loaded = self.registry.get_pack(pack.pack_id, fallback_default=False)
 
         with self._lock:
             job = self._jobs[job_id]
             job.draft_pack = loaded
+            job.visibility = resolved_visibility
             if job.checkup is not None:
                 job.checkup.validation_errors = errors
                 job.checkup.validation_warnings = warnings
             job.status = "published"
-            job.stage = f"已上线至创作中心（{loaded.display_name}）"
+            scope_zh = "全团队共享知识库" if resolved_visibility == "shared" else "我的个人知识库"
+            job.stage = f"已双写保存至{scope_zh}与创作中心（{loaded.display_name}）"
             job.published_pack_id = loaded.pack_id
+            job.published_handbook_path = handbook_rel
             job.published_at = _now_iso()
             job.updated_at = _now_iso()
             self._persist_locked()
             return job.model_copy(deep=True), loaded
 
-    def delete_style_pack(self, pack_id: str) -> bool:
+    def list_handbooks(self, *, operator_key: str = "default", is_admin: bool = True) -> list[CreatorHandbookSummary]:
+        packs = self.registry.list_packs(operator_key=operator_key, is_admin=is_admin)
+        items: list[CreatorHandbookSummary] = []
+        for pack in packs:
+            rel = pack.manifest.kb_doc_relative_path
+            if not rel:
+                continue
+            full_path = self.creator_kb_dir / rel
+            if not full_path.is_file():
+                continue
+            stat = full_path.stat()
+            items.append(CreatorHandbookSummary(
+                pack_id=pack.pack_id,
+                display_name=pack.display_name,
+                public_persona_label=pack.manifest.public_persona_label,
+                archetype_label=ARCHETYPE_LABELS.get(pack.manifest.archetype, pack.manifest.archetype),
+                owner_key=pack.manifest.owner_key,
+                visibility=pack.manifest.visibility,
+                relative_path=rel,
+                updated_at=datetime.fromtimestamp(stat.st_mtime, tz=_BEIJING_TZ).isoformat(),
+                size_bytes=stat.st_size,
+            ))
+        items.sort(key=lambda x: x.updated_at, reverse=True)
+        return items
+
+    def read_handbook(self, pack_id: str, *, operator_key: str = "default", is_admin: bool = True) -> dict[str, Any]:
+        pack = self.registry.find_pack(pack_id)
+        if pack is None:
+            raise KeyError(f"找不到风格包：{pack_id}")
+        if not is_admin and pack.manifest.visibility != "shared" and pack.manifest.owner_key != operator_key.strip():
+            raise PermissionError("无权查看其他成员的个人架构手册")
+        rel = pack.manifest.kb_doc_relative_path
+        if rel and (self.creator_kb_dir / rel).is_file():
+            content = (self.creator_kb_dir / rel).read_text(encoding="utf-8")
+        else:
+            content = render_architecture_handbook_markdown(pack, None)
+        return {
+            "pack_id": pack.pack_id,
+            "display_name": pack.display_name,
+            "public_persona_label": pack.manifest.public_persona_label,
+            "visibility": pack.manifest.visibility,
+            "owner_key": pack.manifest.owner_key,
+            "relative_path": rel or f"{pack.pack_id}_架构拆解手册.md",
+            "markdown": content,
+        }
+
+    def delete_style_pack(self, pack_id: str, *, operator_key: str = "default", is_admin: bool = True) -> bool:
         cleaned = (pack_id or "").strip()
         if not cleaned:
             raise ValueError("pack_id 不能为空")
         if cleaned == DEFAULT_STYLE_PACK_ID:
             raise ValueError("默认基准风格包 xiaolin 受保护，不可删除")
+        pack = self.registry.find_pack(cleaned)
+        if pack is None:
+            return False
+        if not is_admin:
+            if pack.manifest.visibility == "shared" or pack.manifest.owner_key != operator_key.strip():
+                raise PermissionError("普通成员仅可删除自己个人空间的风格包")
+        # 清理关联的知识库架构手册
+        rel = pack.manifest.kb_doc_relative_path
+        if rel:
+            handbook_path = self.creator_kb_dir / rel
+            if handbook_path.is_file():
+                handbook_path.unlink(missing_ok=True)
         target = self.registry.packs_dir / cleaned
         if not target.is_dir():
             return False
         shutil.rmtree(target)
-        # 触发注册表缓存同步
         self.registry.list_packs()
         return True

@@ -1,7 +1,20 @@
-schema_version: "1.0"
+schema_version: "1.1"
 pack_id: "xiaolin"
 display_name: "小Lin说｜单人深度知识拆解（基准）"
 tenant_id: "default"
+owner_key: "system"
+visibility: "shared"
+industry_agnostic: true
+public_persona_label: "理性硬核拆解师"
+persona_axes:
+  sharpness: 3
+  warmth: 3
+  authority: 5
+  storytelling: 4
+content_goals:
+  - "深度拆解"
+  - "建立权威"
+  - "高收藏涨粉"
 industry_tags:
   - "study_abroad"
 archetype: "solo_deep_knowledge"

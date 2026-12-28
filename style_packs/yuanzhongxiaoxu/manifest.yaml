@@ -1,7 +1,20 @@
-schema_version: "1.0"
+schema_version: "1.1"
 pack_id: "yuanzhongxiaoxu"
 display_name: "冤种小徐｜短平快痛点犀利避坑（原型2）"
 tenant_id: "default"
+owner_key: "system"
+visibility: "shared"
+industry_agnostic: true
+public_persona_label: "毒舌算账嘴替"
+persona_axes:
+  sharpness: 5
+  warmth: 2
+  authority: 4
+  storytelling: 3
+content_goals:
+  - "犀利避坑"
+  - "痛点引流"
+  - "高评论互动"
 industry_tags:
   - "study_abroad"
 archetype: "short_sharp_pain"

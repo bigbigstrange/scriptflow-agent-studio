@@ -71,11 +71,25 @@ class StylePackLengthPolicy(_PackModel):
     max_title_chars: int = Field(default=19, ge=8, le=35)
 
 
+class StylePackPersonaAxes(_PackModel):
+    sharpness: int = Field(default=3, ge=1, le=5)
+    warmth: int = Field(default=3, ge=1, le=5)
+    authority: int = Field(default=4, ge=1, le=5)
+    storytelling: int = Field(default=3, ge=1, le=5)
+
+
 class StylePackManifest(_PackModel):
-    schema_version: str = "1.0"
+    schema_version: str = "1.1"
     pack_id: str = Field(min_length=1)
     display_name: str = Field(min_length=1)
     tenant_id: str = "default"
+    owner_key: str = "system"
+    visibility: Literal["personal", "shared"] = "shared"
+    industry_agnostic: bool = True
+    public_persona_label: str = ""
+    persona_axes: StylePackPersonaAxes = Field(default_factory=StylePackPersonaAxes)
+    content_goals: list[str] = Field(default_factory=list)
+    kb_doc_relative_path: str = ""
     industry_tags: list[str] = Field(default_factory=lambda: ["study_abroad"])
     archetype: ArchetypeType = "solo_deep_knowledge"
     format_type: FormatType = "solo_teleprompter"
@@ -258,7 +272,14 @@ class StylePack(_PackModel):
             "pack_id": m.pack_id,
             "display_name": m.display_name,
             "short_name": m.display_name.split("｜")[0].strip(),
+            "public_persona_label": m.public_persona_label or m.display_name.split("｜")[-1].strip(),
             "tenant_id": m.tenant_id,
+            "owner_key": m.owner_key,
+            "visibility": m.visibility,
+            "industry_agnostic": m.industry_agnostic,
+            "persona_axes": m.persona_axes.model_dump(),
+            "content_goals": list(m.content_goals),
+            "kb_doc_relative_path": m.kb_doc_relative_path,
             "industry_tags": list(m.industry_tags),
             "archetype": m.archetype,
             "archetype_label": ARCHETYPE_LABELS.get(m.archetype, m.archetype),
@@ -338,12 +359,29 @@ class StylePackRegistry:
             self._cache.pop(stale, None)
         return loaded
 
-    def list_packs(self, tenant_id: str | None = None) -> list[StylePack]:
+    def list_packs(
+        self,
+        tenant_id: str | None = None,
+        *,
+        operator_key: str | None = None,
+        is_admin: bool = True,
+    ) -> list[StylePack]:
         with self._lock:
             packs = list(self._scan_locked().values())
         if tenant_id is not None:
             packs = [p for p in packs if p.manifest.tenant_id in (tenant_id, "default")]
-        packs.sort(key=lambda p: (0 if p.pack_id == DEFAULT_STYLE_PACK_ID else 1, p.pack_id))
+        if not is_admin and operator_key is not None:
+            op = operator_key.strip()
+            packs = [
+                p for p in packs
+                if p.pack_id == DEFAULT_STYLE_PACK_ID
+                or p.manifest.visibility == "shared"
+                or (op and p.manifest.owner_key == op)
+            ]
+        packs.sort(key=lambda p: (
+            0 if p.pack_id == DEFAULT_STYLE_PACK_ID else (1 if p.manifest.visibility == "personal" else 2),
+            p.pack_id,
+        ))
         return packs
 
     def get_pack(self, pack_id: str | None = None, *, fallback_default: bool = True) -> StylePack:
