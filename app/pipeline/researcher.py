@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from app.assets_loader import KnowledgeBase, load_knowledge_base
+from app.assets_loader import KnowledgeBase, OfficialResearchTargets, ResolvedFactResult, load_knowledge_base
 from app.kb_repository import LocalKBRepository
 from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.models import (
@@ -18,6 +18,8 @@ from app.pipeline.models import (
 _ADMISSIONS = "university_official_admissions"
 _POLICY = "government_immigration_and_education_policy"
 _NEWS = "study_abroad_breaking_news"
+_IND_DATA = "industry_authoritative_data"
+_IND_NEWS = "industry_breaking_news"
 _COUNTRY_TERMS = {
     "UK": ("英国", "英本", "英硕"), "HK": ("香港", "港硕", "港大", "港三"),
     "SG": ("新加坡", "新二"), "AU": ("澳洲", "澳大利亚", "土澳"), "NZ": ("新西兰",),
@@ -70,10 +72,14 @@ class GeminiGroundedSearchBackend:
         from google.genai import types
 
         sites = " OR ".join(f"site:{domain}" for domain in allowed_domains or [])
+        site_line = f"\n站点约束：{sites}" if sites else ""
+        if category in (_IND_DATA, _IND_NEWS):
+            example = '{"field":"price_or_policy","value":"具体官方数字或标准","summary":"权威来源给出的客观事实摘要"}'
+        else:
+            example = '{"field":"tuition","value":"HK$468,000","summary":"项目页面列出的学费为 HK$468,000"}'
         prompt = (
-            f"检索 {category}，最多 {max_results} 条。{query}\n站点约束：{sites}\n"
-            '每行仅输出一条有来源支持的 JSON 事实，如 {"field":"tuition","value":"HK$468,000",'
-            '"summary":"项目页面列出的学费为 HK$468,000"}。保留单位、适用范围及年份。'
+            f"检索 {category}，最多 {max_results} 条。{query}{site_line}\n"
+            f"每行仅输出一条有权威来源支持的 JSON 事实，如 {example}。保留单位、适用范围及年份。"
         )
         with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=25000)) as client:
             response = client.models.generate_content(
@@ -195,9 +201,102 @@ class LiveOfficialResearcher:
                     schools[school_id] = None
         return list(countries), list(schools)
 
+    def _research_universal_domain(
+        self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
+    ) -> MergedResearchBundle:
+        """非留学领域通用权威事实检索：严格跳过留学 9 国 61 校本地库，按当前 IP 行业检索权威公开信源。"""
+        ip_ctx = request.ip_context or {}
+        industry_label = str(ip_ctx.get("industry_label") or request.industry or "相关领域").strip()
+        trusted_domains = [
+            str(d).strip().lower() for d in (ip_ctx.get("trusted_domains") or []) if str(d).strip()
+        ]
+        targets = OfficialResearchTargets(
+            country_codes=[],
+            policy_domains=trusted_domains,
+            university_domains={},
+            admissions_urls={},
+            live_search_categories=[_IND_DATA, _IND_NEWS],
+            conflict_resolution_rule="official_live_overrides_local",
+        )
+        notes: list[str] = []
+        evidence: list[LiveOfficialEvidence] = []
+        succeeded = self.search_backend is not None
+
+        if self.search_backend is not None:
+            news_intent = (
+                f"{request.hot_news_context.headline} 最新权威媒体报道与客观影响"
+                if request.hot_news_context is not None
+                else f"{request.topic} 最新权威评测、市场数据与消费者真实反馈"
+            )
+            searches = (
+                (_IND_DATA, trusted_domains or None, f"{industry_label}领域权威数据、官方参数、政策标准与真实价格"),
+                (_IND_NEWS, None, news_intent),
+            )
+
+            def search_one(search):
+                category, domains, intent = search
+                try:
+                    results = self.search_backend.search(
+                        f"{request.topic} {intent}",
+                        allowed_domains=domains,
+                        category=category,
+                    )
+                    return results, None
+                except Exception as exc:
+                    return [], f"{category}: {exc}"
+
+            if isinstance(self.search_backend, GeminiGroundedSearchBackend):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    outcomes = list(pool.map(search_one, searches))
+            else:
+                outcomes = map(search_one, searches)
+            for results, error in outcomes:
+                evidence.extend(results)
+                if error is not None:
+                    notes.append(error)
+                    succeeded = False
+        else:
+            notes.append("当前未启用联网检索，将基于当前 IP 私有资料与常识谨慎成稿。")
+
+        resolved: list[ResolvedFactResult] = []
+        seen_fields: set[str] = set()
+        for item in evidence:
+            for key, value in item.extracted_facts.items():
+                if key in seen_fields or not value:
+                    continue
+                seen_fields.add(key)
+                resolved.append(self.kb.resolve_fact_with_official_live(
+                    key, value, value, item.url, item.retrieved_at,
+                ))
+        for key, value in (local_fact_overrides or {}).items():
+            if key not in seen_fields:
+                seen_fields.add(key)
+                resolved.append(self.kb.resolve_fact_with_official_live(
+                    key, value, None, None, None,
+                ))
+
+        return MergedResearchBundle(
+            topic=request.topic,
+            country_codes=[],
+            school_ids=[],
+            official_targets=targets,
+            live_evidences=evidence,
+            resolved_facts=resolved,
+            conflicts_found=[],
+            matched_case_ids=[],
+            matched_insight_ids=[],
+            recommended_magnet_id=None,
+            live_search_succeeded=succeeded,
+            domain_mode=request.industry or "general",
+            local_kb_references=[],
+            research_notes=notes,
+        )
+
     def research(
         self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
     ) -> MergedResearchBundle:
+        if (request.industry or "study_abroad") != "study_abroad":
+            return self._research_universal_domain(request, local_fact_overrides)
         countries, schools = self.detect_countries_and_schools(request)
         targets = self.kb.get_official_research_targets(countries or None, schools or None)
         local = {}

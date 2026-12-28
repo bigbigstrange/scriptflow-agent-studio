@@ -227,6 +227,7 @@ interface TopicFields {
   target_schools?: string[];
   target_audience?: string;
   traffic_mode?: TrafficMode;
+  ip_profile_id?: string | null;
   mode?: ApiMode;
 }
 export interface PrepareHooksPayload extends TopicFields {
@@ -1094,6 +1095,68 @@ export interface CreatorHandbookDetail {
   relative_path: string;
   markdown: string;
 }
+
+export interface IndustryPreset {
+  id: string;
+  label: string;
+  default_audience: string;
+  placeholder: string;
+  sample_topics: string[];
+}
+export interface IPProfile {
+  profile_id: string;
+  owner_key: string;
+  is_builtin: boolean;
+  name: string;
+  industry: string;
+  industry_label: string;
+  persona_name: string;
+  persona_bio: string;
+  target_audience: string;
+  business_scope: string;
+  tone_notes: string;
+  forbidden_terms: string[];
+  knowledge_notes: string;
+  trusted_domains: string[];
+  default_traffic_mode: TrafficMode;
+  created_at: string;
+  updated_at: string;
+}
+export const fetchIpProfiles = () =>
+  json<{ profiles: IPProfile[]; industries: IndustryPreset[] }>("/api/ip-profiles");
+export const createIpProfile = (payload: {
+  name: string;
+  industry: string;
+  industry_label?: string;
+  persona_name?: string;
+  persona_bio?: string;
+  target_audience?: string;
+  business_scope?: string;
+  tone_notes?: string;
+  forbidden_terms?: string[];
+  knowledge_notes?: string;
+  trusted_domains?: string[];
+  default_traffic_mode?: TrafficMode;
+}) => json<{ profile: IPProfile }>("/api/ip-profiles", "POST", payload);
+export const updateIpProfile = (
+  profileId: string,
+  payload: Partial<{
+    name: string;
+    industry: string;
+    industry_label: string;
+    persona_name: string;
+    persona_bio: string;
+    target_audience: string;
+    business_scope: string;
+    tone_notes: string;
+    forbidden_terms: string[];
+    knowledge_notes: string;
+    trusted_domains: string[];
+    default_traffic_mode: TrafficMode;
+  }>,
+) => json<{ profile: IPProfile }>("/api/ip-profiles/" + encodeURIComponent(profileId), "PATCH", payload);
+export const deleteIpProfile = (profileId: string) =>
+  json<{ deleted: boolean; profile_id: string }>("/api/ip-profiles/" + encodeURIComponent(profileId), "DELETE");
 
 export const fetchDisassemblyJobs = () =>
   json<{

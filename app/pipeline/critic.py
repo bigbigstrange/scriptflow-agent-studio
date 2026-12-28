@@ -140,7 +140,9 @@ def _check_emotion(check: _Check, sentences: list[str], metrics: ScriptMetrics,
 def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
                  replacements: dict[str, list[str]], stage_ban_phrases: list[str],
                  oral_transition_slots: list[tuple[str, list[str]]] | None = None,
-                 rule_bundle=None, style_pack: StylePack | None = None) -> None:
+                 rule_bundle=None, style_pack: StylePack | None = None,
+                 domain_mode: str = "study_abroad",
+                 extra_forbidden_terms: list[str] | None = None) -> None:
     text = draft.body
     combined = f"{draft.title}\n{draft.body}"
     if style_pack is not None and style_pack.manifest.forbidden_identity_terms:
@@ -150,7 +152,16 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
                 "STYLE_PACK_IDENTITY_LEAK",
                 f"命中对标风格包「{style_pack.display_name}」的原博主防串台禁词。",
                 "、".join(identity_hits),
-                "立刻删去原博主姓名、自称或专属梗，100% 使用我方业务与人设表达。",
+                "立刻删去原博主姓名、自称或专属梗，100% 使用当前 IP 与业务表达。",
+            )
+    if extra_forbidden_terms:
+        custom_hits = _hits(combined, extra_forbidden_terms)
+        if custom_hits:
+            check.add(
+                "IP_FORBIDDEN_TERM_HIT",
+                "命中当前 IP 设定的个人避讳词。",
+                "、".join(custom_hits),
+                "删去或替换掉当前 IP 设定的避讳词。",
             )
     if style_pack is not None:
         if style_pack.manifest.format_type == "solo_teleprompter":
@@ -187,7 +198,7 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
     if stage_hits:
         check.add("AI_STAGE_DIRECTION_HIT", "命中 AI 报幕词或框架术语。",
                   "、".join(stage_hits), "删去报幕词与书面框架术语，直接用日常口语讲事实和案例。")
-    if metrics.old_script_hits:
+    if domain_mode == "study_abroad" and metrics.old_script_hits:
         check.add("OLD_SCRIPT_PHRASE_HIT", "命中旧稿隔离话术。", "、".join(metrics.old_script_hits),
                   "删去旧稿称呼或关注引导，用本篇主题直接收束。")
     use_pack_limits = style_pack is not None and not style_pack.is_default
@@ -217,13 +228,14 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
     for code, msg, ev, suggestion in check_python_writing_rules(
         draft.title, draft.body, draft.referenced_case_ids,
         oral_transition_slots=oral_transition_slots, rule_bundle=rule_bundle,
-        style_pack=style_pack,
+        style_pack=style_pack, domain_mode=domain_mode,
     ):
         check.add(code, msg, ev, suggestion, "WARNING")
 
 
 def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: ScriptMetrics,
-                 kb: KnowledgeBase, *, traffic_mode: str | None = None) -> None:
+                 kb: KnowledgeBase, *, traffic_mode: str | None = None,
+                 domain_mode: str = "study_abroad") -> None:
     compliance = kb.style_and_redlines.xiaohongshu_compliance
     if metrics.xhs_hard_ban_hits:
         check.add("XHS_HARD_BAN_WORD_HIT", "标题或正文命中公域禁词。",
@@ -245,34 +257,35 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
         if result.needs_live_verification:
             check.add("UNVERIFIED_LOCAL_FACT_WARNING", "本地事实待官网核验。", result.field_name,
                       f"发布前在官网核验{result.field_name}。", "WARNING")
-    cases = {case.case_id for case in kb.persona_and_cases.real_cases}
-    magnets = {item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog}
-    deliverable_magnets = {
-        item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog if item.has_deliverable_file
-    }
-    for case_id in dict.fromkeys(draft.referenced_case_ids):
-        if case_id not in cases:
-            check.add("UNVERIFIED_CASE_ID", "案例编号不在真实案例库中。", case_id,
-                      f"核对案例 {case_id}，改用案例库中可核实的案例或删去引用。")
-    for magnet_id in dict.fromkeys(draft.referenced_magnet_ids):
-        if magnet_id not in magnets:
-            check.add("UNVERIFIED_MAGNET_ID", "资料编号不在工具表中。", magnet_id,
-                      f"核对资料 {magnet_id}，改用目录中已有的资料或删去引用。")
-    if match := _MAGNET_PROMISE.search(draft.body):
-        if not (draft.referenced_magnet_ids and set(draft.referenced_magnet_ids) <= deliverable_magnets):
-            check.add(
-                "UNAVAILABLE_LEAD_MAGNET_PROMISE",
-                "正文承诺送出资料表或清单，但当前未配置已交付现货文件。",
-                match.group(),
-                "删去未落地的资料包承诺，改为结合公司真实服务（背景评估、定校诊断或文书把关）引导私信留资。",
-            )
-    for sentence in _sentences(text):
-        if _FOUNDATION.search(sentence) and not _NEGATED.search(sentence):
-            check.add("STANCE_CONTRADICTION", "商业预科推荐与账号立场冲突。", sentence,
-                      kb.persona_and_cases.persona.stance_consistency.commercial_foundation_programs)
-        if _PROMOTION.search(sentence):
-            check.add("STANCE_CONTRADICTION", "促销话术与账号立场冲突。", sentence,
-                      kb.persona_and_cases.persona.stance_consistency.free_ipad_promo_policy)
+    if domain_mode == "study_abroad":
+        cases = {case.case_id for case in kb.persona_and_cases.real_cases}
+        magnets = {item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog}
+        deliverable_magnets = {
+            item.magnet_id for item in kb.style_and_redlines.lead_magnet_catalog if item.has_deliverable_file
+        }
+        for case_id in dict.fromkeys(draft.referenced_case_ids):
+            if case_id not in cases:
+                check.add("UNVERIFIED_CASE_ID", "案例编号不在真实案例库中。", case_id,
+                          f"核对案例 {case_id}，改用案例库中可核实的案例或删去引用。")
+        for magnet_id in dict.fromkeys(draft.referenced_magnet_ids):
+            if magnet_id not in magnets:
+                check.add("UNVERIFIED_MAGNET_ID", "资料编号不在工具表中。", magnet_id,
+                          f"核对资料 {magnet_id}，改用目录中已有的资料或删去引用。")
+        if match := _MAGNET_PROMISE.search(draft.body):
+            if not (draft.referenced_magnet_ids and set(draft.referenced_magnet_ids) <= deliverable_magnets):
+                check.add(
+                    "UNAVAILABLE_LEAD_MAGNET_PROMISE",
+                    "正文承诺送出资料表或清单，但当前未配置已交付现货文件。",
+                    match.group(),
+                    "删去未落地的资料包承诺，改为结合公司真实服务（背景评估、定校诊断或文书把关）引导私信留资。",
+                )
+        for sentence in _sentences(text):
+            if _FOUNDATION.search(sentence) and not _NEGATED.search(sentence):
+                check.add("STANCE_CONTRADICTION", "商业预科推荐与账号立场冲突。", sentence,
+                          kb.persona_and_cases.persona.stance_consistency.commercial_foundation_programs)
+            if _PROMOTION.search(sentence):
+                check.add("STANCE_CONTRADICTION", "促销话术与账号立场冲突。", sentence,
+                          kb.persona_and_cases.persona.stance_consistency.free_ipad_promo_policy)
     if traffic_mode == "pure_organic":
         tail_chunk = draft.body[-140:] if len(draft.body) > 140 else draft.body
         if cta_match := _PURE_ORGANIC_CTA_LEAK.search(tail_chunk):
@@ -292,7 +305,9 @@ class ScriptCritic:
 
     def evaluate(self, draft: ScriptDraftInput, semantic_judgment: SemanticJudgment | None = None,
                  rule_bundle=None, style_pack: StylePack | None = None,
-                 traffic_mode: str | None = None) -> CriticReport:
+                 traffic_mode: str | None = None,
+                 domain_mode: str = "study_abroad",
+                 extra_forbidden_terms: list[str] | None = None) -> CriticReport:
         active_bundle = rule_bundle if rule_bundle is not None else self.rule_bundle
         active_pack = style_pack if style_pack is not None else self.style_pack
         style = self.kb.style_and_redlines
@@ -337,9 +352,10 @@ class ScriptCritic:
         _check_style(conciseness, draft, metrics, dictionary.connector_replacements,
                      style.ai_stage_direction_ban_phrases,
                      active_slots,
-                     rule_bundle=active_bundle, style_pack=active_pack)
+                     rule_bundle=active_bundle, style_pack=active_pack,
+                     domain_mode=domain_mode, extra_forbidden_terms=extra_forbidden_terms)
         _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb,
-                     traffic_mode=traffic_mode)
+                     traffic_mode=traffic_mode, domain_mode=domain_mode)
 
         cards = [check.scorecard() for check in checks.values()]
         violations = [violation for card in cards for violation in card.violations]
@@ -354,7 +370,10 @@ class ScriptCritic:
 
 def evaluate_script(draft: ScriptDraftInput, kb: KnowledgeBase | None = None,
                     semantic_judgment: SemanticJudgment | None = None, rule_bundle=None,
-                    style_pack: StylePack | None = None, traffic_mode: str | None = None) -> CriticReport:
+                    style_pack: StylePack | None = None, traffic_mode: str | None = None,
+                    domain_mode: str = "study_abroad",
+                    extra_forbidden_terms: list[str] | None = None) -> CriticReport:
     return ScriptCritic(kb, rule_bundle=rule_bundle, style_pack=style_pack).evaluate(
-        draft, semantic_judgment, traffic_mode=traffic_mode
+        draft, semantic_judgment, traffic_mode=traffic_mode,
+        domain_mode=domain_mode, extra_forbidden_terms=extra_forbidden_terms,
     )

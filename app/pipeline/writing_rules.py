@@ -64,6 +64,17 @@ def _tag_matches(tags: list[str], country_codes: list[str], architecture_id: str
     return bool(normalized & active_tags)
 
 
+def build_universal_writing_rules() -> list[str]:
+    """返回适用于全行业通用口播的精炼铁律（零留学行业硬编码）。"""
+    return [
+        "直给绝不绕弯：开头 3 句抛完核心矛盾与明确判断后，第 2 段直接上第一个硬事实或拆解逻辑，严禁回头换词复述开头；每个观点只讲 1 遍，结尾前严禁另起一段复述前文要点。",
+        "活人聊天去书面腔：全程像真人面对镜头大白话聊天，把专业抽象词直接翻成人话，自然穿插 3–5 处不同功能槽的口头衔接词，同一衔接词全篇最多用 1 次，严禁书面分析腔和三段式排比。",
+        "高密度防复读与单段单线：每段只守一个核心画面与一条顺畅因果线；数据直观就不硬凑比喻；段与段之间首尾咬合、钩链衔接。",
+        "真实性铁律：严禁捏造未提供的真实个人案例、虚构头衔或夸大保底承诺；缺少具体案例时可用“打个比方/假设有两种情况”自然说明。",
+        f"互动提问与收口铁律：{INTERACTIVE_QUESTION_RULE}",
+    ]
+
+
 def select_prompt_rules(
     rule_bundle: DynamicRuleBundle | None,
     *,
@@ -71,8 +82,26 @@ def select_prompt_rules(
     architecture_id: str | None = None,
     style_profile_id: str | None = None,
     operator_key: str = "",
+    domain_mode: str = "study_abroad",
 ) -> dict[str, Any]:
-    """按国家/架构标签、选中 L2 风格包与个人 L3 偏好精准筛选注入写稿 Prompt 的规则。"""
+    """按行业领域、国家/架构标签、选中 L2 风格包与个人 L3 偏好精准筛选注入写稿 Prompt 的规则。"""
+    if domain_mode != "study_abroad":
+        l3_lines: list[str] = []
+        if rule_bundle is not None and operator_key:
+            member_space = rule_bundle.member_rule_spaces.get(operator_key)
+            if member_space is not None:
+                for m_rule in member_space.rules:
+                    if m_rule.enabled:
+                        cleaned = m_rule.text.strip()
+                        if cleaned and cleaned not in l3_lines:
+                            l3_lines.append(cleaned)
+        return {
+            "l1_lines": build_universal_writing_rules(),
+            "style_profile_name": "",
+            "l2_lines": [],
+            "l3_lines": l3_lines,
+            "numeric_summary": "",
+        }
     if rule_bundle is None:
         return {
             "l1_lines": build_v14_python_writing_rules(),
@@ -144,6 +173,7 @@ def check_python_writing_rules(
     oral_transition_slots: list[tuple[str, list[str]]] | None = None,
     rule_bundle: DynamicRuleBundle | None = None,
     style_pack: StylePack | None = None,
+    domain_mode: str = "study_abroad",
 ) -> list[tuple[str, str, str, str]]:
     """对标题与正文执行 Python 级确定性规则检查，返回 (code, message, evidence, fix) 列表。"""
     use_pack_limits = style_pack is not None and not style_pack.is_default
@@ -237,23 +267,24 @@ def check_python_writing_rules(
             "用面对面聊天时会说的话讲清具体意思。",
         ))
 
-    jargon_hits = [term for term in jargon_ban if term and term in combined]
-    if jargon_hits:
-        issues.append((
-            "UNEXPLAINED_JARGON_WARNING",
-            "命中家长不易听懂的圈内谐音黑话。",
-            "、".join(jargon_hits),
-            "删去生僻圈内黑话，改为大白话（如“全被拒了”）。",
-        ))
+    if domain_mode == "study_abroad":
+        jargon_hits = [term for term in jargon_ban if term and term in combined]
+        if jargon_hits:
+            issues.append((
+                "UNEXPLAINED_JARGON_WARNING",
+                "命中家长不易听懂的圈内谐音黑话。",
+                "、".join(jargon_hits),
+                "删去生僻圈内黑话，改为大白话（如“全被拒了”）。",
+            ))
 
-    echo_hits = [term for term in echo_ban if term and term in body]
-    if echo_hits:
-        issues.append((
-            "PROMPT_EXAMPLE_ECHO_WARNING",
-            "疑似直接照抄了规则示例中的互动提问句式。",
-            "、".join(echo_hits),
-            "按本篇选题场景现造互动提问，严禁原字照抄示例句。",
-        ))
+        echo_hits = [term for term in echo_ban if term and term in body]
+        if echo_hits:
+            issues.append((
+                "PROMPT_EXAMPLE_ECHO_WARNING",
+                "疑似直接照抄了规则示例中的互动提问句式。",
+                "、".join(echo_hits),
+                "按本篇选题场景现造互动提问，严禁原字照抄示例句。",
+            ))
 
     unique_cases = list(dict.fromkeys(referenced_case_ids or []))
     if len(unique_cases) > max_cases:
