@@ -135,15 +135,17 @@ def test_universal_domain_prompt_and_research_have_zero_study_abroad_leakage():
     assert "张工" in prompt
     assert "三电终身质保" in prompt
     assert "2026年起减半征收" in prompt
+    assert "banned_written_connectors" in prompt
+    assert "情况一" in prompt
     assert "李颖博士" not in prompt
     assert "高端留学规划" not in prompt
     assert "推荐商业预科" not in prompt
     assert "Bonjour" not in prompt
 
-    # Critic 在非留学模式下应校验 IP 自定义避讳词，不误报留学旧稿红线
+    # Critic 在非留学模式下应校验 IP 自定义避讳词与全领域书面/清单词，不误报留学旧稿红线
     bad_draft = ScriptDraftInput(
         title="今年买电车值吗？",
-        body="今年买电车先算三笔账。\n别听人瞎吹保值神车，实际上电池质保条款要一条条看。\n说白了，把购置税、保险和补能条件算明白再拍板。",
+        body="今年买电车先看政策红利和硬指标。\n情况一，别听人瞎吹保值神车，实际上电池质保条款要一条条看。\n说白了，把购置税、保险和补能条件算明白再拍板。",
     )
     report = evaluate_script(
         bad_draft, kb=kb, style_pack=pack, traffic_mode="pure_organic",
@@ -151,6 +153,7 @@ def test_universal_domain_prompt_and_research_have_zero_study_abroad_leakage():
     )
     codes = {v.code for v in report.violations}
     assert "IP_FORBIDDEN_TERM_HIT" in codes
+    assert "WRITTEN_JARGON_WARNING" in codes
     assert "OLD_SCRIPT_PHRASE_HIT" not in codes
 
 
