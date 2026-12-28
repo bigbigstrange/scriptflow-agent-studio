@@ -86,12 +86,18 @@ def _extract_wav_16k(media_path: Path, wav_path: Path) -> None:
 def _download_video(url: str, dst_path: Path, timeout_s: int = 120) -> None:
     import httpx
 
+    lower_url = url.lower()
+    referer = (
+        "https://www.douyin.com/"
+        if any(host in lower_url for host in ("douyin", "snssdk", "zjcdn", "byte", "amemv"))
+        else "https://www.xiaohongshu.com/"
+    )
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         ),
-        "Referer": "https://www.xiaohongshu.com/",
+        "Referer": referer,
     }
     with httpx.Client(follow_redirects=True, timeout=timeout_s, headers=headers) as client:
         with client.stream("GET", url) as resp:

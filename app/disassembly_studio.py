@@ -449,16 +449,23 @@ class FunASRQueueService:
                 self._pending_count = max(0, self._pending_count - 1)
 
     def _run_single_gpu_job(self, item: CreatorSampleItem, diarize: bool) -> tuple[str, list[dict[str, Any]], bool]:
-        from tools.asr.transcribe_bundle import FunASRRunner, transcribe_sample
+        from tools.asr.transcribe_bundle import FunASRRunner, transcribe_one
 
         if self._runner is None or getattr(self._runner, "diarize", False) != diarize:
             self._runner = FunASRRunner(device="auto", diarize=diarize)
-        sample_dict = item.model_dump()
+        local_path = Path(item.local_media_path) if (item.local_media_path or "").strip() else None
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        out = transcribe_sample(sample_dict, runner=self._runner, cache_dir=self.cache_dir)
+        out = transcribe_one(
+            note_id=item.note_id,
+            local_media_path=local_path,
+            video_url=item.video_url,
+            runner=self._runner,
+            cache_dir=self.cache_dir,
+        )
         transcript = str(out.get("transcript") or "").strip()
         segments = list(out.get("speaker_segments") or [])
-        return transcript, segments, False
+        from_cache = bool(out.get("cache_hit"))
+        return transcript, segments, from_cache
 
 
 def _sample_effective_text(item: CreatorSampleItem) -> str | None:
@@ -1781,6 +1788,7 @@ class DisassemblyStudioManager:
         try:
             transcribed_count = 0
             cache_hits = 0
+            asr_errors: list[str] = []
             video_need_asr = [
                 s for s in bundle.samples
                 if s.note_type == "video" and not (s.transcript or "").strip() and (s.local_media_path or s.video_url)
@@ -1803,6 +1811,8 @@ class DisassemblyStudioManager:
                                 cache_hits += 1
                     except Exception as exc:
                         _LOG.warning("样本 %s FunASR 转写失败，将按工程底线过滤: %s", item.note_id, exc)
+                        if len(asr_errors) < 3:
+                            asr_errors.append(f"{item.title or item.note_id}: {exc}")
                     pct = 32 + int(28 * idx / max(1, len(video_need_asr)))
                     self._update_job(
                         job_id,
@@ -1821,7 +1831,8 @@ class DisassemblyStudioManager:
             sort_by = job_snapshot.sort_by if job_snapshot else "likes"
             selected, filtered = _clean_and_dedup_samples(bundle.samples, sort_by=sort_by)
             if not selected:
-                raise ValueError("清洗过滤后没有剩余有效口播逐字稿样本（视频缺失逐字稿或篇幅过短）")
+                reason_hint = f"（转写异常：{asr_errors[0]}）" if asr_errors else ""
+                raise ValueError(f"清洗过滤后没有剩余有效口播逐字稿样本（视频缺失逐字稿或篇幅过短）{reason_hint}")
 
             archetype, fmt, scores, reasons, stats = _diagnose_archetype(selected)
             risks, forbidden_terms = _extract_risk_and_identity(bundle.creator, selected)
