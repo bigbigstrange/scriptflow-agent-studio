@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, BookOpen, Check, CheckCircle2, ChevronDown, ChevronUp, Cpu,
-  Download, FileJson, FileText, Link2, Loader2, Plus, RefreshCw, Sparkles,
-  Trash2, Upload, Video, X,
+  BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp,
+  Download, FileJson, FileText, Link2, Loader2, Plus, Settings2,
+  Sparkles, Upload, Video, X,
 } from "lucide-react";
 import {
   deleteDisassemblyJob, deleteStylePack, fetchDisassemblyJobs, pollDisassemblyJob,
@@ -32,15 +32,30 @@ const ARCHETYPE_OPTIONS = [
 const LIMIT_PRESETS = [10, 15, 20, 30] as const;
 
 const STATUS_LABELS: Record<DisassemblyJobRecord["status"], string> = {
-  queued: "排队中",
-  collecting: "主页按点赞采集中",
-  transcribing: "FunASR 语音转写中",
-  diagnosing: "Skill 原型诊断中",
-  extracting: "Skill 精拆骨架中",
-  awaiting_confirmation: "待确认入库",
-  published: "已存入知识库",
-  error: "执行失败",
+  queued: "准备中",
+  collecting: "读取作品中",
+  transcribing: "提取语音中",
+  diagnosing: "分析风格中",
+  extracting: "提炼结构中",
+  awaiting_confirmation: "待保存",
+  published: "已保存",
+  error: "未完成",
 };
+
+const RUNNING_HINTS: Record<DisassemblyJobRecord["status"], string> = {
+  queued: "排队准备中，马上开始…",
+  collecting: "正在按热度读取该博主的高赞视频…",
+  transcribing: "正在提取视频口播逐字稿…",
+  diagnosing: "正在分析口播节奏与表达特点…",
+  extracting: "正在提炼可复用的叙事架构与开头公式…",
+  awaiting_confirmation: "已提炼完成，确认风格名称与结构后即可保存",
+  published: "已保存到你的知识库，可随时用于写稿",
+  error: "本次拆解未能完成",
+};
+
+function isRunningStatus(status: DisassemblyJobRecord["status"]) {
+  return ["queued", "collecting", "transcribing", "diagnosing", "extracting"].includes(status);
+}
 
 function resolvePipelineSteps(job: DisassemblyJobRecord) {
   const order = ["collecting", "transcribing", "diagnosing", "extracting", "awaiting_confirmation", "published"];
@@ -53,10 +68,10 @@ function resolvePipelineSteps(job: DisassemblyJobRecord) {
     return "pending";
   };
   return [
-    { label: "01 主页按点赞采集", state: job.source_adapter === "socialdatax" ? stateOf(0) : "done" as const },
-    { label: "02 FunASR 单队列转写", state: stateOf(1) },
-    { label: "03 Skill 原型诊断", state: stateOf(2) },
-    { label: "04 Skill 四维精拆", state: stateOf(3) },
+    { label: "01 读取作品", state: job.source_adapter === "socialdatax" ? stateOf(0) : "done" as const },
+    { label: "02 提取语音", state: stateOf(1) },
+    { label: "03 分析风格", state: stateOf(2) },
+    { label: "04 提炼结构", state: stateOf(3) },
   ];
 }
 
@@ -70,9 +85,10 @@ export function DisassemblyStudioView({
   onNotify,
 }: DisassemblyStudioViewProps) {
   const [inputMode, setInputMode] = useState<"url" | "text" | "media">("url");
+  const [showSettings, setShowSettings] = useState(false);
   const [showManualSources, setShowManualSources] = useState(false);
 
-  // URL mode fields (primary UX)
+  // URL mode fields
   const [profileUrl, setProfileUrl] = useState("");
   const [creatorNickname, setCreatorNickname] = useState("");
   const [readLimit, setReadLimit] = useState<number>(20);
@@ -90,14 +106,11 @@ export function DisassemblyStudioView({
   const [mediaFiles, setMediaFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
-  // Jobs & queue state
+  // Jobs state
   const [jobs, setJobs] = useState<DisassemblyJobRecord[]>([]);
-  const [asrQueue, setAsrQueue] = useState<{ max_workers: number; pending_tasks: number; cached_transcripts: number } | null>(null);
-  const [socialDataXReady, setSocialDataXReady] = useState(false);
-  const [loadingJobs, setLoadingJobs] = useState(true);
   const [selectedJobId, setSelectedJobId] = useState<string>("");
 
-  // HITL editable confirmation state
+  // Editable confirmation state
   const [editPackId, setEditPackId] = useState("");
   const [editDisplayName, setEditDisplayName] = useState("");
   const [editPublicLabel, setEditPublicLabel] = useState("");
@@ -107,9 +120,14 @@ export function DisassemblyStudioView({
   const [editForbidden, setEditForbidden] = useState<string[]>([]);
   const [newForbiddenInput, setNewForbiddenInput] = useState("");
   const [editArchIds, setEditArchIds] = useState<string[]>([]);
-  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [showAnchorsPreview, setShowAnchorsPreview] = useState(false);
+
+  // Collapsible report sections (all collapsed by default for clean reading)
+  const [openHooks, setOpenHooks] = useState(false);
+  const [openSamples, setOpenSamples] = useState(false);
+  const [openAnchors, setOpenAnchors] = useState(false);
+  const [openAdvanced, setOpenAdvanced] = useState(false);
+  const [openSavedPacks, setOpenSavedPacks] = useState(false);
 
   // Handbook modal reader
   const [handbookModal, setHandbookModal] = useState<CreatorHandbookDetail | null>(null);
@@ -126,13 +144,9 @@ export function DisassemblyStudioView({
     try {
       const res = await fetchDisassemblyJobs();
       setJobs(res.jobs);
-      setAsrQueue(res.asr_queue);
-      setSocialDataXReady(Boolean(res.socialdatax_configured));
       setSelectedJobId(prev => prev || res.jobs[0]?.job_id || "");
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "加载拆解任务列表失败");
-    } finally {
-      setLoadingJobs(false);
+      onNotify(err instanceof Error ? err.message : "加载拆解记录失败");
     }
   }, [onNotify]);
 
@@ -141,16 +155,14 @@ export function DisassemblyStudioView({
   }, [syncJobs]);
 
   const selectedJob = jobs.find(j => j.job_id === selectedJobId) || jobs[0] || null;
-  const hasRunningJob = jobs.some(j => ["queued", "collecting", "transcribing", "diagnosing", "extracting"].includes(j.status));
+  const hasRunningJob = jobs.some(j => isRunningStatus(j.status));
 
   useEffect(() => {
     if (!hasRunningJob) return;
     let active = true;
     const timer = window.setTimeout(async () => {
       try {
-        const runningIds = jobs
-          .filter(j => ["queued", "collecting", "transcribing", "diagnosing", "extracting"].includes(j.status))
-          .map(j => j.job_id);
+        const runningIds = jobs.filter(j => isRunningStatus(j.status)).map(j => j.job_id);
         const updatedList = await Promise.all(runningIds.map(id => pollDisassemblyJob(id)));
         if (!active) return;
         const map = new Map(updatedList.map(j => [j.job_id, j]));
@@ -176,8 +188,10 @@ export function DisassemblyStudioView({
     setEditNotes(m.notes || "");
     setEditForbidden(m.forbidden_identity_terms || []);
     setEditArchIds(selectedJob.draft_pack.patterns.architectures.map(a => a.id));
-    setOverwriteExisting(false);
-    setShowAnchorsPreview(false);
+    setOpenHooks(false);
+    setOpenSamples(false);
+    setOpenAnchors(false);
+    setOpenAdvanced(false);
   }, [selectedJob?.job_id, selectedJob?.status, isAdmin]);
 
   async function handleJsonFileImport(file: File | null) {
@@ -198,9 +212,9 @@ export function DisassemblyStudioView({
       } catch {
         // Plain text
       }
-      onNotify(`已导入文件：${file.name}`);
+      onNotify(`已导入：${file.name}`);
     } catch {
-      onNotify("读取文件失败，请确认文件为 UTF-8 文本或 JSON");
+      onNotify("读取文件失败，请确认文件为文本格式");
     }
   }
 
@@ -225,11 +239,11 @@ export function DisassemblyStudioView({
         });
       } else if (inputMode === "text") {
         if (!creatorNickname.trim()) {
-          onNotify("请填写对标博主昵称");
+          onNotify("请填写博主昵称");
           return;
         }
         if (rawText.trim().length < 20) {
-          onNotify("请粘贴至少 1 篇口播逐字稿或标准采集包 JSON");
+          onNotify("请粘贴至少 1 篇口播逐字稿");
           return;
         }
         created = await startDisassemblyFromText({
@@ -241,11 +255,11 @@ export function DisassemblyStudioView({
         });
       } else {
         if (!creatorNickname.trim()) {
-          onNotify("请填写对标博主昵称");
+          onNotify("请填写博主昵称");
           return;
         }
         if (!mediaFiles.length) {
-          onNotify("请至少选择 1 个本地视频或音频文件");
+          onNotify("请至少选择 1 个视频或音频文件");
           return;
         }
         created = await startDisassemblyFromMedia({
@@ -260,9 +274,11 @@ export function DisassemblyStudioView({
       setSelectedJobId(created.job_id);
       setRawText("");
       setMediaFiles([]);
-      onNotify(`已启动自动拆解：${created.creator_nickname}`);
+      setShowSettings(false);
+      setShowManualSources(false);
+      onNotify(`已开始拆解：${created.creator_nickname}`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "启动拆解任务失败");
+      onNotify(err instanceof Error ? err.message : "启动拆解失败");
     } finally {
       setSubmitting(false);
     }
@@ -270,16 +286,21 @@ export function DisassemblyStudioView({
 
   async function handlePublish() {
     if (!selectedJob || publishing) return;
+    if (!editDisplayName.trim()) {
+      onNotify("请填写风格名称");
+      return;
+    }
     if (!editForbidden.length) {
-      onNotify("防串台禁词表至少需要保留 1 个原博主标识词");
+      onNotify("避讳词至少保留 1 个原博主名称");
       return;
     }
     if (editArchIds.length < 3) {
-      onNotify("至少需要保留 3 套主干叙事架构");
+      onNotify("至少需要勾选 3 套叙事架构");
       return;
     }
     setPublishing(true);
     try {
+      const existingOwned = stylePacks.some(p => p.pack_id === editPackId.trim().toLowerCase() && !p.is_default);
       const res = await publishDisassemblyJob(selectedJob.job_id, {
         pack_id: editPackId.trim().toLowerCase(),
         display_name: editDisplayName.trim(),
@@ -289,12 +310,12 @@ export function DisassemblyStudioView({
         notes: editNotes.trim(),
         forbidden_identity_terms: editForbidden,
         selected_architecture_ids: editArchIds,
-        overwrite: overwriteExisting,
+        overwrite: selectedJob.status === "published" || existingOwned,
       });
       setJobs(prev => prev.map(j => j.job_id === res.job.job_id ? res.job : j));
       await onStylePacksChanged();
-      const scopeLabel = res.style_pack.visibility === "shared" ? "全团队共享知识库" : "我的个人知识库";
-      onNotify(`已确认并保存至「${scopeLabel}」，可立即切回写口播稿使用！`);
+      const scopeLabel = res.style_pack.visibility === "shared" ? "团队共享知识库" : "我的知识库";
+      onNotify(`已保存到「${scopeLabel}」，可直接用于写稿`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "保存失败");
     } finally {
@@ -308,7 +329,7 @@ export function DisassemblyStudioView({
       const detail = await readCreatorHandbook(packId);
       setHandbookModal(detail);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "读取架构手册失败");
+      onNotify(err instanceof Error ? err.message : "读取手册失败");
     } finally {
       setLoadingHandbook(false);
     }
@@ -319,10 +340,10 @@ export function DisassemblyStudioView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = (detail.display_name.split("｜")[0].trim() || detail.pack_id) + "_架构拆解手册.md";
+    link.download = (detail.display_name.split("｜")[0].trim() || detail.pack_id) + "_拆解手册.md";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onNotify("已导出架构拆解手册 (.md)");
+    onNotify("已导出手册");
   }
 
   async function handleDeleteJob(jobId: string) {
@@ -333,7 +354,7 @@ export function DisassemblyStudioView({
         if (selectedJobId === jobId) setSelectedJobId(next[0]?.job_id || "");
         return next;
       });
-      onNotify("已删除该拆解记录");
+      onNotify("已删除记录");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "删除失败");
     }
@@ -341,7 +362,7 @@ export function DisassemblyStudioView({
 
   async function handleDeleteLivePack(pack: StylePackMeta) {
     if (pack.is_default || pack.pack_id === "xiaolin") return;
-    if (!window.confirm(`确定删除风格包「${pack.display_name}」及其知识库架构手册吗？`)) return;
+    if (!window.confirm(`确定删除「${pack.display_name}」吗？`)) return;
     try {
       await deleteStylePack(pack.pack_id);
       await onStylePacksChanged();
@@ -360,575 +381,584 @@ export function DisassemblyStudioView({
     setNewForbiddenInput("");
   }
 
+  const settingsSummary = `${sortBy === "likes" ? "按点赞" : "按热度"} · 前 ${resolvedReadLimit} 条${isAdmin && saveVisibility === "shared" ? " · 团队共享" : ""}`;
+
   return (
     <div className={embedded ? "wb-disassembly-embedded" : "wb-content wb-disassembly-page"}>
-      {/* 主输入卡片（贴主页链接 + 设读取条数 + 按点赞降序） */}
+      {/* 1. 极简输入卡：一行贴链接 + 主按钮，设置项与备用入口默认收起 */}
       <article className="wb-disassembly-card">
-        <div className="wb-disassembly-card-head">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <strong style={{ fontSize: 15 }}>一键拆解对标博主（锁定单人口播稿）</strong>
-            <span className="wb-arch-badge">Skill 100% 同源驱动</span>
-            <span className="wb-arch-badge" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <Cpu size={12} />
-              FunASR 队列：{asrQueue ? (asrQueue.pending_tasks ? `排队 ${asrQueue.pending_tasks}` : `空闲 · 缓存 ${asrQueue.cached_transcripts} 条`) : "就绪"}
-            </span>
-          </div>
-          <div className="wb-chips">
-            <span className="wb-arch-badge" style={{ color: socialDataXReady ? "var(--status-success)" : "var(--status-waiting)" }}>
-              {socialDataXReady ? "● 链接自动采集已就绪" : "○ 未配置 SocialDataX Key"}
-            </span>
-            <button type="button" className="wb-chip" onClick={() => void syncJobs()}>
-              <RefreshCw size={12} /> 刷新
-            </button>
-          </div>
-        </div>
-
-        {/* 主链接输入模式 */}
         {inputMode === "url" && (
-          <div style={{ display: "grid", gap: 12 }}>
-            <div className="wb-disassembly-field">
-              <span>粘贴小红书或抖音博主主页链接（支持直接粘贴手机端分享文案，自动识别平台并按点赞量从高到低抓取）</span>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Link2 size={16} style={{ color: "var(--text-muted)", flex: "none" }} />
-                <input
-                  className="wb-field"
-                  style={{ flex: 1 }}
-                  placeholder="https://www.xiaohongshu.com/user/profile/... 或 https://www.douyin.com/user/..."
-                  value={profileUrl}
-                  onChange={e => setProfileUrl(e.target.value)}
-                />
-              </div>
+          <div className="wb-disassembly-url-row">
+            <div className="wb-disassembly-url-input-wrap">
+              <Link2 size={16} style={{ color: "var(--text-muted)", flex: "none" }} />
+              <input
+                placeholder="粘贴小红书或抖音博主主页链接…"
+                value={profileUrl}
+                onChange={e => setProfileUrl(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter") void handleStartDisassembly(); }}
+              />
+              {profileUrl && (
+                <button type="button" className="wb-icon-btn" aria-label="清空链接" onClick={() => setProfileUrl("")}>
+                  <X size={14} />
+                </button>
+              )}
             </div>
-
-            <div className="wb-disassembly-controls-bar">
-              <div className="wb-disassembly-control-group">
-                <span className="wb-style-pack-bar-label">读取作品条数</span>
-                <div className="wb-chips">
-                  {LIMIT_PRESETS.map(num => (
-                    <button key={num} type="button" className="wb-chip" aria-pressed={resolvedReadLimit === num}
-                      onClick={() => { setReadLimit(num); setCustomLimitInput(String(num)); }}>
-                      {num} 条
-                    </button>
-                  ))}
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
-                    <span>自定义：</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      aria-label="自定义读取作品条数"
-                      placeholder="1-100"
-                      value={customLimitInput}
-                      onChange={e => {
-                        const digits = e.target.value.replace(/\D+/g, "").slice(0, 3);
-                        setCustomLimitInput(digits);
-                        const n = Number.parseInt(digits, 10);
-                        if (Number.isFinite(n) && n >= 1 && n <= 100) {
-                          setReadLimit(n);
-                        }
-                      }}
-                      onBlur={() => {
-                        const n = Number.parseInt(customLimitInput, 10);
-                        const clamped = Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : 20;
-                        setReadLimit(clamped);
-                        setCustomLimitInput(String(clamped));
-                      }}
-                      className="wb-field"
-                      style={{ width: 72, padding: "4px 8px", textAlign: "center" }}
-                    />
-                    <span>条（1–100）</span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="wb-disassembly-control-group">
-                <span className="wb-style-pack-bar-label">排序方式</span>
-                <div className="wb-chips">
-                  <button type="button" className="wb-chip" aria-pressed={sortBy === "likes"} onClick={() => setSortBy("likes")}>
-                    按点赞量依次读取
-                  </button>
-                  <button type="button" className="wb-chip" aria-pressed={sortBy === "engagement"} onClick={() => setSortBy("engagement")}>
-                    综合热度（赞+藏×2）
-                  </button>
-                </div>
-              </div>
-
-              <div className="wb-disassembly-control-group">
-                <span className="wb-style-pack-bar-label">保存归属</span>
-                {isAdmin ? (
-                  <div className="wb-chips">
-                    <button type="button" className="wb-chip" aria-pressed={saveVisibility === "personal"}
-                      onClick={() => setSaveVisibility("personal")}>
-                      仅自己可见（个人知识库）
-                    </button>
-                    <button type="button" className="wb-chip" aria-pressed={saveVisibility === "shared"}
-                      onClick={() => setSaveVisibility("shared")}>
-                      设为全团队共享
-                    </button>
-                  </div>
-                ) : (
-                  <span className="wb-arch-badge">仅自己可见（保存到我的知识库）</span>
-                )}
-              </div>
-            </div>
+            <button
+              type="button"
+              className="wb-primary"
+              style={{ flex: "none", whiteSpace: "nowrap" }}
+              disabled={submitting || !profileUrl.trim()}
+              onClick={() => void handleStartDisassembly()}
+            >
+              {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
+              {submitting ? "正在启动…" : "开始拆解"}
+            </button>
           </div>
         )}
 
-        {/* 折叠备用模式：手动逐字稿 / 本地上传音视频 */}
-        <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px dashed var(--border-hairline)" }}>
-          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-            <button type="button" className="wb-rewrite" style={{ marginTop: 0, display: "inline-flex", alignItems: "center", gap: 5 }}
-              onClick={() => {
-                if (showManualSources) {
-                  setShowManualSources(false);
-                  setInputMode("url");
-                } else {
-                  setShowManualSources(true);
-                  setInputMode("text");
-                }
-              }}>
-              {showManualSources ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              {showManualSources ? "切回「粘贴博主主页链接」自动抓取" : "备用入口：手动粘贴逐字稿 / 上传本地音视频"}
+        {/* 收起态的一行精简操作条 */}
+        <div className="wb-disassembly-subbar">
+          {inputMode === "url" ? (
+            <button
+              type="button"
+              className="wb-disassembly-toggle-btn"
+              aria-expanded={showSettings}
+              onClick={() => { setShowSettings(v => !v); setShowManualSources(false); }}
+            >
+              <Settings2 size={14} />
+              <span>读取设置：{settingsSummary}</span>
+              {showSettings ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
+          ) : (
+            <button
+              type="button"
+              className="wb-disassembly-toggle-btn"
+              onClick={() => { setShowManualSources(false); setInputMode("url"); }}
+            >
+              <Link2 size={14} />
+              <span>返回粘贴主页链接</span>
+            </button>
+          )}
 
-            <button type="button" className="wb-primary" disabled={submitting} onClick={() => void handleStartDisassembly()}>
-              {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
-              {submitting ? "正在启动拆解流程…" : (inputMode === "url" ? `按点赞读取 Top ${resolvedReadLimit} 条并一键拆解 →` : "开始一键拆解 →")}
-            </button>
+          <button
+            type="button"
+            className="wb-disassembly-toggle-btn"
+            aria-expanded={showManualSources}
+            onClick={() => {
+              if (showManualSources) {
+                setShowManualSources(false);
+                setInputMode("url");
+              } else {
+                setShowManualSources(true);
+                setShowSettings(false);
+                setInputMode("text");
+              }
+            }}
+          >
+            <span>{showManualSources ? "收起手动导入" : "或 粘贴逐字稿 / 上传视频"}</span>
+            {showManualSources ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
+
+        {/* 展开：读取设置（默认收起） */}
+        {inputMode === "url" && showSettings && (
+          <div className="wb-disassembly-collapse-panel">
+            <div className="wb-disassembly-control-group">
+              <span className="wb-style-pack-bar-label">读取条数</span>
+              <div className="wb-chips">
+                {LIMIT_PRESETS.map(num => (
+                  <button key={num} type="button" className="wb-chip" aria-pressed={resolvedReadLimit === num}
+                    onClick={() => { setReadLimit(num); setCustomLimitInput(String(num)); }}>
+                    {num} 条
+                  </button>
+                ))}
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  <span>自定义</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="自定义读取作品条数"
+                    placeholder="1-100"
+                    value={customLimitInput}
+                    onChange={e => {
+                      const digits = e.target.value.replace(/\D+/g, "").slice(0, 3);
+                      setCustomLimitInput(digits);
+                      const n = Number.parseInt(digits, 10);
+                      if (Number.isFinite(n) && n >= 1 && n <= 100) {
+                        setReadLimit(n);
+                      }
+                    }}
+                    onBlur={() => {
+                      const n = Number.parseInt(customLimitInput, 10);
+                      const clamped = Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : 20;
+                      setReadLimit(clamped);
+                      setCustomLimitInput(String(clamped));
+                    }}
+                    className="wb-field"
+                    style={{ width: 64, padding: "4px 8px", textAlign: "center" }}
+                  />
+                  <span>条</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="wb-disassembly-control-group">
+              <span className="wb-style-pack-bar-label">排序方式</span>
+              <div className="wb-chips">
+                <button type="button" className="wb-chip" aria-pressed={sortBy === "likes"} onClick={() => setSortBy("likes")}>
+                  按点赞量
+                </button>
+                <button type="button" className="wb-chip" aria-pressed={sortBy === "engagement"} onClick={() => setSortBy("engagement")}>
+                  按综合热度
+                </button>
+              </div>
+            </div>
+
+            {isAdmin && (
+              <div className="wb-disassembly-control-group">
+                <span className="wb-style-pack-bar-label">默认可见</span>
+                <div className="wb-chips">
+                  <button type="button" className="wb-chip" aria-pressed={saveVisibility === "personal"}
+                    onClick={() => setSaveVisibility("personal")}>
+                    仅自己可见
+                  </button>
+                  <button type="button" className="wb-chip" aria-pressed={saveVisibility === "shared"}
+                    onClick={() => setSaveVisibility("shared")}>
+                    团队共享
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
+        )}
 
-          {showManualSources && (
-            <div style={{ marginTop: 14, display: "grid", gap: 12 }}>
-              <div className="wb-batch-tabs" role="tablist" aria-label="选择备用导入方式">
+        {/* 展开：手动粘贴逐字稿 / 上传本地音视频（默认收起） */}
+        {showManualSources && (
+          <div className="wb-disassembly-collapse-panel">
+            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div className="wb-batch-tabs" role="tablist" aria-label="选择导入方式">
                 <button type="button" role="tab" className="wb-batch-tab" aria-selected={inputMode === "text"} onClick={() => setInputMode("text")}>
-                  <FileText size={14} /> 粘贴逐字稿 / 采集包 JSON
+                  <FileText size={14} /> 粘贴逐字稿
                 </button>
                 <button type="button" role="tab" className="wb-batch-tab" aria-selected={inputMode === "media"} onClick={() => setInputMode("media")}>
-                  <Video size={14} /> 上传本地音视频（FunASR）
+                  <Video size={14} /> 上传音视频
                 </button>
               </div>
-              <div className="wb-disassembly-form-grid">
-                <label className="wb-disassembly-field">
-                  <span>对标博主昵称 *</span>
-                  <input className="wb-field" placeholder="例如：板儿姐聊电车 / 许阿赛律师" value={creatorNickname}
-                    onChange={e => setCreatorNickname(e.target.value)} />
+              {inputMode === "text" && (
+                <label className="wb-chip" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <FileJson size={13} /> 导入文件
+                  <input type="file" accept=".json,.txt,.md" hidden onChange={e => void handleJsonFileImport(e.target.files?.[0] || null)} />
                 </label>
-                <label className="wb-disassembly-field">
-                  <span>主页链接（选填）</span>
-                  <input className="wb-field" placeholder="https://..." value={profileUrl} onChange={e => setProfileUrl(e.target.value)} />
-                </label>
-              </div>
-
-              {inputMode === "text" ? (
-                <div className="wb-disassembly-field">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span>口播逐字稿（多篇用 <code>=== 标题 ===</code> 分隔，或直接粘贴标准 JSON）</span>
-                    <label className="wb-chip" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                      <FileJson size={13} /> 导入 JSON / TXT
-                      <input type="file" accept=".json,.txt,.md" hidden onChange={e => void handleJsonFileImport(e.target.files?.[0] || null)} />
-                    </label>
-                  </div>
-                  <textarea className="wb-field wb-disassembly-textarea" rows={6} value={rawText}
-                    placeholder={"=== 样本标题 1 ===\n粘贴第一篇真实口播逐字稿...\n\n=== 样本标题 2 ===\n粘贴第二篇真实口播逐字稿..."}
-                    onChange={e => setRawText(e.target.value)} />
-                </div>
-              ) : (
-                <div className="wb-disassembly-field">
-                  <label className="wb-disassembly-dropzone">
-                    <Upload size={18} />
-                    <span>{mediaFiles.length ? `已选择 ${mediaFiles.length} 个音视频文件（点击重选）` : "点击选择本地口播视频/音频文件（RTX 3080 FunASR 自动转写）"}</span>
-                    <input type="file" multiple accept=".mp4,.mov,.mkv,.flv,.webm,.mp3,.m4a,.wav,.aac,.ogg" hidden
-                      onChange={e => setMediaFiles(Array.from(e.target.files || []))} />
-                  </label>
-                </div>
               )}
             </div>
-          )}
-        </div>
+
+            <div className="wb-disassembly-form-grid">
+              <label className="wb-disassembly-field">
+                <span>博主昵称 *</span>
+                <input className="wb-field" placeholder="输入博主名称" value={creatorNickname}
+                  onChange={e => setCreatorNickname(e.target.value)} />
+              </label>
+              <label className="wb-disassembly-field">
+                <span>主页链接（选填）</span>
+                <input className="wb-field" placeholder="https://..." value={profileUrl} onChange={e => setProfileUrl(e.target.value)} />
+              </label>
+            </div>
+
+            {inputMode === "text" ? (
+              <textarea className="wb-field wb-disassembly-textarea" rows={5} value={rawText}
+                placeholder={"多篇内容请用 === 标题 === 分隔粘贴…"}
+                onChange={e => setRawText(e.target.value)} />
+            ) : (
+              <label className="wb-disassembly-dropzone">
+                <Upload size={18} />
+                <span>{mediaFiles.length ? `已选 ${mediaFiles.length} 个文件（点击重选）` : "点击选择本地视频或音频文件"}</span>
+                <input type="file" multiple accept=".mp4,.mov,.mkv,.flv,.webm,.mp3,.m4a,.wav,.aac,.ogg" hidden
+                  onChange={e => setMediaFiles(Array.from(e.target.files || []))} />
+              </label>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button type="button" className="wb-primary" disabled={submitting} onClick={() => void handleStartDisassembly()}>
+                {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
+                {submitting ? "正在启动…" : "开始拆解"}
+              </button>
+            </div>
+          </div>
+        )}
       </article>
 
-      {/* 任务队列 + 核心结构全景与确认入库区 */}
-      <div className="wb-disassembly-workspace">
-        <aside className="wb-disassembly-card">
-          <div className="wb-disassembly-card-head">
-            <strong>我的拆解任务（{jobs.length}）</strong>
-          </div>
-          {loadingJobs ? (
-            <p className="wb-empty">正在加载…</p>
-          ) : !jobs.length ? (
-            <p className="wb-empty">粘贴博主主页链接并点击一键拆解，即可在此查看实时进度与核心架构。</p>
-          ) : (
-            <div className="wb-disassembly-job-list">
-              {jobs.map(job => (
-                <div key={job.job_id}
-                  className="wb-disassembly-job-item"
-                  data-active={selectedJob?.job_id === job.job_id}
-                  onClick={() => setSelectedJobId(job.job_id)}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                    <strong>{job.creator_nickname || job.job_id}</strong>
-                    <span className="wb-batch-stage-pill"
-                      data-status={job.status === "published" ? "done" : job.status === "error" ? "error" : "running"}>
-                      {STATUS_LABELS[job.status]}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>{job.stage}</div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 11.5, color: "var(--text-muted)" }}>
-                    <span>{job.requested_limit ? `Top ${job.requested_limit}` : ""} · {new Date(job.created_at).toLocaleString("zh-CN")}</span>
-                    <button type="button" className="wb-icon-btn" aria-label="删除任务"
-                      onClick={e => { e.stopPropagation(); void handleDeleteJob(job.job_id); }}>
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </aside>
-
-        <section className="wb-disassembly-card">
-          {!selectedJob ? (
-            <div className="wb-empty" style={{ padding: "48px 16px" }}>
-              发起拆解后，这里将完整展示该博主的**原型体检、高赞读取明细、钩子公式、承接桥、3–5 套主干架构与口语词库**，确认后一键存入你的知识库。
-            </div>
-          ) : (
-            <>
-              <div className="wb-disassembly-card-head">
-                <div>
-                  <strong>{selectedJob.creator_nickname} · 核心结构拆解报告</strong>
-                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>{selectedJob.stage}</div>
-                </div>
-                <span className="wb-batch-stage-pill"
-                  data-status={selectedJob.status === "published" ? "done" : selectedJob.status === "error" ? "error" : "running"}>
-                  {STATUS_LABELS[selectedJob.status]} · {selectedJob.progress_percent}%
-                </span>
-              </div>
-
-              {/* 4步可视化进度条 */}
-              <div className="wb-micro-steps" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginBottom: 14 }}>
-                {resolvePipelineSteps(selectedJob).map(s => (
-                  <div key={s.label} className="wb-micro-step" data-state={s.state}>{s.label}</div>
-                ))}
-              </div>
-
-              {selectedJob.status === "published" && selectedJob.published_pack_id && (
-                <div className="wb-safety-bar" style={{ marginBottom: 14 }}>
-                  <div className="wb-safety-summary">
-                    <span style={{ color: "var(--status-success)", fontWeight: 600 }}>
-                      ✓ 已双写保存至{selectedJob.visibility === "shared" ? "全团队共享知识库" : "我的个人知识库"}并热加载至创作中心
-                    </span>
-                    <div className="wb-chips">
-                      <button type="button" className="wb-chip" disabled={loadingHandbook}
-                        onClick={() => void handleOpenHandbook(selectedJob.published_pack_id!)}>
-                        <BookOpen size={13} /> 查看架构手册
-                      </button>
-                      {onUseStylePack && (
-                        <button type="button" className="wb-primary" style={{ minHeight: 30, padding: "4px 12px" }}
-                          onClick={() => onUseStylePack(selectedJob.published_pack_id!)}>
-                          立即用此风格写稿 →
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {selectedJob.error && (
-                <div className="wb-safety-bar" data-state="alert" style={{ margin: "12px 0" }}>
-                  <div className="wb-safety-summary">
-                    <span style={{ color: "var(--status-error)", fontWeight: 600 }}>错误：{selectedJob.error}</span>
-                  </div>
-                </div>
-              )}
-
-              {selectedJob.checkup && selectedJob.draft_pack && (
-                <div style={{ display: "grid", gap: 16 }}>
-                  {/* 1. 体检概览 */}
-                  <div className="wb-disassembly-stats">
-                    <div><span>有效精选 / 读取</span><strong>{selectedJob.checkup.sample_selected} / {selectedJob.checkup.sample_total} 条</strong></div>
-                    <div><span>篇幅中位数</span><strong>{selectedJob.checkup.median_chars} 字</strong></div>
-                    <div><span>平均句长</span><strong>{selectedJob.checkup.avg_sentence_chars} 字</strong></div>
-                    <div><span>诊断原型</span><strong>{selectedJob.checkup.recommended_archetype_label}</strong></div>
-                    <div><span>FunASR 转写</span><strong>{selectedJob.checkup.transcribed_count} 条（缓存 {selectedJob.checkup.asr_cache_hits}）</strong></div>
-                  </div>
-
-                  {/* 2. 已按点赞读取的高赞样本清单 */}
-                  {selectedJob.checkup.selected_samples && selectedJob.checkup.selected_samples.length > 0 && (
-                    <div className="wb-disassembly-box">
-                      <h4>已按点赞读取并转写的高赞样本（前 {Math.min(8, selectedJob.checkup.selected_samples.length)} 条预览）</h4>
-                      <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
-                        {selectedJob.checkup.selected_samples.slice(0, 8).map((s, idx) => (
-                          <div key={s.note_id} style={{ display: "flex", justifyContent: "space-between", gap: 10 }}>
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {idx + 1}. {s.title}
-                            </span>
-                            <span style={{ color: "var(--text-muted)", flex: "none", fontFamily: "var(--font-mono)" }}>
-                              ♥ {s.like_count.toLocaleString()} · {s.char_count} 字
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* 3. 核心结构全景：钩子 + 承接桥 + 口语词库 */}
-                  <div className="wb-disassembly-two-col">
-                    <div className="wb-disassembly-box">
-                      <h4>前 3 秒开头钩子公式 & 承接桥</h4>
-                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.7 }}>
-                        {(selectedJob.draft_pack.patterns.hooks || []).map(h => (
-                          <li key={h.id}><strong>{h.name}</strong>：{h.template}</li>
-                        ))}
-                        {(selectedJob.draft_pack.patterns.bridges || []).map(b => (
-                          <li key={b.id}><strong>[承接] {b.name}</strong>：{b.logic}</li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    <div className="wb-disassembly-box">
-                      <h4>分槽口语词库 & 书面转口语</h4>
-                      <div style={{ display: "grid", gap: 8, fontSize: 12.5 }}>
-                        {(selectedJob.draft_pack.oral_bank?.transition_slots || []).map(slot => (
-                          <div key={slot.slot_id}>
-                            <strong>{slot.name}：</strong>
-                            <span style={{ color: "var(--text-secondary)" }}>{slot.phrases.join(" / ")}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 4. 高危违规词剥离 & 过滤记录 */}
-                  <div className="wb-disassembly-two-col">
-                    <div className="wb-disassembly-box">
-                      <h4>高危违规词剥离清单（{selectedJob.checkup.stripped_risk_findings.length}）</h4>
-                      {selectedJob.checkup.stripped_risk_findings.length ? (
-                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--status-error)" }}>
-                          {selectedJob.checkup.stripped_risk_findings.map((f, i) => (
-                            <li key={i}><strong>{f.pattern_label}</strong>：命中「{f.matched_text}」（{f.sample_title}）</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p style={{ margin: 0, fontSize: 12.5, color: "var(--status-success)", display: "flex", alignItems: "center", gap: 6 }}>
-                          <CheckCircle2 size={14} /> 未检出保录/导流等高危违规话术
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="wb-disassembly-box">
-                      <h4>样本过滤记录（{selectedJob.checkup.filtered_samples.length}）</h4>
-                      {selectedJob.checkup.filtered_samples.length ? (
-                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--text-secondary)" }}>
-                          {selectedJob.checkup.filtered_samples.slice(0, 5).map((f, i) => (
-                            <li key={i}><strong>{f.title}</strong>：{f.reason}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p style={{ margin: 0, fontSize: 12.5, color: "var(--text-muted)" }}>全部样本均满足有效单人口播质量门槛。</p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* 5. 示范稿折叠预览 */}
-                  {selectedJob.draft_pack.golden_anchors?.anchors && selectedJob.draft_pack.golden_anchors.anchors.length > 0 && (
-                    <div className="wb-disassembly-box">
-                      <button type="button" className="wb-rewrite" style={{ marginTop: 0, display: "inline-flex", alignItems: "center", gap: 6 }}
-                        onClick={() => setShowAnchorsPreview(v => !v)}>
-                        {showAnchorsPreview ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                        {showAnchorsPreview ? "收起单人口播示范稿预览" : `展开单人口播示范稿预览（${selectedJob.draft_pack.golden_anchors.anchors.length} 篇，0 串台）`}
-                      </button>
-                      {showAnchorsPreview && (
-                        <div style={{ display: "grid", gap: 12, marginTop: 10 }}>
-                          {selectedJob.draft_pack.golden_anchors.anchors.map(a => (
-                            <div key={a.anchor_id} style={{ padding: 12, background: "var(--bg-card)", borderRadius: 8, border: "1px solid var(--border-hairline)" }}>
-                              <strong style={{ display: "block", marginBottom: 6 }}>《{a.title}》</strong>
-                              <p style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12.5, lineHeight: 1.75, color: "var(--text-secondary)" }}>{a.body}</p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 6. 用户确认与双写保存至知识库 */}
-                  <div className="wb-disassembly-box">
-                    <h4>确认结构并保存到「我的知识库」（双写：可读架构手册 + 可切换写稿风格）</h4>
-                    <div className="wb-disassembly-form-grid">
-                      <label className="wb-disassembly-field">
-                        <span>风格包目录 ID（小写字母/数字/下划线）</span>
-                        <input className="wb-field" value={editPackId} onChange={e => setEditPackId(e.target.value)} />
-                      </label>
-                      <label className="wb-disassembly-field">
-                        <span>风格名称（展示于创作中心与知识库）</span>
-                        <input className="wb-field" value={editDisplayName} onChange={e => setEditDisplayName(e.target.value)} />
-                      </label>
-                      <label className="wb-disassembly-field">
-                        <span>去名化商业人格标签（对外不露真名）</span>
-                        <input className="wb-field" value={editPublicLabel} onChange={e => setEditPublicLabel(e.target.value)} />
-                      </label>
-                      <label className="wb-disassembly-field">
-                        <span>内容原型</span>
-                        <select className="wb-field" value={editArchetype}
-                          onChange={e => setEditArchetype(e.target.value as StylePackMeta["archetype"])}>
-                          {ARCHETYPE_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
-                        </select>
-                      </label>
-                    </div>
-
-                    <div className="wb-disassembly-field" style={{ marginTop: 10 }}>
-                      <span>一句话风格说明</span>
-                      <input className="wb-field" value={editNotes} onChange={e => setEditNotes(e.target.value)} />
-                    </div>
-
-                    <div className="wb-disassembly-field" style={{ marginTop: 10 }}>
-                      <span>防串台禁词表（写稿命中即一票否决，严禁出现原博主姓名或专属梗）</span>
-                      <div className="wb-chips" style={{ marginBottom: 6 }}>
-                        {editForbidden.map(term => (
-                          <span key={term} className="wb-safety-tag" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                            {term}
-                            <button type="button" aria-label={`移除禁词 ${term}`}
-                              style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, color: "inherit" }}
-                              onClick={() => setEditForbidden(prev => prev.filter(t => t !== term))}>
-                              <X size={12} />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <input className="wb-field" placeholder="补充原博主专属梗或机构名，回车添加" value={newForbiddenInput}
-                          onChange={e => setNewForbiddenInput(e.target.value)}
-                          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addForbiddenTerm(); } }} />
-                        <button type="button" className="wb-chip" onClick={addForbiddenTerm}><Plus size={13} /> 添加</button>
-                      </div>
-                    </div>
-
-                    <div className="wb-disassembly-field" style={{ marginTop: 12 }}>
-                      <span>主干叙事架构（至少勾选 3 套，已选 {editArchIds.length} 套）</span>
-                      <div className="wb-style-pack-grid">
-                        {selectedJob.draft_pack.patterns.architectures.map(arch => {
-                          const checked = editArchIds.includes(arch.id);
-                          return (
-                            <button key={arch.id} type="button" className="wb-style-pack-option" aria-pressed={checked}
-                              onClick={() => setEditArchIds(prev => prev.includes(arch.id) ? prev.filter(id => id !== arch.id) : [...prev, arch.id])}>
-                              <div className="wb-style-pack-option-top">
-                                <strong>{arch.name}</strong>
-                                <span className="wb-arch-check" aria-hidden="true">{checked && <Check size={12} />}</span>
-                              </div>
-                              <p className="wb-style-pack-option-desc">{arch.preview_summary || arch.best_for}</p>
-                              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                                {arch.stages.join(" → ")}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {selectedJob.checkup.validation_warnings.length > 0 && (
-                      <div style={{ marginTop: 10, fontSize: 12, color: "var(--status-waiting)", display: "flex", alignItems: "center", gap: 6 }}>
-                        <AlertTriangle size={14} />
-                        <span>提示：{selectedJob.checkup.validation_warnings.join("；")}</span>
-                      </div>
-                    )}
-
-                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 16 }}>
-                      <div className="wb-chips">
-                        {isAdmin ? (
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
-                            <input type="checkbox" checked={editVisibility === "shared"}
-                              onChange={e => setEditVisibility(e.target.checked ? "shared" : "personal")} />
-                            设为全团队共享（不勾选则仅自己可见）
-                          </label>
-                        ) : (
-                          <span className="wb-arch-badge">保存范围：仅自己可见（个人知识库）</span>
-                        )}
-                        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
-                          <input type="checkbox" checked={overwriteExisting} onChange={e => setOverwriteExisting(e.target.checked)} />
-                          允许覆盖同名 ID
-                        </label>
-                      </div>
-                      <button type="button" className="wb-primary" disabled={publishing} onClick={() => void handlePublish()}>
-                        {publishing ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <CheckCircle2 size={15} />}
-                        {selectedJob.status === "published" ? "更新已保存的架构与风格" : "确认并保存到我的知识库 →"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </section>
-      </div>
-
-      {/* 我的知识库 · 已保存博主架构与风格包 */}
-      <article className="wb-disassembly-card">
-        <div className="wb-disassembly-card-head">
-          <strong>我的博主架构知识库 & 可用风格（{stylePacks.length} 套 · 单人口播提词器）</strong>
-        </div>
-        <div className="wb-style-pack-grid">
-          {stylePacks.map(pack => {
-            const isPersonal = pack.visibility === "personal";
-            const canDelete = !pack.is_default && (isAdmin || isPersonal);
+      {/* 2. 拆解任务切换胶囊栏（仅在有记录时出现，不占左侧整栏） */}
+      {jobs.length > 0 && (
+        <div className="wb-disassembly-task-strip" aria-label="拆解记录">
+          {jobs.map(job => {
+            const active = selectedJob?.job_id === job.job_id;
+            const dotStatus = job.status === "published" ? "done" : job.status === "error" ? "error" : isRunningStatus(job.status) ? "running" : "done";
             return (
-              <div key={pack.pack_id} className="wb-style-pack-option" style={{ cursor: "default" }}>
-                <div className="wb-style-pack-option-top">
-                  <strong>{pack.display_name}</strong>
-                  <span className="wb-arch-badge">{isPersonal ? "个人私有" : "团队共享"}</span>
-                </div>
-                <div className="wb-style-pack-option-meta">
-                  <span>{pack.public_persona_label || pack.archetype_label}</span>
-                  <span>·</span>
-                  <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
-                  <span>·</span>
-                  <span>{pack.architectures.length} 套架构</span>
-                </div>
-                {pack.notes && <p className="wb-style-pack-option-desc">{pack.notes}</p>}
-                <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 6 }}>
-                  <div className="wb-chips">
-                    <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} disabled={loadingHandbook}
-                      onClick={() => void handleOpenHandbook(pack.pack_id)}>
-                      查看架构手册
-                    </button>
-                    {onUseStylePack && (
-                      <button type="button" className="wb-rewrite" style={{ marginTop: 0 }}
-                        onClick={() => onUseStylePack(pack.pack_id)}>
-                        去写稿 →
-                      </button>
-                    )}
-                  </div>
-                  {canDelete && (
-                    <button type="button" className="wb-rewrite" style={{ marginTop: 0, color: "var(--status-error)" }}
-                      onClick={() => void handleDeleteLivePack(pack)}>
-                      删除
-                    </button>
-                  )}
-                </div>
+              <div
+                key={job.job_id}
+                role="button"
+                tabIndex={0}
+                className="wb-disassembly-task-pill"
+                data-active={active}
+                onClick={() => setSelectedJobId(job.job_id)}
+                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedJobId(job.job_id); } }}
+              >
+                <span className="wb-disassembly-task-dot" data-status={dotStatus} />
+                <span>{job.creator_nickname || "拆解任务"}</span>
+                <span style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 400 }}>{STATUS_LABELS[job.status]}</span>
+                <button
+                  type="button"
+                  aria-label="删除记录"
+                  style={{ border: 0, background: "transparent", padding: 0, marginLeft: 2, display: "inline-flex", color: "var(--text-muted)", cursor: "pointer" }}
+                  onClick={e => { e.stopPropagation(); void handleDeleteJob(job.job_id); }}
+                >
+                  <X size={12} />
+                </button>
               </div>
             );
           })}
         </div>
-      </article>
+      )}
 
-      {/* 架构拆解手册预览弹窗 */}
+      {/* 3. 当前拆解结果主卡片（单栏全宽，干净居中，核心一眼看懂，次要默认收起） */}
+      {selectedJob && (
+        <section className="wb-disassembly-card">
+          <div className="wb-disassembly-card-head">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ fontSize: 16 }}>{selectedJob.creator_nickname}</strong>
+                <span
+                  className="wb-batch-stage-pill"
+                  data-status={selectedJob.status === "published" ? "done" : selectedJob.status === "error" ? "error" : "running"}
+                >
+                  {isRunningStatus(selectedJob.status)
+                    ? `${STATUS_LABELS[selectedJob.status]} · ${selectedJob.progress_percent}%`
+                    : STATUS_LABELS[selectedJob.status]}
+                </span>
+              </div>
+              {selectedJob.checkup ? (
+                <div className="wb-disassembly-meta-pills">
+                  <span className="wb-disassembly-meta-pill">{selectedJob.checkup.recommended_archetype_label}</span>
+                  <span className="wb-disassembly-meta-pill">分析 {selectedJob.checkup.sample_selected} 篇高赞视频</span>
+                  <span className="wb-disassembly-meta-pill">约 {selectedJob.checkup.median_chars} 字 / 篇</span>
+                </div>
+              ) : (
+                <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 4 }}>
+                  {RUNNING_HINTS[selectedJob.status]}
+                </div>
+              )}
+            </div>
+
+            {selectedJob.status === "published" && selectedJob.published_pack_id && (
+              <div className="wb-chips">
+                <button type="button" className="wb-chip" disabled={loadingHandbook}
+                  onClick={() => void handleOpenHandbook(selectedJob.published_pack_id!)}>
+                  <BookOpen size={13} /> 查看手册
+                </button>
+                {onUseStylePack && (
+                  <button type="button" className="wb-primary" style={{ minHeight: 32, padding: "5px 14px" }}
+                    onClick={() => onUseStylePack(selectedJob.published_pack_id!)}>
+                    立即写稿 →
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 仅在进行中或出错时显示 4 步进度条，完成后自动收起 */}
+          {isRunningStatus(selectedJob.status) && (
+            <div className="wb-micro-steps" style={{ gridTemplateColumns: "repeat(4, minmax(0, 1fr))", marginBottom: 4 }}>
+              {resolvePipelineSteps(selectedJob).map(s => (
+                <div key={s.label} className="wb-micro-step" data-state={s.state}>{s.label}</div>
+              ))}
+            </div>
+          )}
+
+          {selectedJob.error && (
+            <div className="wb-safety-bar" data-state="alert" style={{ marginBottom: 12 }}>
+              <div className="wb-safety-summary">
+                <span style={{ color: "var(--status-error)", fontWeight: 500 }}>{selectedJob.error}</span>
+              </div>
+            </div>
+          )}
+
+          {selectedJob.checkup && selectedJob.draft_pack && (
+            <div style={{ display: "grid", gap: 16 }}>
+              {/* 核心：提炼出的口播结构卡片（直接可勾选，去掉冗余重复文案） */}
+              <div className="wb-disassembly-field">
+                <span style={{ fontWeight: 600, color: "var(--text-primary)", fontSize: 13.5 }}>
+                  提炼的叙事架构（已选 {editArchIds.length} 套）
+                </span>
+                <div className="wb-style-pack-grid">
+                  {selectedJob.draft_pack.patterns.architectures.map(arch => {
+                    const checked = editArchIds.includes(arch.id);
+                    return (
+                      <button
+                        key={arch.id}
+                        type="button"
+                        className="wb-style-pack-option"
+                        aria-pressed={checked}
+                        onClick={() => setEditArchIds(prev => prev.includes(arch.id) ? prev.filter(id => id !== arch.id) : [...prev, arch.id])}
+                      >
+                        <div className="wb-style-pack-option-top">
+                          <strong>{arch.name}</strong>
+                          <span className="wb-arch-check" aria-hidden="true">{checked && <Check size={12} />}</span>
+                        </div>
+                        <p className="wb-style-pack-option-desc">{arch.preview_summary || arch.stages.join(" → ")}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 简洁保存栏：只需风格名称 + 一键保存 */}
+              <div className="wb-disassembly-save-bar">
+                <label className="wb-disassembly-field" style={{ flex: "1 1 220px" }}>
+                  <span>风格名称</span>
+                  <input className="wb-field" value={editDisplayName} onChange={e => setEditDisplayName(e.target.value)} />
+                </label>
+
+                {isAdmin && (
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, height: 38, color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
+                    <input type="checkbox" checked={editVisibility === "shared"}
+                      onChange={e => setEditVisibility(e.target.checked ? "shared" : "personal")} />
+                    团队共享
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  className="wb-primary"
+                  style={{ flex: "none", whiteSpace: "nowrap" }}
+                  disabled={publishing}
+                  onClick={() => void handlePublish()}
+                >
+                  {publishing ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <CheckCircle2 size={15} />}
+                  {selectedJob.status === "published" ? "保存修改" : "保存到我的知识库"}
+                </button>
+              </div>
+
+              {/* 折叠详情区：默认全部收起，按需查看 */}
+              <div style={{ display: "grid", gap: 8 }}>
+                {/* 抽屉 1：开头钩子与常用口语 */}
+                <div className="wb-disassembly-accordion">
+                  <button type="button" className="wb-disassembly-accordion-trigger" aria-expanded={openHooks}
+                    onClick={() => setOpenHooks(v => !v)}>
+                    <span>开头钩子与常用口语（{(selectedJob.draft_pack.patterns.hooks || []).length} 个钩子 · {(selectedJob.draft_pack.oral_bank?.transition_slots || []).length} 组表达）</span>
+                    {openHooks ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  </button>
+                  {openHooks && (
+                    <div className="wb-disassembly-accordion-body">
+                      <div className="wb-disassembly-two-col">
+                        <div>
+                          <strong style={{ display: "block", fontSize: 12.5, marginBottom: 6 }}>开头钩子</strong>
+                          <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12.5, lineHeight: 1.7, color: "var(--text-secondary)" }}>
+                            {(selectedJob.draft_pack.patterns.hooks || []).map(h => (
+                              <li key={h.id}><strong style={{ color: "var(--text-primary)" }}>{h.name}</strong>：{h.template}</li>
+                            ))}
+                          </ul>
+                        </div>
+                        <div>
+                          <strong style={{ display: "block", fontSize: 12.5, marginBottom: 6 }}>常用口语衔接</strong>
+                          <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
+                            {(selectedJob.draft_pack.oral_bank?.transition_slots || []).map(slot => (
+                              <div key={slot.slot_id}>
+                                <strong style={{ color: "var(--text-primary)" }}>{slot.name}：</strong>
+                                <span style={{ color: "var(--text-secondary)" }}>{slot.phrases.join(" / ")}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 抽屉 2：已分析的高赞视频 */}
+                {selectedJob.checkup.selected_samples && selectedJob.checkup.selected_samples.length > 0 && (
+                  <div className="wb-disassembly-accordion">
+                    <button type="button" className="wb-disassembly-accordion-trigger" aria-expanded={openSamples}
+                      onClick={() => setOpenSamples(v => !v)}>
+                      <span>已分析的高赞视频（{selectedJob.checkup.selected_samples.length} 篇）</span>
+                      {openSamples ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    </button>
+                    {openSamples && (
+                      <div className="wb-disassembly-accordion-body">
+                        <div style={{ display: "grid", gap: 6, fontSize: 12.5 }}>
+                          {selectedJob.checkup.selected_samples.map((s, idx) => (
+                            <div key={s.note_id} style={{ display: "flex", justifyContent: "space-between", gap: 12, minWidth: 0 }}>
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text-primary)" }}>
+                                {idx + 1}. {s.title}
+                              </span>
+                              <span style={{ color: "var(--text-muted)", flex: "none", fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                                ♥ {s.like_count.toLocaleString()} · {s.char_count} 字
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 抽屉 3：口播示范稿预览 */}
+                {selectedJob.draft_pack.golden_anchors?.anchors && selectedJob.draft_pack.golden_anchors.anchors.length > 0 && (
+                  <div className="wb-disassembly-accordion">
+                    <button type="button" className="wb-disassembly-accordion-trigger" aria-expanded={openAnchors}
+                      onClick={() => setOpenAnchors(v => !v)}>
+                      <span>口播示范稿预览（{selectedJob.draft_pack.golden_anchors.anchors.length} 篇）</span>
+                      {openAnchors ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                    </button>
+                    {openAnchors && (
+                      <div className="wb-disassembly-accordion-body">
+                        {selectedJob.draft_pack.golden_anchors.anchors.map(a => (
+                          <div key={a.anchor_id} style={{ padding: 12, background: "var(--bg-input)", borderRadius: 8 }}>
+                            <strong style={{ display: "block", marginBottom: 6, fontSize: 13 }}>《{a.title}》</strong>
+                            <p style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12.5, lineHeight: 1.75, color: "var(--text-secondary)" }}>{a.body}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 抽屉 4：更多自定义设置（内容类型、避讳词、风格说明；空合规项不展示） */}
+                <div className="wb-disassembly-accordion">
+                  <button type="button" className="wb-disassembly-accordion-trigger" aria-expanded={openAdvanced}
+                    onClick={() => setOpenAdvanced(v => !v)}>
+                    <span>更多自定义设置（类型、避讳词、简介）</span>
+                    {openAdvanced ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  </button>
+                  {openAdvanced && (
+                    <div className="wb-disassembly-accordion-body">
+                      <div className="wb-disassembly-form-grid">
+                        <label className="wb-disassembly-field">
+                          <span>内容类型</span>
+                          <select className="wb-field" value={editArchetype}
+                            onChange={e => setEditArchetype(e.target.value as StylePackMeta["archetype"])}>
+                            {ARCHETYPE_OPTIONS.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+                          </select>
+                        </label>
+                        <label className="wb-disassembly-field">
+                          <span>风格标签</span>
+                          <input className="wb-field" value={editPublicLabel} onChange={e => setEditPublicLabel(e.target.value)} />
+                        </label>
+                      </div>
+
+                      <label className="wb-disassembly-field">
+                        <span>风格简介</span>
+                        <input className="wb-field" value={editNotes} onChange={e => setEditNotes(e.target.value)} />
+                      </label>
+
+                      <div className="wb-disassembly-field">
+                        <span>写稿避讳词（避免出现原博主名字或口头禅）</span>
+                        <div className="wb-chips" style={{ marginBottom: 4 }}>
+                          {editForbidden.map(term => (
+                            <span key={term} className="wb-safety-tag" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                              {term}
+                              <button type="button" aria-label={`移除 ${term}`}
+                                style={{ border: 0, background: "transparent", cursor: "pointer", padding: 0, color: "inherit" }}
+                                onClick={() => setEditForbidden(prev => prev.filter(t => t !== term))}>
+                                <X size={12} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <input className="wb-field" style={{ flex: 1 }} placeholder="输入需要回避的词，回车添加" value={newForbiddenInput}
+                            onChange={e => setNewForbiddenInput(e.target.value)}
+                            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); addForbiddenTerm(); } }} />
+                          <button type="button" className="wb-chip" style={{ whiteSpace: "nowrap", flex: "none" }} onClick={addForbiddenTerm}>
+                            <Plus size={13} /> 添加
+                          </button>
+                        </div>
+                      </div>
+
+                      {selectedJob.checkup.stripped_risk_findings.length > 0 && (
+                        <div style={{ fontSize: 12.5, color: "var(--status-error)" }}>
+                          已自动过滤违规表述：{selectedJob.checkup.stripped_risk_findings.map(f => `「${f.matched_text}」`).join("、")}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 4. 已保存的博主风格（默认收起，保持页面极简） */}
+      <div className="wb-disassembly-accordion">
+        <button type="button" className="wb-disassembly-accordion-trigger" aria-expanded={openSavedPacks}
+          onClick={() => setOpenSavedPacks(v => !v)}>
+          <span>已保存的博主风格（{stylePacks.length} 套）</span>
+          {openSavedPacks ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+        </button>
+        {openSavedPacks && (
+          <div className="wb-disassembly-accordion-body">
+            <div className="wb-style-pack-grid">
+              {stylePacks.map(pack => {
+                const isPersonal = pack.visibility === "personal";
+                const canDelete = !pack.is_default && (isAdmin || isPersonal);
+                return (
+                  <div key={pack.pack_id} className="wb-style-pack-option" style={{ cursor: "default" }}>
+                    <div className="wb-style-pack-option-top">
+                      <strong>{pack.display_name}</strong>
+                      <span className="wb-arch-badge">{isPersonal ? "私有" : "共享"}</span>
+                    </div>
+                    <div className="wb-style-pack-option-meta">
+                      <span>{pack.archetype_label}</span>
+                      <span>·</span>
+                      <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 4 }}>
+                      <div className="wb-chips">
+                        <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} disabled={loadingHandbook}
+                          onClick={() => void handleOpenHandbook(pack.pack_id)}>
+                          查看手册
+                        </button>
+                        {onUseStylePack && (
+                          <button type="button" className="wb-rewrite" style={{ marginTop: 0 }}
+                            onClick={() => onUseStylePack(pack.pack_id)}>
+                            去写稿 →
+                          </button>
+                        )}
+                      </div>
+                      {canDelete && (
+                        <button type="button" className="wb-rewrite" style={{ marginTop: 0, color: "var(--status-error)" }}
+                          onClick={() => void handleDeleteLivePack(pack)}>
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 完整拆解手册抽屉弹窗 */}
       {handbookModal && (
         <dialog ref={handbookDialogRef} className="wb-dialog wb-drawer" aria-label={handbookModal.display_name}
           style={{ margin: "0 0 0 auto", height: "100dvh", maxHeight: "none", width: "min(680px, 94vw)", borderRadius: 0 }}
           onCancel={() => setHandbookModal(null)}
           onClick={event => { if (event.target === event.currentTarget) setHandbookModal(null); }}>
           <header className="wb-recent-head">
-            <span>{handbookModal.display_name} · 架构拆解手册</span>
+            <span>{handbookModal.display_name} · 拆解手册</span>
             <div className="wb-chips">
               <button type="button" className="wb-chip" onClick={() => downloadHandbookMarkdown(handbookModal)}>
-                <Download size={13} /> 导出 .md
+                <Download size={13} /> 导出
               </button>
-              <button type="button" className="wb-icon-btn" aria-label="关闭手册" onClick={() => setHandbookModal(null)}>×</button>
+              <button type="button" className="wb-icon-btn" aria-label="关闭" onClick={() => setHandbookModal(null)}>×</button>
             </div>
           </header>
-          <p style={{ fontSize: 12, color: "var(--text-muted)", margin: "0 0 12px" }}>
-            知识库路径：{handbookModal.relative_path}（{handbookModal.visibility === "shared" ? "全团队共享" : "仅自己可见"} · structure_only 隔离）
-          </p>
           <pre style={{
             whiteSpace: "pre-wrap", fontFamily: "var(--font-sans)", fontSize: 13.5, lineHeight: 1.75,
             background: "var(--bg-input)", padding: 16, borderRadius: 10, border: "1px solid var(--border-hairline)",
-            overflowY: "auto", maxHeight: "calc(100dvh - 140px)", margin: 0,
+            overflowY: "auto", maxHeight: "calc(100dvh - 110px)", margin: "12px 0 0",
           }}>
             {handbookModal.markdown}
           </pre>

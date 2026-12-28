@@ -795,11 +795,11 @@ function StudioSession({
 
     {step === 0 && <>
       <header className="wb-home-hero">
-        <h1>{homeMode === "write" ? "今天，想创作什么？" : "一键拆解对标博主架构"}</h1>
+        <h1>{homeMode === "write" ? "今天，想创作什么？" : "拆解对标博主"}</h1>
         <p>
           {homeMode === "write"
-            ? "输入选题，选择已沉淀的博主风格与架构，一键生成单人口播稿"
-            : "粘贴小红书/抖音博主主页链接，按点赞量自动读取转写，调用成熟 Skill 拆解并存入我的知识库"}
+            ? "输入选题，选择风格与架构，一键生成单人口播稿"
+            : "粘贴小红书或抖音博主主页链接，一键提炼爆款口播结构"}
         </p>
         <div className="wb-home-mode-switch" role="tablist" aria-label="选择首页工作模式">
           <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "write"}

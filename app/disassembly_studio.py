@@ -914,7 +914,7 @@ def _build_deterministic_pack_draft(
         length_policy=length_policy,
         forbidden_identity_terms=forbidden_terms,
         stripped_risk_patterns=stripped_labels,
-        notes=f"由成熟 Skill 流水线从 {len(selected)} 篇高赞口播样本提炼（{arch_label}，中位篇幅 {stats['median_chars']} 字，单人口播提词器）。",
+        notes=f"从 {len(selected)} 篇高赞口播视频提炼，风格偏向{arch_label}（约 {stats['median_chars']} 字/篇）。",
     )
 
     if archetype == "short_sharp_pain":
