@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -313,6 +313,7 @@ _STUDY_ABROAD_ANCHOR_RE = re.compile(r"留学|选校|学费|均分|招生官|申
 
 
 def _build_ip_identity_block(ip_context: dict[str, Any] | None) -> str:
+    """构建当前创作任务的全领域 IP 身份约束块，防止非留学选题串台到默认留学人设。"""
     ctx = ip_context or {}
     industry_label = str(ctx.get("industry_label") or "全领域通用").strip()
     persona_name = str(ctx.get("persona_name") or "").strip()

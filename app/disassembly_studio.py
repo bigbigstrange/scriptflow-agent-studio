@@ -556,6 +556,11 @@ def _clean_and_dedup_samples(
     *,
     sort_by: Literal["likes", "engagement"] = "likes",
 ) -> tuple[list[tuple[CreatorSampleItem, str]], list[FilteredSampleNotice]]:
+    """清洗并筛选高赞有效口播样本。
+
+    处理流水线：按点赞/综合热度降序 -> 剔除无真实口播逐字稿的视频 -> 隔离第 3 类纯信息流广告
+    -> 过滤低于 80 字的水贴 -> 基于 3-gram 重合度（>=0.72）去除矩阵微调重复稿（上限保留 24 篇）。
+    """
     kept: list[tuple[CreatorSampleItem, str]] = []
     filtered: list[FilteredSampleNotice] = []
     seen_sets: list[set[str]] = []
@@ -616,6 +621,11 @@ def _clean_and_dedup_samples(
 def _diagnose_archetype(
     selected: list[tuple[CreatorSampleItem, str]],
 ) -> tuple[ArchetypeType, FormatType, dict[str, int], list[str], dict[str, Any]]:
+    """基于语料信号密度与篇幅分位数诊断博主最优原型（深度知识 / 短平快避坑 / 案例反转）。
+
+    设计要点：弱化纯字数对原型 1 的硬偏置，以故事/痛点/机制关键词密度为主导，
+    并统一锁定输出拍摄形态为单人口播提词器（solo_teleprompter）。
+    """
     lengths = [_clean_chars_count(text) for _, text in selected]
     lengths_sorted = sorted(lengths)
     n = len(lengths_sorted)
@@ -696,6 +706,10 @@ def _extract_risk_and_identity(
     creator: CreatorInfo,
     selected: list[tuple[CreatorSampleItem, str]],
 ) -> tuple[list[RiskFinding], list[str]]:
+    """扫描样本中的高危合规承诺词，并提炼原博主专属身份禁用词清单。
+
+    禁词正则仅捕获显式自我介绍称谓并排除通用高频词，避免写稿阶段误触发红线拦截。
+    """
     risks: list[RiskFinding] = []
     seen_risk: set[tuple[str, str]] = set()
     for item, text in selected:
@@ -1657,6 +1671,7 @@ class DisassemblyStudioManager:
         self.asr_service = asr_service or FunASRQueueService()
         self._collector_factory = collector_factory
         self._lock = RLock()
+        # 拆解编排层允许 4 路并发（采集 + LLM 精拆互不阻塞），底层本地 GPU 转写仍由 FunASRQueueService 单队列串行保护
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=4, thread_name_prefix="disassembly-pipeline"
         )

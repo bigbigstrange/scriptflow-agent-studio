@@ -1,5 +1,15 @@
 "use client";
 
+/**
+ * 博主拆解工坊视图（DisassemblyStudioView）
+ *
+ * 核心职责：
+ * 1. 提交小红书/抖音博主主页链接并配置采集条数、排序与团队共享可见性；
+ * 2. 轮询展示 4 阶段拆解进度与体检报告（含 3 类自然流/广告隔离统计）；
+ * 3. 提供 HITL 人工核验发布表单（支持编辑 pack_id、避讳词、勾选架构与双写落库）；
+ * 4. 展示已保存风格包列表，并提供「拆解手册」格式化抽屉阅读与「去写稿」一键联动。
+ */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp,
@@ -215,6 +225,7 @@ export function DisassemblyStudioView({
     }
   }
 
+  // 将人工核验后的风格包草稿正式双写落库（4 件套风格包 + Markdown 拆解手册）
   async function handlePublish() {
     if (!selectedJob || publishing) return;
     if (!editDisplayName.trim()) {
@@ -254,6 +265,7 @@ export function DisassemblyStudioView({
     }
   }
 
+  // 拉取已发布风格包对应的 Markdown 拆解手册并在右侧抽屉中渲染
   async function handleOpenHandbook(packId: string) {
     setLoadingHandbook(true);
     try {
@@ -812,6 +824,7 @@ export function DisassemblyStudioView({
               <button type="button" className="wb-icon-btn" aria-label="关闭" onClick={() => setHandbookModal(null)}>×</button>
             </div>
           </header>
+          {/* 将拆解手册 Markdown 剥离 frontmatter 后按标题、引用、列表与表格分行格式化渲染 */}
           <div style={{
             fontFamily: "var(--font-sans)", fontSize: 13.5, lineHeight: 1.75,
             background: "var(--bg-input)", padding: "18px 20px", borderRadius: 10, border: "1px solid var(--border-hairline)",

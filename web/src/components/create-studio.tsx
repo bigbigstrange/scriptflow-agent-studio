@@ -1,5 +1,14 @@
 "use client";
 
+/**
+ * 全领域 AI 口播创作主工作台（CreateStudio）
+ *
+ * 核心流程：
+ * - 步骤 1：输入选题，选择个人 IP 身份档案、对标博主风格包与自然流结尾模式（纯自然流 / 轻互动钩子）；
+ * - 步骤 2：多选目标叙事架构并并行触发批量口播稿生成（支持联网事实核验与实时进度轮询）；
+ * - 步骤 3：成稿在线编辑、对话式一键改稿、批注/直改规则进化、实时红线体检与 Word 导出。
+ */
+
 import { useEffect, useRef, useState } from "react";
 import {
   Check, ChevronDown, Copy, FileText, Flame, Loader2, Pencil, Plus, RotateCcw, Sparkles, UserCircle2, X,
@@ -419,6 +428,7 @@ function StudioSession({
     }
   }
 
+  // 响应从「博主拆解工坊」点击「去写稿 / 立即写稿」传入的目标风格包，自动预选该风格包及其首套架构
   const lastRequestedPackSerial = useRef(0);
   useEffect(() => {
     if (!requestedStylePack || requestedStylePack.serial === lastRequestedPackSerial.current) return;

@@ -64,6 +64,7 @@ export default function WorkbenchPage() {
     [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
+  // 跨页面联动信号：由拆解工坊「去写稿」触发，带递增 serial 以便重复选中同一风格包时仍能生效
   const [requestedStylePack, setRequestedStylePack] = useState<{ packId: string; serial: number } | null>(null);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
   const [myRulesOpen, setMyRulesOpen] = useState(false);
@@ -493,6 +494,7 @@ export default function WorkbenchPage() {
     {activePage === "disassembly" && <DisassemblyStudioView stylePacks={stylePacks}
       apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
       onUseStylePack={packId => {
+        // 清空历史文稿上下文并切回创作首页，通知 CreateStudio 预选刚发布/点击的目标风格包
         setLoadedScript(null);
         setCurrentCreateStep(0);
         setRequestedStylePack(prev => ({ packId, serial: (prev?.serial ?? 0) + 1 }));
