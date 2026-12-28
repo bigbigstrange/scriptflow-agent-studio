@@ -215,7 +215,7 @@ class Check(BaseModel):
 
 class DisassemblyFromUrlPayload(BaseModel):
     profile_url: str = Field(min_length=4, max_length=600)
-    limit: int = Field(default=20, ge=5, le=50)
+    limit: int = Field(default=20, ge=1, le=100)
     sort_by: Literal["likes", "engagement"] = "likes"
     creator_nickname: str = ""
     visibility: Literal["personal", "shared"] = "personal"

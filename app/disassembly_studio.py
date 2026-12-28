@@ -1655,7 +1655,7 @@ class DisassemblyStudioManager:
         from app.socialdatax_collector import extract_profile_url_and_platform
 
         clean_url, platform = extract_profile_url_and_platform(profile_url)
-        capped_limit = max(5, min(50, int(limit or 20)))
+        capped_limit = max(1, min(100, int(limit or 20)))
         job = DisassemblyJobRecord(
             created_by=created_by,
             owner_key=owner_key or "default",

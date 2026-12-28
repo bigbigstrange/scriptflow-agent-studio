@@ -76,8 +76,12 @@ export function DisassemblyStudioView({
   const [profileUrl, setProfileUrl] = useState("");
   const [creatorNickname, setCreatorNickname] = useState("");
   const [readLimit, setReadLimit] = useState<number>(20);
+  const [customLimitActive, setCustomLimitActive] = useState(false);
+  const [customLimitInput, setCustomLimitInput] = useState("20");
   const [sortBy, setSortBy] = useState<"likes" | "engagement">("likes");
   const [saveVisibility, setSaveVisibility] = useState<"personal" | "shared">("personal");
+
+  const resolvedReadLimit = Math.max(1, Math.min(100, Number(customLimitActive ? customLimitInput : readLimit) || readLimit || 20));
 
   // Manual fallback fields
   const [rawText, setRawText] = useState("");
@@ -211,7 +215,7 @@ export function DisassemblyStudioView({
         }
         created = await startDisassemblyFromUrl({
           profile_url: profileUrl.trim(),
-          limit: Math.max(5, Math.min(50, Number(readLimit) || 20)),
+          limit: resolvedReadLimit,
           sort_by: sortBy,
           creator_nickname: creatorNickname.trim(),
           visibility: effectiveVisibility,
@@ -399,21 +403,44 @@ export function DisassemblyStudioView({
                 <span className="wb-style-pack-bar-label">读取作品条数</span>
                 <div className="wb-chips">
                   {LIMIT_PRESETS.map(num => (
-                    <button key={num} type="button" className="wb-chip" aria-pressed={readLimit === num}
-                      onClick={() => setReadLimit(num)}>
+                    <button key={num} type="button" className="wb-chip" aria-pressed={!customLimitActive && readLimit === num}
+                      onClick={() => { setCustomLimitActive(false); setReadLimit(num); setCustomLimitInput(String(num)); }}>
                       {num} 条
                     </button>
                   ))}
-                  <input
-                    type="number"
-                    aria-label="自定义读取条数"
-                    min={5}
-                    max={50}
-                    value={readLimit}
-                    onChange={e => setReadLimit(Math.max(5, Math.min(50, Number(e.target.value) || 20)))}
-                    className="wb-field"
-                    style={{ width: 68, padding: "4px 8px", textAlign: "center" }}
-                  />
+                  <button type="button" className="wb-chip" aria-pressed={customLimitActive}
+                    onClick={() => setCustomLimitActive(true)}>
+                    自定义条数
+                  </button>
+                  {customLimitActive && (
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
+                      <input
+                        autoFocus
+                        type="number"
+                        aria-label="自定义读取作品条数"
+                        min={1}
+                        max={100}
+                        placeholder="1–100"
+                        value={customLimitInput}
+                        onChange={e => {
+                          const v = e.target.value;
+                          setCustomLimitInput(v);
+                          const parsed = Number(v);
+                          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
+                            setReadLimit(Math.floor(parsed));
+                          }
+                        }}
+                        onBlur={() => {
+                          const clamped = Math.max(1, Math.min(100, Math.floor(Number(customLimitInput) || 20)));
+                          setReadLimit(clamped);
+                          setCustomLimitInput(String(clamped));
+                        }}
+                        className="wb-field"
+                        style={{ width: 76, padding: "4px 8px", textAlign: "center" }}
+                      />
+                      <span>条（支持 1–100 条）</span>
+                    </label>
+                  )}
                 </div>
               </div>
 
@@ -469,7 +496,7 @@ export function DisassemblyStudioView({
 
             <button type="button" className="wb-primary" disabled={submitting} onClick={() => void handleStartDisassembly()}>
               {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
-              {submitting ? "正在启动拆解流程…" : (inputMode === "url" ? `按点赞读取 Top ${readLimit} 并一键拆解 →` : "开始一键拆解 →")}
+              {submitting ? "正在启动拆解流程…" : (inputMode === "url" ? `按点赞读取 Top ${resolvedReadLimit} 条并一键拆解 →` : "开始一键拆解 →")}
             </button>
           </div>
 

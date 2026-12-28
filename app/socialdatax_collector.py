@@ -180,8 +180,8 @@ class SocialDataXCreatorCollector:
     ) -> tuple[CreatorSampleBundle, dict[str, Any]]:
         """自动抓取博主信息 + 宽扫主页作品 + 按点赞量降序取 Top N 视频作品。"""
         url, platform = extract_profile_url_and_platform(raw_profile_url, explicit_platform=explicit_platform)
-        capped_limit = max(5, min(50, int(limit or 20)))
-        scan_target = min(120, max(40, capped_limit * 2))
+        capped_limit = max(1, min(100, int(limit or 20)))
+        scan_target = min(200, max(30, capped_limit * 2))
         points_cost = 0
 
         if platform == "xiaohongshu":
@@ -224,7 +224,7 @@ class SocialDataXCreatorCollector:
         raw_items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         page_token = ""
-        for page in range(1, 7):
+        for page in range(1, 11):
             if progress_callback:
                 progress_callback(f"正在按分页宽扫小红书主页作品（第 {page} 页，已扫描 {len(raw_items)} 条）")
             req_body: dict[str, Any] = {"user_id": user_id} if user_id else {"profile_url": profile_url}
@@ -354,7 +354,7 @@ class SocialDataXCreatorCollector:
         raw_items: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         page_token = ""
-        for page in range(1, 7):
+        for page in range(1, 11):
             if progress_callback:
                 progress_callback(f"正在按分页宽扫抖音主页作品（第 {page} 页，已扫描 {len(raw_items)} 条）")
             req_body: dict[str, Any] = {"sec_user_id": sec_user_id} if sec_user_id else {"profile_url": profile_url}
