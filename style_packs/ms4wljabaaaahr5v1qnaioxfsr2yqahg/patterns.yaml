@@ -1,0 +1,73 @@
+meta:
+  version: 1.1.0
+  updated_at: '2026-12-28'
+  archetype: solo_deep_knowledge
+  description: 基于 5 篇有效口播样本提炼的「深度知识拆解」单人口播骨架与节奏规范。
+hooks:
+- id: data_contrast_open
+  name: 反常识数据对照开场
+  psychology: 数字反差制造认知好奇
+  template: 你以为【常规认知】？把官网数字摊开一看，真实差距比想象大得多。
+  adaptation_hint: 切入录取率、学费与周期数据
+- id: sandbox_question
+  name: 生活场景提问切入
+  psychology: 降低专业门槛
+  template: 把【复杂政策】换算成日常生活里的一笔账，你一听就懂。
+  adaptation_hint: 用生活类比拆解政策或回报
+- id: conclusion_ahead
+  name: 结论前置破题
+  psychology: 前3句给明确判断留住高意向人群
+  template: 【热点问题】别急着听风就是雨，一句话看清底层逻辑。
+  adaptation_hint: 直接给政策或择校判断
+bridges:
+- id: one_line_frame
+  name: 一句话定性承接
+  solves_flaw: 避免背景铺垫过长
+  logic: 第3句直接定性核心机制，引出后续分层拆解。
+- id: sandbox_enter
+  name: 生活沙盘直接代入
+  solves_flaw: 术语堆砌导致晦涩
+  logic: 用日常小生意或家庭账本先跑通逻辑，再回扣真实政策。
+architectures:
+- id: deep_layer_breakdown
+  name: 剥洋葱逐层拆解
+  best_for: 政策变化、院校财政、专业录取机制深度解读
+  preview_summary: 抛反常现象 → 先看表面变化 → 拆底层成本与审核机制 → 给出可执行判断。
+  stages:
+  - 抛出反常现象与核心判断
+  - 拆解表面直接变化
+  - 切入官网口径与底层机制
+  - 用真实脱敏案例验证
+  - 落到听众可执行核对清单
+- id: model_plus_reality
+  name: 理想账本加现实摩擦
+  best_for: 留学预算回报、学制工签、奖学金测算
+  preview_summary: 先算理想账 → 转折引入现实变量（汇率/政策/就业）→ 给出实操底线。
+  stages:
+  - 先跑通最直观的理想账本
+  - 转折指出容易漏算的现实变量
+  - 逐项核对官网新口径
+  - 给不同预算家庭的落地建议
+- id: multi_path_compare
+  name: 多路径横向对照
+  best_for: 跨国联申、同校不同专业对比、直申与替代路径
+  preview_summary: 抛统领问题 → 拆3条路径对比门槛与回报 → 总结选型铁律。
+  stages:
+  - 抛出核心选型问题
+  - 横向拆解三条路径的硬门槛
+  - 点明各自隐性代价
+  - 收束到如何按自身条件匹配
+rhythm_valves:
+- id: breath_brake
+  name: 复杂信息急刹车
+  mechanism: 专业数据后用大白话安抚并给结论
+  triggers_or_phrases:
+  - 听个大概就行，咱直接看结论
+  - 说白了落到你身上就一件事
+- id: mid_rehook
+  name: 中段悬念微钩子
+  mechanism: 中段抛出第二层反差维持完播
+  triggers_or_phrases:
+  - 这事儿还没完
+  - 更关键的还在后面一行
+metaphor_pools: []

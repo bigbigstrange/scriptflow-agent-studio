@@ -1,0 +1,99 @@
+meta:
+  version: 1.1.0
+  updated_at: '2026-12-28'
+  archetype: solo_deep_knowledge
+  description: 基于 15 篇有效口播样本提炼的「深度知识拆解」单人口播骨架与节奏规范。
+hooks:
+- id: extreme_consequence_alert
+  name: 反常识后果警报
+  psychology: 利用紧迫感与反差结论打破侥幸心理
+  template: 你以为这事没关系，其实它早就开始在暗地里扣你的[核心利益]了。
+  adaptation_hint: 从受众最容易忽视的日常隐性损耗切入，先给出反常识代价。
+- id: self_deception_puncture
+  name: 戳破自我欺骗钩子
+  psychology: 精准点破受众体面掩饰下的心虚，引发强共鸣
+  template: 嘴上说着[体面借口]，其实不过是在逃避[真实卡点]罢了。
+  adaptation_hint: 针对决策拖延或盲目消费人群，用温和但直白的语气撕开心理防御。
+- id: taboo_label_rebellion
+  name: 痛点标签反杀钩子
+  psychology: 替受众喊出长期被误解的委屈，瞬间拉近阵营距离
+  template: 别再随便往自己头上扣[负面标签]的帽子了，问题根本不在你不够努力。
+  adaptation_hint: 用于为受众的常见挫败感脱敏，将自责转化为对底层规则的审视。
+- id: vivid_micro_scene
+  name: 荒诞日常画面钩子
+  psychology: 用高画面感的生活细节触发好奇与代入
+  template: 昨天我就碰见一个特别有意思的事，对方为了[荒诞动作]，差点把[核心目标]给搞砸。
+  adaptation_hint: 开场先抛一个简短的真实观察片段，再顺势引出背后的普遍心态。
+bridges:
+- id: candid_self_exposure
+  name: 自曝踩坑消解防御桥
+  solves_flaw: 防止观点太犀利显得说教或居高临下
+  logic: 先承认自己当年也犯过同样的傻，把高高在上的指点变成同路人的复盘。
+- id: mechanism_zoom_out
+  name: 升维算账转换桥
+  solves_flaw: 防止停留在情绪抱怨层，无法引出干货方法
+  logic: 把局部的纠结情绪拉高到投入产出比或生理/商业规律层面，用客观机制代替主观自责。
+- id: audience_pushback_preempt
+  name: 替杠先问防抬杠桥
+  solves_flaw: 预防观众在评论区质疑方法过于功利或理想化
+  logic: 主动说出受众心里最担心的顾虑，先共情再给出现实兜底解释。
+architectures:
+- id: counter_intuitive_account_audit
+  name: 反常识破局算账拆解型
+  best_for: 价格套路、隐形门槛、重大消费或长期投入决策类选题
+  preview_summary: 用一句反常识暴论击碎侥幸心理，再掰开揉碎算清隐性代价并给出抓手。
+  stages:
+  - 抛出反常识结论与紧迫后果，打破受众的“无所谓”心态
+  - 拆解表面便利背后的隐藏成本或模糊边界
+  - 用日常生活类比算清一笔现实账，揭示真正吃亏在哪
+  - 给出2到3个可立即核查的颗粒度动作，把主动权拿回来
+- id: label_deconstruction_reframe
+  name: 标签祛魅与机制重构型
+  best_for: 克服内耗、戒掉伪努力、纠正大众流行误区类选题
+  preview_summary: 撕掉让人焦虑的伪概念标签，还原背后的真实运行规律并给出反直觉轻解法。
+  stages:
+  - 点破受众长期背负的焦虑标签，先替对方松绑降压
+  - 揭示该现象背后的客观规律或商业杠杆，证明错不在个人能力
+  - 剖析越想弥补越陷入死循环的心理机制
+  - 提出反直觉的低成本替代策略，用轻松方式破局
+- id: vulnerability_to_framework
+  name: 自曝低谷与边界复盘型
+  best_for: 踩坑经验总结、复杂选择权衡、心态重建类选题
+  preview_summary: 坦诚分享一次真实掉坑经历，再冷静提炼出可复用的判断标准。
+  stages:
+  - 先自曝一段差点翻车或吃过暗亏的真实处境，建立信任
+  - 复盘当时因为恐惧或盲目补偿做出的错误决定
+  - 点明打破僵局的那句关键提醒或认知转折点
+  - 提炼出普适的止损底线与筛选标准，避免重蹈覆辙
+- id: myth_busting_qa_chain
+  name: 连环痛点快答拆招型
+  best_for: 高频实操困惑、多选项犹豫、沟通卡点化解类选题
+  preview_summary: 接连抛出受众最心虚的几个具体困惑，用直白爽快的思路逐一拆解。
+  stages:
+  - 连续抛出两三个受众羞于启齿的日常尴尬困境
+  - 直接否定常见但低效的“老实人硬扛”做法
+  - 点破各方真正看重的利益与沟通逻辑
+  - 给出拿来就能照做的体面话术或极简行动方案
+rhythm_valves:
+- id: playful_exaggeration_release
+  name: 戏谑夸张降压阀
+  mechanism: 在严肃剖析陷入沉重感时，用一句俏皮自嘲或戏剧化形容瞬间泄压
+  triggers_or_phrases:
+  - 听着是不是特别绝望
+  - 简直像演宫斗剧一样
+  - 把自己逼成苦行僧干嘛
+- id: short_verdict_snap
+  name: 极短干脆断喝阀
+  mechanism: 长段讲清复杂逻辑后，用5到8个字的短句直接定调，拉回提词器呼吸感
+  triggers_or_phrases:
+  - 行就行，不行就换
+  - 就这么简单
+  - 停止自我欺骗吧
+- id: audience_whisper_mirror
+  name: 内心戏复述共鸣阀
+  mechanism: 模仿受众心里犹豫不决时的碎碎念，制造“被看穿”的会心一笑
+  triggers_or_phrases:
+  - 算了算了来都来了
+  - 万一得罪人怎么办
+  - 我都花这么多钱了
+metaphor_pools: []

@@ -1,0 +1,42 @@
+schema_version: '1.1'
+pack_id: ms4wljabaaaahr5v1qnaioxfsr2yqahg
+display_name: 汽车工程师板儿姐｜深度知识拆解
+tenant_id: default
+owner_key: 管理员（本机）
+visibility: shared
+industry_agnostic: true
+public_persona_label: 理性硬核拆解师
+persona_axes:
+  sharpness: 3
+  warmth: 3
+  authority: 5
+  storytelling: 4
+content_goals:
+- 深度拆解
+- 建立权威
+- 高收藏涨粉
+kb_doc_relative_path: 个人_管理员_本机/ms4wljabaaaahr5v1qnaioxfsr2yqahg_汽车工程师板儿姐_架构拆解手册.md
+industry_tags:
+- study_abroad
+archetype: solo_deep_knowledge
+format_type: solo_teleprompter
+source_summary:
+  platform: douyin
+  sample_total: 5
+  sample_selected: 5
+  sample_filtered_out: 0
+  disassembled_at: '2026-12-28'
+length_policy:
+  min_chars: 650
+  target_min_chars: 700
+  target_max_chars: 850
+  max_chars: 920
+  max_sentence_chars: 25
+  max_title_chars: 19
+forbidden_identity_terms:
+- 汽车工程师板儿姐
+- 板儿姐
+stripped_risk_patterns:
+- 保录/包过类绝对化承诺
+- 站外导流违禁词
+notes: 由成熟 Skill 流水线从 5 篇高赞口播样本提炼（深度知识拆解，中位篇幅 621 字，单人口播提词器）。

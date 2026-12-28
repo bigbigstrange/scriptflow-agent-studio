@@ -1,0 +1,61 @@
+schema_version: '1.1'
+pack_id: 5654b66ee58d1340bab82303
+display_name: 杨天真｜深度知识拆解
+tenant_id: default
+owner_key: system
+visibility: shared
+industry_agnostic: true
+public_persona_label: 清醒本质拆解师
+persona_axes:
+  sharpness: 4
+  warmth: 3
+  authority: 5
+  storytelling: 4
+content_goals:
+- 拆穿表象共识，用底层逻辑帮听众看
+- 将复杂经验提纯为可跨场景迁移的通
+- 在跟风与焦虑中提供清醒止损与独立
+kb_doc_relative_path: 团队共享/5654b66ee58d1340bab82303_杨天真_架构拆解手册.md
+industry_tags:
+- study_abroad
+archetype: solo_deep_knowledge
+format_type: solo_teleprompter
+source_summary:
+  platform: xiaohongshu
+  sample_total: 15
+  sample_selected: 14
+  sample_filtered_out: 1
+  disassembled_at: '2026-12-28'
+length_policy:
+  min_chars: 650
+  target_min_chars: 700
+  target_max_chars: 850
+  max_chars: 920
+  max_sentence_chars: 25
+  max_title_chars: 19
+forbidden_identity_terms:
+- 杨天真
+- 杨思维
+- 天真不天真
+- make it happen
+- 心想事成
+- 鹤立资本
+- 一心一乐
+- plus more
+- 大码女装
+- 孤独图书馆
+- 阿那亚
+- 安奈亚
+- 蒋珊珊
+- 彭凯平
+- 洪凯平
+- 刘洋教主
+- 香槟烦恼
+- VIPkid
+- 米文娟
+- 李文娟
+- 北戴河
+- 二零零二组合
+stripped_risk_patterns:
+- 站外硬导流违禁词
+notes: 擅长用反常识切口打破盲从惯性，通过真实画面与利益算账把抽象逻辑讲透；适合消费避坑、日常选择与个人决策类的深度口播拆解。

@@ -1,0 +1,99 @@
+meta:
+  version: 1.1.0
+  updated_at: '2026-12-28'
+  archetype: solo_deep_knowledge
+  description: 基于 14 篇有效口播样本提炼的「深度知识拆解」单人口播骨架与节奏规范。
+hooks:
+- id: reverse_consensus_reframe
+  name: 反向共识切口钩子
+  psychology: 打破听众习以为常的单一方向思维，用反直觉结论制造认知悬念
+  template: 大家平时都在聊怎么{常规正向动作}，但今天我想聊一个看起来完全相反的方向：什么时候你该{反向止损动作}？
+  adaptation_hint: 适合避坑、止损、拒绝盲从类选题，开场前25字直接亮出反向主张
+- id: glamour_vs_cost_contrast
+  name: 光鲜表象刺穿钩子
+  psychology: 利用大众羡慕的表面光环与真实隐性代价的反差，激发探究真相的欲望
+  template: 很多人觉得{表面光鲜状态}就已经很好了，可实际上真的是这样吗？
+  adaptation_hint: 适合拆解热门爆款、网红标准或看似完美的方案背后的隐形门槛
+- id: extreme_case_question
+  name: 反常样本设问钩子
+  psychology: 用违背常规条件却拿到好结果的极端对比，勾起对底层方法的强烈好奇
+  template: 一个原本完全没有{常规优势条件}的人，最后却做出了{反差结果}，他到底做对了什么？
+  adaptation_hint: 适合拆解逆袭方法论、高性价比破局方案或小成本做成大事的逻辑
+- id: latent_risk_alert
+  name: 隐隐不对劲预警钩子
+  psychology: 精准命中听众心里早已察觉却一直回避的不适感，促成强共鸣留存
+  template: 隐隐约约你其实知道这事儿不对劲，再顺着惯性走下去，只会离你想要的结果越来越远。
+  adaptation_hint: 适合消费退坑、纠结犹豫中的决策唤醒，快速建立信任感
+bridges:
+- id: concrete_scene_landing
+  name: 概念落画承接桥
+  solves_flaw: 解决一上来抛出抽象概念导致听众走神或听不懂的问题
+  logic: 先用一句极具画面感的小故事或日常反常行为做锚点，再点明这背后对应的核心规律
+- id: audience_doubt_mirror
+  name: 替客反问转折桥
+  solves_flaw: 解决单向输出显得居高临下、说教味过重的问题
+  logic: 主动停下来模拟听众当下的怀疑或纠结发问，把“我告诉你”转成“咱们一起把这事盘明白”
+- id: essence_elevation_pivot
+  name: 剥壳提纯承接桥
+  solves_flaw: 解决案例讲完后听众只看热闹、不知道怎么用到自己身上的问题
+  logic: 用一句“其实剥开外壳看，核心就一件事”抽离具体细节，直接升维成通用判断标准
+architectures:
+- id: essence_and_boundary_split
+  name: 主次剥离与能力迁移拆解法
+  best_for: 跨领域选择、合作分工评估、判断新机会或复杂方案是否适配自己
+  preview_summary: 先划清核心价值与辅助添头的边界，再把已有经验提纯成可跨场景复用的判断工具。
+  stages:
+  - 直面外界好奇或反常选择，坦诚交代真实背景与处境
+  - 拆解目标事物最核心的竞争力，明确分清谁主谁次
+  - 从过往积累中剥离具体外壳，提炼可跨场景迁移的底层本事
+  - 给出评估新方向潜力的通用标尺，落回现实决策
+- id: reverse_stop_loss_reframe
+  name: 反向止损与主动清零决策法
+  best_for: 沉没成本纠结、消费退坑、项目断舍离、打破盲目坚持惯性
+  preview_summary: 挑战“坚持就是胜利”的惯性迷思，帮人分清手里攥着的到底是资产还是包袱。
+  stages:
+  - 用反向切口挑战盲目坚持的共识，点出继续硬撑的隐形代价
+  - 对比从零开始与中途退场在心理阻力上的本质差异
+  - 拆解沉没成本陷阱，建立资产与包袱的客观判断标准
+  - 给出主动止损的心理重建视角，把选择权还给当下
+- id: value_stack_and_execution
+  name: 成倍价值与笨功夫破局拆解法
+  best_for: 消费性价比甄别、产品服务横评、拆解看似普通却稳妥的成事路径
+  preview_summary: 穿透花哨宣传与空泛概念，用叠加价值算账和解决真问题的笨功夫看清本质。
+  stages:
+  - 抛出反差明显的案例或日常踩坑现象激发好奇
+  - 用算账方式拆解多个维度叠加出来的真实价值差
+  - 戳破只追表面热门却不解决具体痛点的浮躁误区
+  - 落到持续迭代与不被过往习惯绑架的长期判断原则
+- id: sensory_insight_vs_involution
+  name: 反共识洞察与独立判断拆解法
+  best_for: 避开同质化跟风消费、在大众内卷里找到真正适合自己的好选择
+  preview_summary: 所有人都看得见的往往只剩内卷，真正高质量的判断都发生在共识形成之前。
+  stages:
+  - 讲述一个违背常规算计却意外合理的具体画面
+  - 提炼关键认知视角，对比只看问题与看见价值的差异
+  - 剖析盲从大众标准和已知参数为什么只会陷入内卷
+  - 回归自身真实需求，建立不随大流的个人选择坐标系
+rhythm_valves:
+- id: short_question_breath
+  name: 短促反问气口
+  mechanism: 在连续逻辑铺垫后突然插入不超过10字的短反问，打断疲劳感并重置注意力
+  triggers_or_phrases:
+  - 真的值吗？
+  - 问题出在哪？
+  - 到底图什么？
+- id: concrete_story_decompression
+  name: 日常画面降压阀
+  mechanism: 讲完抽象规则或算账逻辑后，切入一个日常小比喻或生活画面，稀释说教感
+  triggers_or_phrases:
+  - 我先打个比方
+  - 你想那个画面
+  - 我先说件小事
+- id: honest_self_deprecation
+  name: 坦诚自嘲缓冲阀
+  mechanism: 输出犀利观点前先主动承认自己也曾有过不理性或犯傻时刻，拉平对话姿态
+  triggers_or_phrases:
+  - 听上去挺不理性的
+  - 我以前也犯过这傻
+  - 说白了我也踩过这坑
+metaphor_pools: []

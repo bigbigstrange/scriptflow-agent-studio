@@ -1,0 +1,77 @@
+meta:
+  version: 1.1.0
+  updated_at: '2026-12-28'
+  description: 深度知识拆解单人口播衔接槽、节奏微动作与书面转口语改写库。
+usage_rules:
+- 按当前句子意图自然选用，严禁机械堆砌。
+- 同一衔接词全篇最多出现 1 次，不同功能槽轮换。
+- 严格贴合我方 IP 人设分寸，严禁出现原博主姓名、身份词与专属梗。
+transition_slots:
+- slot_id: plain_truth
+  name: 直给大实话
+  purpose: 拉近距离亮核心观点
+  phrases:
+  - 讲实在的
+  - 说句大实话
+  - 说白了
+- slot_id: detail_zoom
+  name: 细节深挖
+  purpose: 引出容易被忽略的条款
+  phrases:
+  - 有一点容易看漏
+  - 再往下看一行
+  - 这儿有个细节
+- slot_id: key_mark
+  name: 划重点停顿
+  purpose: 提醒听众记住关键信息
+  phrases:
+  - 这里要划重点
+  - 先看这一条
+  - 最要紧的是这点
+- slot_id: audience_q
+  name: 替观众发问
+  purpose: 自然承接下一层逻辑
+  phrases:
+  - 你可能想问
+  - 那问题来了
+  - 听到这儿你会想
+- slot_id: concrete_calc
+  name: 具象算账
+  purpose: 用账本和例子落地
+  phrases:
+  - 咱们算笔账
+  - 拿课表来看
+  - 打个比方
+- slot_id: action_step
+  name: 落地行动
+  purpose: 自然过渡到结尾建议
+  phrases:
+  - 我的建议很简单
+  - 先从这步来
+  - 回去先看看
+cadence_moves:
+- id: move_1
+  name: 短句砸重点
+  technique: 核心结论压到 15 字以内单独成句
+  example: 说白了，先看门槛再看排名。
+- id: move_2
+  name: 自问自答提速
+  technique: 用一句听众心里的疑问承接下一层证据
+  example: 你可能想问，那均分一般怎么办？
+- id: move_3
+  name: 具体动作落点
+  technique: 结尾不喊空话，给一个 5 分钟能做完的核对动作
+  example: 回去先翻目标项目官网的必修课列表。
+written_to_oral_pairs:
+- before: 综上所述
+  after: 说白了
+- before: 值得注意的是
+  after: 有一点容易看漏
+- before: 学术含金量
+  after: 专业课硬不硬
+- before: 综合评估适配度
+  after: 拿你的成绩单逐条对课表
+- before: 存在较大不确定性
+  after: 变数不小，容易踩空
+- before: 优化资源配置
+  after: 把钱和时间花在刀刃上

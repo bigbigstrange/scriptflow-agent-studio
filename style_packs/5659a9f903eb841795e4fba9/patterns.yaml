@@ -1,0 +1,99 @@
+meta:
+  version: 1.1.0
+  updated_at: '2026-12-28'
+  archetype: solo_deep_knowledge
+  description: 基于 15 篇有效口播样本提炼的「深度知识拆解」单人口播骨架与节奏规范。
+hooks:
+- id: myth_instant_correction
+  name: 反常识直接纠偏钩
+  psychology: 利用强对比瞬间制造认知落差，打破受众既定成见引发好奇
+  template: 不是[常见误解A]，而是[本质真相B]；你以为[惯性认知]，其实[反转结论]。
+  adaptation_hint: 适合用在行业常见误区、概念混淆或消费常识纠偏选题的前两句。
+- id: shared_discomfort_empathy
+  name: 共感不适直击钩
+  psychology: 先说出受众隐约觉得不对劲却没说破的细节，快速建立同盟感
+  template: 不知道有没有人跟我一样，每次看到[常见过度包装现象]，都会觉得特别违和甚至有点不踏实。
+  adaptation_hint: 适合用在吐槽虚高溢价、劣质营销套路或行业潜规则的开篇。
+- id: solemn_expectation_setting
+  name: 降噪严肃定调钩
+  psychology: 反常规收起轻松语气，用严肃感拉高信息含金量与完播预期
+  template: 今天这条内容咱们先不嘻嘻哈哈聊表面，专门把[某个被忽视的硬核问题]掰开揉碎讲清楚。
+  adaptation_hint: 适合切入涉及切身利益、安全底线或重大避坑成本的深度拆解。
+- id: counter_intuitive_verdict
+  name: 反主流极端评价钩
+  psychology: 给出打破常规印象的极端判断，激发受众“为什么会这样”的求证欲
+  template: 这可能是表面上看起来最[反常标签]的选择，但在内行眼里，它反而是最[核心价值]的解法。
+  adaptation_hint: 适合做跨品类横评、冷门优质方案推荐或逆向决策分析。
+bridges:
+- id: surface_to_root_cause
+  name: 体感槽点转底层成因桥
+  solves_flaw: 防止开头吐槽完情绪发泄结束、后半段立不住干货逻辑
+  logic: 先承认受众的主观不适合理，再用“为什么会这样”自然引出心理机制或商业算账
+- id: expectation_flip_bridge
+  name: 预判听众答案再反转桥
+  solves_flaw: 防止长逻辑解释中段掉完播，维持单人口播的对话感
+  logic: 主动替听众说出最顺理成章的猜想，随即用真实数据或一线经验否定，切入深层拆解
+- id: jargon_to_plain_bridge
+  name: 专业词翻译人话算账桥
+  solves_flaw: 避免干货参数过多导致听众走神
+  logic: 用“说人话就是……”把复杂术语瞬间锚定到受众日常能感知的成本、时间或体感变化上
+architectures:
+- id: rapid_myth_correction
+  name: 高频纠偏连环打脸体
+  best_for: 误区密集型常识科普、破除行业刻板印象与伪概念
+  preview_summary: 用密集且干脆的是非纠偏开路，把混乱认知逐条拉回客观事实。
+  stages:
+  - 连续甩出大众最常混淆的成见并当场纠偏
+  - 点破这些误区背后是谁在获利或偷懒
+  - 用平行日常类比把评判标准拉回同一水平线
+  - 用一句话划定清晰边界完成价值收束
+- id: phenomenon_to_mechanism
+  name: 体感不适到机制溯源体
+  best_for: 消费套路拆解、服务缩水吐槽与社会行为心理分析
+  preview_summary: 从人人有感的微末不适出发，层层剥出背后的商业与人性机制。
+  stages:
+  - 抛出大多数人见过却没深究的具体违和画面
+  - 拆穿表面看似合理的借口或精致滤镜
+  - 引入底层商业逻辑或行为心理解释真实成因
+  - 给出普通人立刻能上手的三步筛选硬标准
+- id: first_principles_evaluation
+  name: 硬核验真与人话算账体
+  best_for: 大件产品评测、服务方案横评与核心指标科普
+  preview_summary: 绕开华而不实的表面参数，直奔真正决定体验的核心变量。
+  stages:
+  - 点破大家平时最容易盯错方向的常规盲区
+  - 把花哨的宣传术语直接翻译成大白话使用体感
+  - 拿出可公开核验的客观记录或硬指标做对比
+  - 锁定真正影响长期体验的关键项并提示真实短板
+- id: cost_and_tradeoff_review
+  name: 隐性代价与清醒取舍体
+  best_for: 预付套餐避坑、人生节点选择与长期性价比权衡
+  preview_summary: 撕开低价与红利标签，帮人算清时间、精力与退路的总账。
+  stages:
+  - 亮出看似划算或光鲜标签背后没人提的隐性代价
+  - 戳破商家或环境高估个人自律与抗风险能力的陷阱
+  - 结合不同阶段的真实承受力对比两种选法的结果
+  - 给出保住主动权与随时抽身底线的清醒决策原则
+rhythm_valves:
+- id: plain_speak_brake
+  name: 人话降维刹车阀
+  mechanism: 在连续输出概念或参数后，用一句接地气的大白话强行拉回日常体感，给大脑喘气
+  triggers_or_phrases:
+  - 说人话就是
+  - 讲白了就图一件事
+  - 换算到你每天的生活里就是
+- id: audience_mind_read_valve
+  name: 替观众抢答反转阀
+  mechanism: 在中段逻辑递进前主动模仿听众心理反问或抬杠，制造二次留存钩子
+  triggers_or_phrases:
+  - 我知道你在等一个肯定的答案
+  - 你是不是觉得反正也用得上
+  - 先别急，事情真就这么简单吗
+- id: micro_detail_zoom_valve
+  name: 细节显微落地阀
+  mechanism: 把宏大抽象的判断瞬间拉到肉眼可见、手感可摸的小细节上，增强真实可信度
+  triggers_or_phrases:
+  - 拿放大镜凑近了看
+  - 你去翻它的公开记录
+  - 摸上去全是坑洼
+metaphor_pools: []
