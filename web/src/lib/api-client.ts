@@ -28,6 +28,7 @@ export function markDismissedOperatorPrompt(): void {
   writeStorage(OPERATOR_SKIPPED_STORAGE_KEY, "1");
 }
 export type ApiMode = "auto" | "live" | "mock";
+export type TrafficMode = "pure_organic" | "organic_soft_hook";
 type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
@@ -91,7 +92,9 @@ export type AuditAction =
   | "sandbox_rerun"
   | "publish_rule"
   | "rollback_rule"
-  | "save_personal_rule";
+  | "save_personal_rule"
+  | "disassemble_creator"
+  | "publish_style_pack";
 export interface AuditLogRecord {
   id: string;
   has_content?: boolean;
@@ -161,11 +164,24 @@ export interface StylePackTransitionSlotMeta {
   name: string;
   phrases: string[];
 }
+export interface StylePackPersonaAxes {
+  sharpness: number;
+  warmth: number;
+  authority: number;
+  storytelling: number;
+}
 export interface StylePackMeta {
   pack_id: string;
   display_name: string;
   short_name: string;
+  public_persona_label?: string;
   tenant_id: string;
+  owner_key?: string;
+  visibility?: "personal" | "shared";
+  industry_agnostic?: boolean;
+  persona_axes?: StylePackPersonaAxes;
+  content_goals?: string[];
+  kb_doc_relative_path?: string;
   industry_tags: string[];
   archetype: "solo_deep_knowledge" | "short_sharp_pain" | "story_dialogue_reversal" | "structured_carousel_note";
   archetype_label: string;
@@ -210,6 +226,7 @@ interface TopicFields {
   target_countries?: string[];
   target_schools?: string[];
   target_audience?: string;
+  traffic_mode?: TrafficMode;
   mode?: ApiMode;
 }
 export interface PrepareHooksPayload extends TopicFields {
@@ -951,3 +968,177 @@ export const promoteAdminMemberRule = (operatorKey: string, ruleId: string) =>
     "/api/rules/admin/members/" + encodeURIComponent(operatorKey) + "/rules/" + encodeURIComponent(ruleId) + "/promote",
     "POST",
   );
+
+export interface DisassemblyFilteredSample {
+  note_id: string;
+  title: string;
+  reason: string;
+}
+export interface DisassemblyRiskFinding {
+  pattern_label: string;
+  matched_text: string;
+  sample_title: string;
+}
+export interface DisassemblySelectedSample {
+  note_id: string;
+  title: string;
+  like_count: number;
+  collect_count: number;
+  char_count: number;
+  note_url: string;
+}
+export interface DisassemblyCheckupReport {
+  creator_nickname: string;
+  platform: string;
+  skill_source_loaded?: boolean;
+  sample_total: number;
+  sample_selected: number;
+  sample_filtered_out: number;
+  transcribed_count: number;
+  asr_cache_hits: number;
+  collection_meta?: Record<string, unknown>;
+  selected_samples?: DisassemblySelectedSample[];
+  filtered_samples: DisassemblyFilteredSample[];
+  median_chars: number;
+  p25_chars: number;
+  p75_chars: number;
+  avg_sentence_chars: number;
+  recommended_archetype: StylePackMeta["archetype"];
+  recommended_archetype_label: string;
+  recommended_format_type: StylePackMeta["format_type"];
+  recommended_format_label: string;
+  archetype_scores: Record<string, number>;
+  diagnosis_reasons: string[];
+  suggested_forbidden_terms: string[];
+  stripped_risk_findings: DisassemblyRiskFinding[];
+  validation_errors: string[];
+  validation_warnings: string[];
+}
+export interface DisassemblyDraftStylePack {
+  manifest: {
+    pack_id: string;
+    display_name: string;
+    public_persona_label?: string;
+    owner_key?: string;
+    visibility?: "personal" | "shared";
+    persona_axes?: StylePackPersonaAxes;
+    content_goals?: string[];
+    archetype: StylePackMeta["archetype"];
+    format_type: StylePackMeta["format_type"];
+    notes: string;
+    forbidden_identity_terms: string[];
+    stripped_risk_patterns: string[];
+    length_policy: StylePackLengthPolicy;
+  };
+  patterns: {
+    hooks?: { id: string; name: string; psychology: string; template: string; adaptation_hint: string }[];
+    bridges?: { id: string; name: string; solves_flaw: string; logic: string }[];
+    architectures: {
+      id: string;
+      name: string;
+      best_for: string;
+      preview_summary: string;
+      stages: string[];
+    }[];
+    rhythm_valves?: { id: string; name: string; mechanism: string; triggers_or_phrases: string[] }[];
+  };
+  oral_bank?: {
+    transition_slots?: { slot_id: string; name: string; purpose: string; phrases: string[] }[];
+    written_to_oral_pairs?: { before: string; after: string }[];
+  };
+  golden_anchors?: {
+    anchors?: { anchor_id: string; title: string; architecture_id: string; body: string }[];
+  };
+}
+export interface DisassemblyJobRecord {
+  job_id: string;
+  created_at: string;
+  updated_at: string;
+  created_by: string;
+  owner_key?: string;
+  visibility?: "personal" | "shared";
+  source_adapter: string;
+  mode_used: string;
+  status: "queued" | "collecting" | "transcribing" | "diagnosing" | "extracting" | "awaiting_confirmation" | "published" | "error";
+  stage: string;
+  progress_percent: number;
+  creator_nickname: string;
+  profile_url: string;
+  requested_limit?: number;
+  sort_by?: "likes" | "engagement";
+  preferred_format_type: StylePackMeta["format_type"];
+  error?: string | null;
+  checkup?: DisassemblyCheckupReport | null;
+  draft_pack?: DisassemblyDraftStylePack | null;
+  published_pack_id?: string | null;
+  published_handbook_path?: string | null;
+  published_at?: string | null;
+}
+export interface CreatorHandbookSummary {
+  pack_id: string;
+  display_name: string;
+  public_persona_label: string;
+  archetype_label: string;
+  owner_key: string;
+  visibility: "personal" | "shared";
+  relative_path: string;
+  updated_at: string;
+  size_bytes: number;
+}
+export interface CreatorHandbookDetail {
+  pack_id: string;
+  display_name: string;
+  public_persona_label: string;
+  visibility: "personal" | "shared";
+  owner_key: string;
+  relative_path: string;
+  markdown: string;
+}
+
+export const fetchDisassemblyJobs = () =>
+  json<{
+    jobs: DisassemblyJobRecord[];
+    asr_queue: { max_workers: number; pending_tasks: number; cache_dir: string; cached_transcripts: number };
+    socialdatax_configured: boolean;
+  }>("/api/disassembly/jobs");
+export const pollDisassemblyJob = (jobId: string) =>
+  json<DisassemblyJobRecord>("/api/disassembly/jobs/" + encodeURIComponent(jobId));
+export const startDisassemblyFromUrl = (payload: {
+  profile_url: string;
+  limit?: number;
+  sort_by?: "likes" | "engagement";
+  creator_nickname?: string;
+  visibility?: "personal" | "shared";
+  mode?: ApiMode;
+}) => json<DisassemblyJobRecord>("/api/disassembly/jobs/from-url", "POST", payload);
+export const publishDisassemblyJob = (
+  jobId: string,
+  overrides: {
+    pack_id?: string;
+    display_name?: string;
+    public_persona_label?: string;
+    archetype?: StylePackMeta["archetype"];
+    visibility?: "personal" | "shared";
+    notes?: string;
+    forbidden_identity_terms?: string[];
+    selected_architecture_ids?: string[];
+    content_goals?: string[];
+    overwrite?: boolean;
+  },
+) =>
+  json<{ job: DisassemblyJobRecord; style_pack: StylePackMeta; handbook_path?: string; style_packs: StylePackMeta[] }>(
+    "/api/disassembly/jobs/" + encodeURIComponent(jobId) + "/publish",
+    "POST",
+    overrides,
+  );
+export const deleteDisassemblyJob = (jobId: string) =>
+  json<{ deleted: boolean; job_id: string }>("/api/disassembly/jobs/" + encodeURIComponent(jobId), "DELETE");
+export const deleteStylePack = (packId: string) =>
+  json<{ deleted: boolean; pack_id: string; style_packs: StylePackMeta[] }>(
+    "/api/style-packs/" + encodeURIComponent(packId),
+    "DELETE",
+  );
+export const fetchCreatorHandbooks = () =>
+  json<{ handbooks: CreatorHandbookSummary[] }>("/api/disassembly/handbooks");
+export const readCreatorHandbook = (packId: string) =>
+  json<CreatorHandbookDetail>("/api/disassembly/handbooks/" + encodeURIComponent(packId));

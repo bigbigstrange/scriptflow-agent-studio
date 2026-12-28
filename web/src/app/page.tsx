@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AuditLogView } from "@/components/audit-log-view";
 import { AuthLoginCard } from "@/components/auth-login-card";
 import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
+import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
@@ -488,6 +489,10 @@ export default function WorkbenchPage() {
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
+    {activePage === "disassembly" && <DisassemblyStudioView stylePacks={stylePacks}
+      apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
+      onUseStylePack={() => { setActivePage("create"); }}
+      onNotify={notify} />}
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}

@@ -36,6 +36,7 @@ AuditAction = Literal[
     "generate_script", "revise_script", "save_script", "delete_script",
     "export_docx", "upload_kb",
     "extract_rule", "sandbox_rerun", "publish_rule", "rollback_rule", "save_personal_rule",
+    "disassemble_creator", "publish_style_pack",
 ]
 ACTION_LABELS = {
     "generate_script": "生成文稿",
@@ -49,6 +50,8 @@ ACTION_LABELS = {
     "publish_rule": "发布规则",
     "rollback_rule": "回滚规则",
     "save_personal_rule": "保存个人偏好",
+    "disassemble_creator": "拆解对标博主",
+    "publish_style_pack": "上线博主风格包",
 }
 
 

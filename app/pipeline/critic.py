@@ -46,6 +46,12 @@ _MAGNET_PROMISE = re.compile(
     r"(?:(?:整理好了|汇总好了|准备好了|免费领|评论区领|评论区回复.{0,12}发).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板))"
     r"|(?:(?:把|一份).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板).{0,8}(?:整理好了|汇总好了|准备好了|发给你|送给你))"
 )
+_PURE_ORGANIC_CTA_LEAK = re.compile(
+    r"(?:私信(?:发我|问我|告诉我|找我|聊|评估|咨询|领)|"
+    r"(?:发我|私信我).{0,12}(?:背景|均分|预算|专业|成绩|院校|情况)|"
+    r"评论区(?:留一下|留言|报一下|发一下|扣|问我|聊聊)|"
+    r"帮你(?:做一次|做个)?(?:背景评估|定校诊断|文书把关|划掉坑|排掉风险|把把关|算清楚))"
+)
 
 
 def _compact(text: str) -> str:
@@ -217,7 +223,7 @@ def _check_style(check: _Check, draft: ScriptDraftInput, metrics: ScriptMetrics,
 
 
 def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: ScriptMetrics,
-                 kb: KnowledgeBase) -> None:
+                 kb: KnowledgeBase, *, traffic_mode: str | None = None) -> None:
     compliance = kb.style_and_redlines.xiaohongshu_compliance
     if metrics.xhs_hard_ban_hits:
         check.add("XHS_HARD_BAN_WORD_HIT", "标题或正文命中公域禁词。",
@@ -267,6 +273,15 @@ def _check_facts(check: _Check, draft: ScriptDraftInput, text: str, metrics: Scr
         if _PROMOTION.search(sentence):
             check.add("STANCE_CONTRADICTION", "促销话术与账号立场冲突。", sentence,
                       kb.persona_and_cases.persona.stance_consistency.free_ipad_promo_policy)
+    if traffic_mode == "pure_organic":
+        tail_chunk = draft.body[-140:] if len(draft.body) > 140 else draft.body
+        if cta_match := _PURE_ORGANIC_CTA_LEAK.search(tail_chunk):
+            check.add(
+                "PURE_ORGANIC_HOOK_LEAK",
+                "当前为「纯自然流（无钩子）」模式，但结尾残留了私信/评论区引流或业务推销话术。",
+                cta_match.group(),
+                "删去结尾的私信/评论引导与服务推销，改用一句贴题观点定音、情绪留白或反转金句自然收尾。",
+            )
 
 
 class ScriptCritic:
@@ -276,7 +291,8 @@ class ScriptCritic:
         self.style_pack = style_pack
 
     def evaluate(self, draft: ScriptDraftInput, semantic_judgment: SemanticJudgment | None = None,
-                 rule_bundle=None, style_pack: StylePack | None = None) -> CriticReport:
+                 rule_bundle=None, style_pack: StylePack | None = None,
+                 traffic_mode: str | None = None) -> CriticReport:
         active_bundle = rule_bundle if rule_bundle is not None else self.rule_bundle
         active_pack = style_pack if style_pack is not None else self.style_pack
         style = self.kb.style_and_redlines
@@ -322,7 +338,8 @@ class ScriptCritic:
                      style.ai_stage_direction_ban_phrases,
                      active_slots,
                      rule_bundle=active_bundle, style_pack=active_pack)
-        _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb)
+        _check_facts(checks["fact_grounding_and_compliance"], draft, text, metrics, self.kb,
+                     traffic_mode=traffic_mode)
 
         cards = [check.scorecard() for check in checks.values()]
         violations = [violation for card in cards for violation in card.violations]
@@ -337,5 +354,7 @@ class ScriptCritic:
 
 def evaluate_script(draft: ScriptDraftInput, kb: KnowledgeBase | None = None,
                     semantic_judgment: SemanticJudgment | None = None, rule_bundle=None,
-                    style_pack: StylePack | None = None) -> CriticReport:
-    return ScriptCritic(kb, rule_bundle=rule_bundle, style_pack=style_pack).evaluate(draft, semantic_judgment)
+                    style_pack: StylePack | None = None, traffic_mode: str | None = None) -> CriticReport:
+    return ScriptCritic(kb, rule_bundle=rule_bundle, style_pack=style_pack).evaluate(
+        draft, semantic_judgment, traffic_mode=traffic_mode
+    )

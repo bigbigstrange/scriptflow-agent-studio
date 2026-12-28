@@ -29,6 +29,9 @@ from app.audit_store import (
     ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
     extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
+from app.disassembly_studio import (
+    DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
+)
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
@@ -39,7 +42,7 @@ from app.pipeline.cost_tracker import UsageTracker
 from app.pipeline.critic import ScriptCritic, evaluate_script
 from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.pipeline.engine import ScriptPipelineEngine
-from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest
+from app.pipeline.models import HookOption, HookOptionId, MergedResearchBundle, RouterOutput, TopicRequest, TrafficMode
 from app.pipeline.providers import (
     AgyScriptProvider, DEFAULT_AGY_MODEL, DeterministicMockScriptProvider, GeminiScriptProvider,
     resolve_agy_binary, resolve_llm_provider_name,
@@ -90,6 +93,7 @@ class TopicFields(BaseModel):
     target_countries: list[str] = Field(default_factory=list)
     target_schools: list[str] = Field(default_factory=list)
     target_audience: str = "留学申请学生及家长"
+    traffic_mode: TrafficMode = "pure_organic"
     mode: Mode = "auto"
 
 
@@ -207,6 +211,16 @@ class Check(BaseModel):
     title: str = ""
     body: str
     style_pack_id: str | None = None
+    traffic_mode: TrafficMode | None = None
+
+
+class DisassemblyFromUrlPayload(BaseModel):
+    profile_url: str = Field(min_length=4, max_length=600)
+    limit: int = Field(default=20, ge=1, le=100)
+    sort_by: Literal["likes", "engagement"] = "likes"
+    creator_nickname: str = ""
+    visibility: Literal["personal", "shared"] = "personal"
+    mode: Mode = "auto"
 
 
 class Export(BaseModel):
@@ -613,7 +627,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                hot_news_fetcher: HotNewsFetcher | None = None,
                mcp_guard_path: Path | None = None,
                mcp_guard: McpCostGuard | None = None,
-               style_packs_dir: Path | None = None) -> FastAPI:
+               style_packs_dir: Path | None = None,
+               disassembly_jobs_path: Path | None = None,
+               creator_kb_dir: Path | None = None,
+               asr_cache_dir: Path | None = None,
+               socialdatax_collector_factory: Any = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
     @asynccontextmanager
@@ -641,6 +659,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     )
     kb: KnowledgeBase = load_knowledge_base()
     style_pack_registry = StylePackRegistry(style_packs_dir)
+    disassembly_studio = DisassemblyStudioManager(
+        registry=style_pack_registry,
+        jobs_path=disassembly_jobs_path,
+        creator_kb_dir=creator_kb_dir,
+        asr_service=FunASRQueueService(asr_cache_dir),
+        collector_factory=socialdatax_collector_factory,
+    )
     repo = LocalKBRepository(kb_dir)
     countries = kb.facts.countries
     arch_names = {a.id: a.name for a in kb.xiaolin.architectures}
@@ -843,17 +868,165 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         return hot_news_store.refresh_today_feed().model_dump()
 
     @api.get("/api/style-packs")
-    def list_style_packs():
-        packs = style_pack_registry.list_packs()
+    def list_style_packs(request: Request):
+        actor = extract_actor(request, accounts)
+        packs = style_pack_registry.list_packs(
+            operator_key=_operator_key(actor),
+            is_admin=actor.is_admin,
+        )
         return {
             "default_pack_id": DEFAULT_STYLE_PACK_ID,
             "style_packs": [pack.to_api_summary() for pack in packs],
         }
 
+    def require_disassembly_actor(request: Request) -> ActorContext:
+        actor = extract_actor(request, accounts)
+        if accounts.has_accounts() and not actor.is_admin and not actor.authenticated_member:
+            raise HTTPException(401, "请先登录账号后再使用对标博主拆解功能")
+        return actor
+
+    @api.delete("/api/style-packs/{pack_id}")
+    def delete_style_pack_endpoint(pack_id: str, request: Request):
+        actor = require_disassembly_actor(request)
+        op_key = _operator_key(actor)
+        started = time.perf_counter()
+        try:
+            deleted = disassembly_studio.delete_style_pack(pack_id, operator_key=op_key, is_admin=actor.is_admin)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not deleted:
+            raise HTTPException(404, f"找不到风格包：{pack_id}")
+        log_action(actor, "publish_style_pack", started, title=f"下线风格包：{pack_id}", detail="delete_style_pack")
+        return {
+            "deleted": True,
+            "pack_id": pack_id,
+            "style_packs": [
+                p.to_api_summary()
+                for p in style_pack_registry.list_packs(operator_key=op_key, is_admin=actor.is_admin)
+            ],
+        }
+
+    @api.get("/api/disassembly/handbooks")
+    def list_creator_handbooks(request: Request):
+        actor = require_disassembly_actor(request)
+        items = disassembly_studio.list_handbooks(operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        return {"handbooks": [item.model_dump(mode="json") for item in items]}
+
+    @api.get("/api/disassembly/handbooks/{pack_id}")
+    def read_creator_handbook(pack_id: str, request: Request):
+        actor = require_disassembly_actor(request)
+        try:
+            return disassembly_studio.read_handbook(pack_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+
+    @api.get("/api/disassembly/jobs")
+    def list_disassembly_jobs(request: Request):
+        actor = require_disassembly_actor(request)
+        jobs = disassembly_studio.list_jobs(operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        return {
+            "jobs": [job.model_dump(mode="json") for job in jobs],
+            "asr_queue": disassembly_studio.asr_service.status(),
+            "socialdatax_configured": bool(os.getenv("SOCIALDATAX_API_KEY", "").strip()),
+        }
+
+    @api.get("/api/disassembly/jobs/{job_id}")
+    def get_disassembly_job(job_id: str, request: Request):
+        actor = require_disassembly_actor(request)
+        job = disassembly_studio.get_job(job_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        if job is None:
+            raise HTTPException(404, "找不到该拆解任务")
+        return job.model_dump(mode="json")
+
+    @api.post("/api/disassembly/jobs/from-url")
+    def start_disassembly_from_url(inputs: DisassemblyFromUrlPayload, request: Request):
+        started = time.perf_counter()
+        actor = require_disassembly_actor(request)
+        op_key = _operator_key(actor)
+        resolved_mode = _mode(inputs.mode)
+        effective_visibility: Literal["personal", "shared"] = (
+            "shared" if (actor.is_admin and inputs.visibility == "shared") else "personal"
+        )
+        try:
+            job = disassembly_studio.start_url_job(
+                profile_url=inputs.profile_url,
+                limit=inputs.limit,
+                sort_by=inputs.sort_by,
+                creator_nickname=inputs.creator_nickname,
+                created_by=actor.operator_name or actor.username or "成员",
+                owner_key=op_key,
+                visibility=effective_visibility,
+                mode=resolved_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(
+            actor, "disassemble_creator", started,
+            title=f"链接拆解博主：{job.creator_nickname}",
+            detail=f"url={job.profile_url[:80]} | limit={inputs.limit} | sort={inputs.sort_by} | visibility={effective_visibility}",
+        )
+        return job.model_dump(mode="json")
+
+    @api.post("/api/disassembly/jobs/{job_id}/publish")
+    def publish_disassembly_job(job_id: str, overrides: PublishStylePackOverrides, request: Request):
+        started = time.perf_counter()
+        actor = require_disassembly_actor(request)
+        op_key = _operator_key(actor)
+        try:
+            job, pack = disassembly_studio.publish_job(
+                job_id,
+                overrides,
+                operator_key=op_key,
+                is_admin=actor.is_admin,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        log_action(
+            actor, "publish_style_pack", started,
+            title=f"保存博主风格与知识库：{pack.display_name}",
+            detail=f"pack_id={pack.pack_id} | visibility={pack.manifest.visibility} | handbook={pack.manifest.kb_doc_relative_path}",
+        )
+        return {
+            "job": job.model_dump(mode="json"),
+            "style_pack": pack.to_api_summary(),
+            "handbook_path": pack.manifest.kb_doc_relative_path,
+            "style_packs": [
+                p.to_api_summary()
+                for p in style_pack_registry.list_packs(operator_key=op_key, is_admin=actor.is_admin)
+            ],
+        }
+
+    @api.delete("/api/disassembly/jobs/{job_id}")
+    def delete_disassembly_job(job_id: str, request: Request):
+        actor = require_disassembly_actor(request)
+        try:
+            deleted = disassembly_studio.delete_job(
+                job_id,
+                operator_key=_operator_key(actor),
+                is_admin=actor.is_admin,
+            )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        if not deleted:
+            raise HTTPException(404, "找不到该拆解任务")
+        return {"deleted": True, "job_id": job_id}
+
     @api.get("/api/meta")
-    def meta():
+    def meta(request: Request):
+        actor = extract_actor(request, accounts)
         active_rules = rule_store.load()
-        packs = style_pack_registry.list_packs()
+        packs = style_pack_registry.list_packs(
+            operator_key=_operator_key(actor),
+            is_admin=actor.is_admin,
+        )
         return dict(
             countries=[dict(id=c.country_code, name=c.name_zh, schools=[
                 dict(id=u.school_id, name=u.name_zh, official_domains=u.official_domains,
@@ -1482,6 +1655,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         hot_news_context: HotNewsContext | None,
         mode: Mode,
         style_pack_id: str | None = None,
+        traffic_mode: TrafficMode = "pure_organic",
         on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
@@ -1541,6 +1715,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         preferred_architecture=unique_archs[0],
                         style_profile_id=style_profile_id,
                         style_pack_id=pack.pack_id,
+                        traffic_mode=traffic_mode,
                         hot_news_context=hot_news_context,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
@@ -1591,6 +1766,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     preferred_architecture=item.architecture_id,
                     style_profile_id=style_profile_id,
                     style_pack_id=pack.pack_id,
+                    traffic_mode=traffic_mode,
                     hot_news_context=hot_news_context,
                 )
                 result = engine.run_direct(
@@ -1655,6 +1831,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             target_audience=inputs.target_audience,
             style_profile_id=inputs.style_profile_id,
             style_pack_id=inputs.style_pack_id,
+            traffic_mode=inputs.traffic_mode,
             hot_news_context=inputs.hot_news_context,
             mode=inputs.mode,
         )
@@ -1756,7 +1933,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                        target_schools=inputs.target_schools, target_audience=inputs.target_audience,
                                        preferred_architecture=inputs.architecture_id,
                                        style_profile_id=inputs.style_profile_id,
-                                       style_pack_id=pack.pack_id)
+                                       style_pack_id=pack.pack_id,
+                                       traffic_mode=inputs.traffic_mode)
                 research, router = engine.prepare_hooks(topic_request)
                 session = Session(mode, topic_request, research, router,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
@@ -1775,7 +1953,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     official_findings=_findings(session),
-                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(final, style_pack=pack))
+                    critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(
+                        final, style_pack=pack, traffic_mode=session.request.traffic_mode
+                    ))
 
     @api.post("/api/rewrite-paragraph")
     def rewrite(inputs: Rewrite, request: Request):
@@ -1802,6 +1982,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             kb,
             rule_bundle=rule_store.load(),
             style_pack=pack,
+            traffic_mode=inputs.traffic_mode,
         )
 
     @api.post("/api/export/docx")

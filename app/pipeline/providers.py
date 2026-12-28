@@ -101,16 +101,34 @@ def _local_kb_facts(research: MergedResearchBundle) -> str:
     ], ensure_ascii=False)
 
 
-def _golden_benchmark_lines(kb: KnowledgeBase) -> list[str]:
-    benchmarks = kb.golden_benchmarks
+def _traffic_mode_ending_lines(traffic_mode: str = "pure_organic") -> list[str]:
+    if traffic_mode == "organic_soft_hook":
+        return [
+            "【视频流量模式：第 2 类·自然流（轻互动软钩子）】坚持一题一收尾，正文前 95% 保持纯粹自然流干货口吻，严禁堆砌公司服务清单或硬广推销；"
+            "仅在最后 1 句（≤25 字）紧扣本篇核心卡点顺嘴轻带互动（例如“有什么拿不准的，可以评论区聊聊或私信问我”），绝不套万能留资模板。",
+        ]
     return [
+        "【视频流量模式：第 1 类·纯自然流（无钩子）】坚持一题一收尾，全篇纯粹输出干货、观点洞察或案例复盘，"
+        "严禁在结尾出现任何“私信我/发我背景/评论区报/帮你评估/定校诊断/找我聊聊”等引流或业务推销话术；"
+        "最后 1–2 句直接用贴题观点定音、情绪留白或反转金句干脆收刀。",
+    ]
+
+
+def _golden_benchmark_lines(kb: KnowledgeBase, *, traffic_mode: str = "pure_organic") -> list[str]:
+    benchmarks = kb.golden_benchmarks
+    lines = [
         *benchmarks.anti_cliche_rules,
         "正文严格控制在 720-820 字，硬上限 850 字，案例讲清背景与结果，不塞与选题无关的政策条目。",
-        "一题一收尾。以下标杆仅示范怎样从核心纠结点写到私信动作：",
-        *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
-          for item in benchmarks.topic_specific_ending_examples),
-        benchmarks.ending_anti_copy_rule,
+        *_traffic_mode_ending_lines(traffic_mode),
     ]
+    if traffic_mode == "organic_soft_hook":
+        lines.extend([
+            "如需末尾 1 句轻互动，仅借鉴以下卡点切入思路并压缩为 1 句自然口语，严禁照抄或堆砌推销：",
+            *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
+              for item in benchmarks.topic_specific_ending_examples),
+            benchmarks.ending_anti_copy_rule,
+        ])
+    return lines
 
 
 def _resolve_style_pack(request: TopicRequest | None = None, style_pack: StylePack | None = None) -> StylePack:
@@ -182,20 +200,28 @@ def _select_pack_oral_style_block(style_pack: StylePack, seed_text: str) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
-def _pack_golden_benchmark_lines(style_pack: StylePack, topic: str = "") -> list[str]:
+def _pack_golden_benchmark_lines(
+    style_pack: StylePack, topic: str = "", *, traffic_mode: str = "pure_organic"
+) -> list[str]:
     lp = style_pack.manifest.length_policy
     ga = style_pack.golden_anchors
     lines = [
         *ga.anti_cliche_rules,
         f"正文严格控制在 {lp.target_min_chars}–{lp.target_max_chars} 字（硬边界 {lp.min_chars}–{lp.max_chars} 字），单句建议 ≤ {lp.max_sentence_chars} 字，标题严格 ≤ {lp.max_title_chars} 字。",
-        "一题一收尾。以下示范仅展示该风格如何紧扣决策卡点收口：",
-        *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
-          for item in ga.topic_specific_ending_examples),
-        ga.ending_anti_copy_rule,
+        *_traffic_mode_ending_lines(traffic_mode),
     ]
+    if traffic_mode == "organic_soft_hook" and ga.topic_specific_ending_examples:
+        lines.extend([
+            "以下示例仅供自然流轻互动收尾参考（只留 1 句轻互动，严禁照抄或写成硬广）：",
+            *(f"{item.topic_type}（{item.decision_point}）：{item.ending_example}"
+              for item in ga.topic_specific_ending_examples),
+            ga.ending_anti_copy_rule,
+        ])
+    elif ga.ending_anti_copy_rule:
+        lines.append("收尾防照抄：紧扣本篇核心洞察用 1–2 句纯观点/金句自然收束，严禁带任何私信或评论区留资句。")
     for anchor in style_pack.select_golden_anchors(topic, limit=2):
         lines.append(
-            f"【本风格包黄金示范稿（只学语感、篇幅与节奏，严禁照抄内容与案例）】\n{anchor.title}\n{anchor.body}"
+            f"【本风格包黄金示范稿（只学语感、篇幅与节奏，严禁照抄内容、案例或与当前流量模式不符的结尾）】\n{anchor.title}\n{anchor.body}"
         )
     return lines
 
@@ -259,6 +285,8 @@ def _format_dynamic_rules_block(
     architecture_id: str | None = None,
     style_profile_id: str | None = None,
     operator_key: str = "",
+    include_numeric_summary: bool = True,
+    include_style_profile: bool = True,
 ) -> str:
     selected = select_prompt_rules(
         rule_bundle,
@@ -267,12 +295,18 @@ def _format_dynamic_rules_block(
         style_profile_id=style_profile_id,
         operator_key=operator_key,
     )
-    sections = [
-        "【V1.4 Python 固化写稿硬规则（全部严格执行）】\n" + "\n".join(
-            f"- {rule}" for rule in selected["l1_lines"]
+    l1_lines = list(selected["l1_lines"])
+    if not include_numeric_summary and selected.get("numeric_summary") and l1_lines:
+        if l1_lines[0] == selected["numeric_summary"]:
+            l1_lines = l1_lines[1:]
+    sections = []
+    if l1_lines:
+        sections.append(
+            "【V1.4 Python 固化写稿硬规则（全部严格执行）】\n" + "\n".join(
+                f"- {rule}" for rule in l1_lines
+            )
         )
-    ]
-    if selected["l2_lines"]:
+    if include_style_profile and selected["l2_lines"]:
         profile_label = selected["style_profile_name"] or "选定风格包"
         sections.append(
             f"【当前选用语气风格包：{profile_label}（仅按本风格包定调，不混用其他风格）】\n"
@@ -289,7 +323,7 @@ def _format_dynamic_rules_block(
 def build_writer_system_prompt(
     kb: KnowledgeBase, research: MergedResearchBundle, selected_architecture_id: str | None = None,
     *, rule_bundle=None, style_profile_id: str | None = None, operator_key: str = "",
-    style_pack: StylePack | None = None,
+    style_pack: StylePack | None = None, traffic_mode: str = "pure_organic",
 ) -> str:
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
@@ -328,14 +362,20 @@ def build_writer_system_prompt(
                 _local_kb_facts(research),
             ])
         lines.extend([
-            "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
-            "公司合规结尾服务与私信钩子参考：" + json.dumps(
-                [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
+            _format_dynamic_rules_block(
+                rule_bundle,
+                country_codes=research.country_codes,
+                architecture_id=selected_architecture_id,
+                style_profile_id=style_profile_id,
+                operator_key=operator_key,
+                include_numeric_summary=False,
+                include_style_profile=False,
             ),
-            *_pack_golden_benchmark_lines(style_pack, research.topic),
-            "只引用下列真实案例，严禁自行编造未列出的虚构学生个案；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
+            "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
+            *_pack_golden_benchmark_lines(style_pack, research.topic, traffic_mode=traffic_mode),
+            "只引用下列真实案例，严禁自行编造未列出的虚构学生个案；严禁在结尾承诺送未落地的表格或资料包。",
             *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
-            *(m_item.model_dump_json() for m_item in deliverable_magnets),
+            *(m_item.model_dump_json() for m_item in deliverable_magnets if traffic_mode == "organic_soft_hook"),
         ])
         return "\n".join(lines)
 
@@ -350,7 +390,7 @@ def build_writer_system_prompt(
         "【比喻按需使用 & 语气张弛交叉】案例和数据本身够直观时直接讲人话，不硬凑比喻。语气上让犀利偏硬的评判句（如“真不是这样！”“招生官一眼就能看穿！”）与资深顾问聊天的笃定温和语气交叉出现，有张有弛；严禁使用“我跟你说哈”“没关系哈”“听起来有点抽象”等油腻尬演口癖。",
         "【本硕口径与数据出处严谨（内部护栏，不无端念出）】同一条稿件不把美本标化（如SAT）与申硕背景无过渡硬混；仅在确实涉及跨学段对比时才点明，纯申硕稿严禁突兀念出“美本看SAT”，纯美本稿严禁突兀念出“申硕看GRE”；严格区分校方/政府公开数据与行业往季录取样本，且检索到的本地知识库素材只选用与本段有直接因果关系的事实，严禁为了凑素材硬塞跑题的回报率或无关数据。",
         "【自然呼吸口播与去 AI 感】正文严格控制在 720-820 字（硬上限 850 字，全文 4-5 个自然段），严禁写超 850 字，长短句自然顺口，拒绝机械碎片电报体，像真人顾问面对镜头聊天，避免书面分析腔和三段式排比。禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局”和小红书违禁硬广词。",
-        "【极简差异化服务结尾与私信留资】结尾控制在 2-3 句以内，做到一题一收尾（紧扣本篇核心纠结点定制私信动作，不套同一句万能模板），直接衔接公司真实留学服务并自然引导私信留资。仅当下方列出了已交付现货资料时才可提对应资料表，否则严禁承诺送任何未落地的表格或清单。",
+        "【自然流结尾控制（严格按当前流量模式执行）】" + " ".join(_traffic_mode_ending_lines(traffic_mode)),
         f"李颖博士固定称谓与履历锚点：统一以“老师 / 李颖博士”（{persona.years_experience}年经验，高端留学规划）出镜，严禁自称“学姐/学长”；履历锚点为{'、'.join(persona.academic_credentials)}（浙大保送、NTU全奖硕、Vandy全奖博），不必背诵完整履历，也不要每篇都在前 4 句机械硬塞“我做高端留学规划9年”，可按语境自然带出经验或融进案例里，避免连看几条套路化。",
         "写法隔离：严禁出现 Bonjour、笨猪、关注李博士获得更多留学干货、免费送iPad、推荐商业预科。",
         "执行 official_live_overrides_local。已核验最新官网事实：" + _official_facts(research),
@@ -374,13 +414,10 @@ def build_writer_system_prompt(
         ),
         "4+1 出厂红线：" + "\n".join(r.pass_criteria for r in style.four_plus_one_redlines),
         "小红书违禁词及公域要求：" + style.xiaohongshu_compliance.model_dump_json(),
-        "公司合规结尾服务与私信钩子参考：" + json.dumps(
-            [cta.model_dump() for cta in style.service_cta_catalog], ensure_ascii=False,
-        ),
-        *_golden_benchmark_lines(kb),
-        "只引用下列真实案例，严禁自行编造“去年有个XX同学”等未列出的虚构学生个案（无匹配案例时改用“打个比方/假设有两位同学”说明）；下方未列出已交付现货资料时，禁止在结尾承诺送表格或资料包。",
+        *_golden_benchmark_lines(kb, traffic_mode=traffic_mode),
+        "只引用下列真实案例，严禁自行编造“去年有个XX同学”等未列出的虚构学生个案（无匹配案例时改用“打个比方/假设有两位同学”说明）；严禁在结尾承诺送未落地的表格或资料包。",
         *(c.model_dump_json() for c in kb.get_cases() if c.case_id in research.matched_case_ids),
-        *(m.model_dump_json() for m in deliverable_magnets),
+        *(m.model_dump_json() for m in deliverable_magnets if traffic_mode == "organic_soft_hook"),
         *(i.model_dump_json(exclude={"recommended_architecture"} if selected_architecture_id else None)
           for i in kb.get_contrarian_insights() if i.insight_id in research.matched_insight_ids),
     ])
@@ -802,6 +839,7 @@ class AgyScriptProvider:
                 style_profile_id=request.style_profile_id or self.style_profile_id,
                 operator_key=self.operator_key,
                 style_pack=pack,
+                traffic_mode=request.traffic_mode,
             )
             hook = outline.selected_hook
             hot_news_block = format_hot_news_bridge_prompt(request.hot_news_context)
@@ -859,7 +897,7 @@ class AgyScriptProvider:
             "- 口径严谨（仅作防写混内部护栏，不要机械念进正文）：纯申硕稿绝不突兀念出“美本看SAT”，纯美本稿绝不突兀念出“申硕看GRE”；仅在真涉及跨学段对比时再交代，且严格区分校方/政府公开数据与往季录取样本。\n"
             f"- 立场与合规底线：{persona.stance_consistency.commercial_foundation_programs}；{persona.stance_consistency.free_ipad_promo_policy}；"
             "严禁小红书硬广导流禁词（" + "、".join(style.xiaohongshu_compliance.hard_ban_words[:14]) + "等）及旧稿隔离词（Bonjour、笨猪、关注李博士获得更多留学干货）。\n"
-            "- 结尾 2–3 句（一题一收尾）：紧扣本篇具体决策卡点写专属私信引导（背景评估/定校诊断/先修课或文书把关），绝不套万能模板。\n"
+            "- 结尾要求：" + " ".join(_traffic_mode_ending_lines(request.traffic_mode)) + "\n"
             f"- 已交付现货资料（为空则严禁承诺送任何表格、清单或资料包）：{json.dumps([m.model_dump() for m in deliverable_magnets], ensure_ascii=False)}\n"
             "- 输出格式：body 字段必须是逐句断行的纯口播逐字稿文本（自然分段间空一行），绝不能在 body 字符串里再嵌套 JSON！",
         ]
@@ -879,7 +917,7 @@ class AgyScriptProvider:
                 )
             )
         prompt_parts.append(f"【本篇完整单线大纲参考（防止上下文遗忘，严格据此写终稿）】\n{outline.model_dump_json()}")
-        prompt_parts.extend(_golden_benchmark_lines(kb))
+        prompt_parts.extend(_golden_benchmark_lines(kb, traffic_mode=request.traffic_mode))
         prompt = "\n\n".join(prompt_parts)
         draft = self._run(
             prompt, ScriptDraftInput, continue_conversation=bool(self.conversation_id), stage_tag="step3_final_draft"
@@ -1054,6 +1092,7 @@ class GeminiScriptProvider:
                     style_profile_id=request.style_profile_id or self.style_profile_id,
                     operator_key=self.operator_key,
                     style_pack=_resolve_style_pack(request, self.style_pack),
+                    traffic_mode=request.traffic_mode,
                 ),
                 thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
@@ -1277,11 +1316,18 @@ class DeterministicMockScriptProvider:
                            target_emotion=("好奇", "焦虑", "恍然大悟", "安心")[min(i, 3)])
             for i, stage in enumerate(arch.stages)
         ]
-        ending = (
-            "背景和预算私信发我，我直接帮你把坑划掉。" if pack.manifest.archetype == "short_sharp_pain"
-            else "前期把规则核对透，把你的基本情况私信发我，咱们提前把风险排掉。" if pack.manifest.archetype == "story_dialogue_reversal"
-            else ("拿工具表逐条核对适用条件。" if router.recommended_magnet_id else "回到官网核对项目与年份。")
-        )
+        if request.traffic_mode == "organic_soft_hook":
+            ending = (
+                "预算和选专业拿不准的，评论区聊聊，或者私信问我都行。" if pack.manifest.archetype == "short_sharp_pain"
+                else "如果正好卡在这一步拿不准，可以在评论区问我，或者私信聊聊。" if pack.manifest.archetype == "story_dialogue_reversal"
+                else "如果对适用范围还有拿不准的地方，可以评论区聊聊或私信问我。"
+            )
+        else:
+            ending = (
+                "记住，花钱是为了给自己买出路，不是为了给面子买单。" if pack.manifest.archetype == "short_sharp_pain"
+                else "前期把规则核对透，少一点想当然的假设，结果自然稳很多。" if pack.manifest.archetype == "story_dialogue_reversal"
+                else "先把官网当年条款和适用范围核对透，比盲目焦虑有用得多。"
+            )
         return ScriptOutline(
             architecture_id=arch.id, selected_hook=selected_hook, core_metaphor=metaphor,
             sections=sections, ending_cta_strategy=ending,

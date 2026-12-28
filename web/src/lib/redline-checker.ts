@@ -60,6 +60,8 @@ const unavailableMagnetPromise =
   /(?:(?:整理好了|汇总好了|准备好了|免费领|评论区领|评论区回复.{0,12}发).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板))|(?:(?:把|一份).{0,24}(?:总表|对比表|对照表|打分表|清单|资料包|攻略表|模板).{0,8}(?:整理好了|汇总好了|准备好了|发给你|送给你))/u;
 const positiveFoundationPromo = /(?:推荐|建议|首选|适合去|可以直接读).{0,8}预科/u;
 const negatedFoundation = /别|不要|不建议|避免|警惕|智商税|坑|反对|除了/u;
+const pureOrganicCtaLeak =
+  /(?:私信(?:发我|问我|告诉我|找我|聊|评估|咨询|领)|(?:发我|私信我).{0,12}(?:背景|均分|预算|专业|成绩|院校|情况)|评论区(?:留一下|留言|报一下|发一下|扣|问我|聊聊)|帮你(?:做一次|做个)?(?:背景评估|定校诊断|文书把关|划掉坑|排掉风险|把把关|算清楚))/u;
 
 function charLength(value: string) {
   return Array.from(value.replace(/\s/gu, "")).length;
@@ -95,6 +97,7 @@ export interface DynamicRedlineConfig {
     prompt_example_echo?: string[];
   };
   style_pack?: DynamicRedlineStylePackConfig | null;
+  traffic_mode?: "pure_organic" | "organic_soft_hook" | null;
 }
 
 export function analyzeScriptRedlines(text: string, title = "", dynamicConfig?: DynamicRedlineConfig | null): RedlineReport {
@@ -155,9 +158,14 @@ export function analyzeScriptRedlines(text: string, title = "", dynamicConfig?: 
   const identityLeakHits = (activePack?.forbidden_identity_terms ?? [])
     .filter(term => term && scannedCompactAll.includes(term.normalize("NFKC").toLowerCase().replace(/\s/gu, "")))
     .map(term => "原博主串台词：" + term);
+  const pureOrganicTail = text.length > 140 ? text.slice(-140) : text;
+  const pureOrganicLeakHit = dynamicConfig?.traffic_mode === "pure_organic"
+    ? pureOrganicTail.match(pureOrganicCtaLeak)?.[0]
+    : undefined;
   const complianceHits = [
     ...complianceWords.filter(word => scannedCompactAll.includes(word.toLowerCase())),
     ...identityLeakHits,
+    ...(pureOrganicLeakHit ? ["纯自然流模式残留引流词：" + pureOrganicLeakHit] : []),
     ...(magnetPromiseHit ? ["未落地资料承诺：" + magnetPromiseHit] : []),
     ...(foundationStanceHit ? ["立场提醒（商业预科）：" + foundationStanceHit.slice(0, 18)] : []),
   ];

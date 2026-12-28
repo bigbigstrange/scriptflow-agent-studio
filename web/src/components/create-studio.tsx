@@ -13,9 +13,10 @@ import {
   copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, pollGenerateBatch, reviseScript,
   startGenerateBatch, triggerBlobDownload,
   type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type RuleExtractionResult, type ScriptAnnotation,
-  type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta,
+  type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta, type TrafficMode,
 } from "@/lib/api-client";
 import { HotNewsStrip } from "@/components/hot-news-strip";
+import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { RuleProposalModal } from "@/components/rule-proposal-modal";
 import { ScriptAnnotationWorkspace } from "@/components/script-annotation-workspace";
 import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-workspace";
@@ -296,6 +297,7 @@ function StudioSession({
   const initialPackId = loadedScript?.stylePackId || "xiaolin";
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
   const [step, setStep] = useState(loadedScript ? 2 : 0);
+  const [homeMode, setHomeMode] = useState<"write" | "disassemble">("write");
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
   const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
   const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
@@ -303,8 +305,9 @@ function StudioSession({
   const [extra, setExtra] = useState(loadedScript?.audience || "");
   const [stylePackId, setStylePackId] = useState<string>(initialPackId);
   const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
+  const [trafficMode, setTrafficMode] = useState<TrafficMode>("pure_organic");
   const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
-  const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | null>(null);
+  const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | "traffic" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
 
   const activeStylePack = availableStylePacks.find(p => p.pack_id === stylePackId) || availableStylePacks[0];
@@ -514,7 +517,9 @@ function StudioSession({
         const arch = packArchitectures.find(a => a.id === aid) || packArchitectures[0];
         const sampleBody = preset && activeStylePack.is_default
           ? paragraphsToBody(preset.paragraphs)
-          : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n我做高端留学规划9年，今天按「${activeStylePack.short_name} · ${arch.name}」的思路帮你把这笔账算清楚。\n\n把你的本科院校、均分和目标专业私信发我，我帮你做一次背景评估和定校诊断。`;
+          : trafficMode === "organic_soft_hook"
+            ? `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n今天按「${activeStylePack.short_name} · ${arch.name}」的思路帮你把这笔账算清楚。\n\n如果有具体拿不准的地方，可以评论区聊聊或者私信问我。`
+            : `${topic.trim()}，很多同学和家长第一反应都容易走偏。\n\n今天按「${activeStylePack.short_name} · ${arch.name}」的思路帮你把这笔账算清楚。\n\n前期把规则核对透，少一点想当然的假设，结果自然稳很多。`;
         localDocs[aid] = {
           id: createClientId(),
           architectureId: aid,
@@ -554,6 +559,7 @@ function StudioSession({
         architecture_ids: selectedArchs,
         style_profile_id: styleProfileId,
         style_pack_id: activeStylePack.pack_id,
+        traffic_mode: trafficMode,
         mode: apiMode,
         hot_news_context: selectedHotNews ? {
           news_id: selectedHotNews.id,
@@ -579,6 +585,7 @@ function StudioSession({
   const activeDocPack = availableStylePacks.find(p => p.pack_id === (activeDoc?.stylePackId || activeStylePack.pack_id)) || activeStylePack;
   const effectiveRedlineConfig: DynamicRedlineConfig | null = {
     ...(dynamicRedlineConfig ?? {}),
+    traffic_mode: trafficMode,
     style_pack: {
       pack_id: activeDocPack.pack_id,
       display_name: activeDocPack.display_name,
@@ -793,9 +800,38 @@ function StudioSession({
 
     {step === 0 && <>
       <header className="wb-home-hero">
-        <h1>今天，想创作什么？</h1>
-        <p>输入留学选题，选择架构，一键生成可编辑口播稿</p>
+        <h1>{homeMode === "write" ? "今天，想创作什么？" : "拆解对标博主"}</h1>
+        <p>
+          {homeMode === "write"
+            ? "输入选题，选择风格与架构，一键生成单人口播稿"
+            : "粘贴小红书或抖音博主主页链接，一键提炼爆款口播结构"}
+        </p>
+        <div className="wb-home-mode-switch" role="tablist" aria-label="选择首页工作模式">
+          <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "write"}
+            onClick={() => setHomeMode("write")}>
+            ✍️ 写口播稿
+          </button>
+          <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "disassemble"}
+            onClick={() => setHomeMode("disassemble")}>
+            🔬 拆解对标博主
+          </button>
+        </div>
       </header>
+      {homeMode === "disassemble" ? (
+        <DisassemblyStudioView
+          embedded
+          stylePacks={availableStylePacks}
+          apiMode={apiMode}
+          isAdmin={isAdmin}
+          onStylePacksChanged={async () => { await onRulesChanged?.(); }}
+          onUseStylePack={packId => {
+            handleSelectStylePack(packId);
+            setHomeMode("write");
+            onNotify?.("已切换至该博主风格，输入选题即可出稿");
+          }}
+          onNotify={msg => onNotify?.(msg)}
+        />
+      ) : <>
       <div className="wb-fusion-intake">
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
           placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
@@ -809,6 +845,8 @@ function StudioSession({
             <span>{selectedSchools.map(s => s.name).join("、") || "目标院校"}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择目标受众" aria-expanded={filter === "audience"} onClick={() => setFilter(filter === "audience" ? null : "audience")}>
             <span>{audience.length || extra.trim() ? readership : "目标受众"}</span><ChevronDown size={14} /></button>
+          <button className="wb-chip" aria-label="选择自然流结尾模式" aria-expanded={filter === "traffic"} onClick={() => setFilter(filter === "traffic" ? null : "traffic")}>
+            <span>结尾：{trafficMode === "pure_organic" ? "纯自然流（无钩子）" : "自然流（轻互动钩子）"}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择语气风格" aria-expanded={filter === "style"} onClick={() => setFilter(filter === "style" ? null : "style")}>
             <span>语气：{activeStyleMeta?.name || "标准均衡版"}</span><ChevronDown size={14} /></button>
         </div>
@@ -823,7 +861,10 @@ function StudioSession({
                     onClick={() => handleSelectStylePack(pack.pack_id)}>
                     <div className="wb-style-pack-option-top">
                       <strong>{pack.short_name || pack.display_name}</strong>
-                      <span className="wb-arch-badge">{pack.archetype_label}</span>
+                      <div style={{ display: "inline-flex", gap: 4 }}>
+                        {pack.visibility === "personal" && <span className="wb-arch-badge">个人</span>}
+                        <span className="wb-arch-badge">{pack.archetype_label}</span>
+                      </div>
                     </div>
                     <div className="wb-style-pack-option-meta">
                       <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
@@ -849,6 +890,21 @@ function StudioSession({
             <button className="wb-rewrite" aria-expanded={customAudienceOpen} onClick={() => setCustomAudienceOpen(!customAudienceOpen)}>+ 自定义人群</button>
             {customAudienceOpen && <input autoFocus className="wb-field" aria-label="自定义人群" placeholder="输入自定义人群" value={extra} onChange={e => setExtra(e.target.value)} />}
           </>}
+          {filter === "traffic" && <section>
+            <h3>自然流结尾模式（纯信息流硬广不走本流程）</h3>
+            <div className="wb-chips">
+              <button className="wb-chip" aria-pressed={trafficMode === "pure_organic"}
+                title="第 1 类：纯自然流，零私信零推销，用观点金句或情绪留白自然收尾"
+                onClick={() => { setTrafficMode("pure_organic"); setFilter(null); }}>
+                纯自然流（无钩子）
+              </button>
+              <button className="wb-chip" aria-pressed={trafficMode === "organic_soft_hook"}
+                title="第 2 类：自然流干货为主，仅末尾 1 句顺嘴带评论区或私信轻互动"
+                onClick={() => { setTrafficMode("organic_soft_hook"); setFilter(null); }}>
+                自然流（轻互动钩子）
+              </button>
+            </div>
+          </section>}
           {filter === "style" && <section>
             <h3>语气风格包</h3>
             <div className="wb-chips">
@@ -896,6 +952,7 @@ function StudioSession({
           <button disabled={!onOpenHistoryScript} onClick={() => onOpenHistoryScript?.(script)}><FileText size={16} />{script.title}</button>
         </li>)}</ul> : <p className="wb-empty">暂无历史文稿</p>}
       </section>
+      </>}
     </>}
 
     {step === 1 && <>

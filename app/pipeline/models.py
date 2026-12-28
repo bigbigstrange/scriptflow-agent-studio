@@ -12,7 +12,7 @@ from app.pipeline.critic_models import CriticReport, ScriptDraftInput
 from app.style_packs import DEFAULT_STYLE_PACK_ID
 
 __all__ = [
-    "LiveSearchCategory", "HookOptionId", "TopicRequest", "LiveOfficialEvidence",
+    "LiveSearchCategory", "HookOptionId", "TrafficMode", "TopicRequest", "LiveOfficialEvidence",
     "LocalKBFactReference", "MergedResearchBundle", "HookOption", "RouterOutput", "OutlineSection",
     "ScriptOutline", "PipelineRunResult",
 ]
@@ -22,6 +22,7 @@ LiveSearchCategory = Literal[
     "study_abroad_breaking_news",
 ]
 HookOptionId = Literal["A", "B", "C"]
+TrafficMode = Literal["pure_organic", "organic_soft_hook"]
 
 
 class _PipelineModel(BaseModel):
@@ -36,6 +37,7 @@ class TopicRequest(_PipelineModel):
     platform: Literal["xiaohongshu", "douyin"] = "xiaohongshu"
     target_duration_minutes: int = Field(default=4, ge=1, le=15)
     include_lead_magnet: bool = True
+    traffic_mode: TrafficMode = "pure_organic"
     preferred_architecture: str | None = None
     style_pack_id: str = DEFAULT_STYLE_PACK_ID
     style_profile_id: str | None = None

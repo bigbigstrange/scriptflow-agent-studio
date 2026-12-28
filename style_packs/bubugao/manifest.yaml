@@ -1,7 +1,20 @@
-schema_version: "1.0"
+schema_version: "1.1"
 pack_id: "bubugao"
 display_name: "布布糕｜单人案例反转与顶配顾问拆局（原型3）"
 tenant_id: "default"
+owner_key: "system"
+visibility: "shared"
+industry_agnostic: true
+public_persona_label: "冷静顶配顾问"
+persona_axes:
+  sharpness: 3
+  warmth: 3
+  authority: 5
+  storytelling: 5
+content_goals:
+  - "案例复盘"
+  - "建立信任"
+  - "高客单转化"
 industry_tags:
   - "study_abroad"
 archetype: "story_dialogue_reversal"

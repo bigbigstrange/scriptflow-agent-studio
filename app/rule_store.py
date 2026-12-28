@@ -313,7 +313,7 @@ DEFAULT_L1_GLOBAL_RULES: list[dict[str, Any]] = [
     {
         "id": "L1-08",
         "category": "interaction",
-        "text": f"互动提问防照抄：{INTERACTIVE_QUESTION_RULE}",
+        "text": f"互动与自然流收尾：{INTERACTIVE_QUESTION_RULE}",
         "tags": ["all"],
     },
     {
