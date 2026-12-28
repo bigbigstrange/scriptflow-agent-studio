@@ -1,6 +1,5 @@
-"""阶段 3 冲刺 A 全链路单元测试与 API 集成测试：链接采集 + Skill 同源拆解 + 个人/共享知识库双写隔离。"""
+"""阶段 3 冲刺 A 全链路单元测试与 API 集成测试：链接采集 + FunASR 缓存 + Skill 同源拆解 + 个人/共享知识库双写隔离。"""
 
-import hashlib
 import json
 import shutil
 import time
@@ -14,7 +13,6 @@ from app.disassembly_studio import (
     CreatorSampleBundle,
     CreatorSampleItem,
     load_skill_methodology_files,
-    parse_pasted_or_json_samples,
     validate_style_pack_model,
 )
 from app.server import create_app
@@ -27,8 +25,9 @@ ADMIN_HEADERS = {"X-Real-Client-Ip": "127.0.0.1", "X-Operator-Name": "admin_test
 
 
 class _FakeSocialDataXCollector:
-    def __init__(self, asr_cache_dir: Path):
+    def __init__(self, asr_cache_dir: Path, scenario: str = "default"):
         self.asr_cache_dir = asr_cache_dir
+        self.scenario = scenario
 
     def collect_creator(
         self,
@@ -43,6 +42,62 @@ class _FakeSocialDataXCollector:
         url, platform = extract_profile_url_and_platform(raw_profile_url, explicit_platform)
         if progress_callback:
             progress_callback("模拟按点赞降序抓取 Top N 视频")
+
+        if self.scenario == "caption_rejected":
+            bundle = CreatorSampleBundle(
+                source_adapter="socialdatax",
+                creator=CreatorInfo(
+                    platform=platform,
+                    creator_id="xhs_shared_demo",
+                    nickname=creator_nickname_override or "测试共享博主",
+                    profile_url=url,
+                ),
+                samples=[
+                    CreatorSampleItem(
+                        note_id="v_no_transcript",
+                        note_type="video",
+                        title="无逐字稿视频",
+                        caption_body="这是一段很长的配文但没有转写逐字稿，绝不能拿来冒充口播稿。" * 4,
+                        transcript=None,
+                        like_count=9999,
+                    ),
+                    CreatorSampleItem(
+                        note_id="v_good_1",
+                        note_type="video",
+                        title="有效高赞口播",
+                        transcript=(
+                            "打算买电车的听我一句劝！别再被销售忽悠了。什么？你说大家都买这台，应该没问题？"
+                            "别自己骗自己！你以为标600公里冬天就能跑600？大错特错！今天直截了当说，"
+                            "电池衰减和质保条款白纸黑字写在那儿，千万别踩坑，回去先查这三项再交定金。"
+                        ),
+                        like_count=3200,
+                    ),
+                ],
+            )
+            return bundle, {"platform": platform, "scanned_total": 10, "selected_count": 2, "limit_requested": limit, "sort_by": sort_by}
+
+        if self.scenario == "cache_hit":
+            bundle = CreatorSampleBundle(
+                source_adapter="socialdatax",
+                creator=CreatorInfo(
+                    platform=platform,
+                    creator_id="xhs_cache_demo",
+                    nickname=creator_nickname_override or "猎头案例博主",
+                    profile_url=url,
+                ),
+                samples=[
+                    CreatorSampleItem(
+                        note_id="cached_video_001",
+                        note_type="video",
+                        title="候选人谈薪反常识复盘",
+                        video_url="https://example.com/demo.mp4",
+                        transcript=None,
+                        like_count=5600,
+                    ),
+                ],
+            )
+            return bundle, {"platform": platform, "scanned_total": 12, "selected_count": 1, "limit_requested": limit, "sort_by": sort_by}
+
         bundle = CreatorSampleBundle(
             source_adapter="socialdatax",
             creator=CreatorInfo(
@@ -81,7 +136,7 @@ class _FakeSocialDataXCollector:
         return bundle, {"platform": platform, "scanned_total": 40, "selected_count": 2, "limit_requested": limit, "sort_by": sort_by}
 
 
-def _make_isolated_client(tmp_path: Path) -> tuple[TestClient, Path, Path, Path]:
+def _make_isolated_client(tmp_path: Path, scenario: str = "default") -> tuple[TestClient, Path, Path, Path]:
     packs_dir = tmp_path / "style_packs"
     src_xiaolin = Path(__file__).resolve().parents[1] / "style_packs" / "xiaolin"
     shutil.copytree(src_xiaolin, packs_dir / "xiaolin")
@@ -98,10 +153,9 @@ def _make_isolated_client(tmp_path: Path) -> tuple[TestClient, Path, Path, Path]
         mcp_guard_path=tmp_path / "mcp_guard.json",
         style_packs_dir=packs_dir,
         disassembly_jobs_path=tmp_path / "disassembly_jobs.json",
-        disassembly_uploads_dir=tmp_path / "disassembly_uploads",
         creator_kb_dir=creator_kb_dir,
         asr_cache_dir=asr_cache_dir,
-        socialdatax_collector_factory=lambda: _FakeSocialDataXCollector(asr_cache_dir),
+        socialdatax_collector_factory=lambda: _FakeSocialDataXCollector(asr_cache_dir, scenario=scenario),
     )
     return TestClient(api), packs_dir, asr_cache_dir, creator_kb_dir
 
@@ -109,7 +163,6 @@ def _make_isolated_client(tmp_path: Path) -> tuple[TestClient, Path, Path, Path]
 def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path):
     client, _, _, creator_kb_dir = _make_isolated_client(tmp_path)
 
-    # 成员 A 在创作首页直接粘贴小红书主页链接，设置读取 15 条按点赞排序
     resp = client.post(
         "/api/disassembly/jobs/from-url",
         headers=MEMBER_A_HEADERS,
@@ -141,7 +194,6 @@ def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path
     assert len(checkup["stripped_risk_findings"]) >= 1
     assert "板儿姐聊电车" in checkup["suggested_forbidden_terms"]
 
-    # 成员 A 确认并保存到「我的知识库」
     pub_resp = client.post(
         f"/api/disassembly/jobs/{job['job_id']}/publish",
         headers=MEMBER_A_HEADERS,
@@ -149,7 +201,7 @@ def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path
             "pack_id": "alice_ev_pack",
             "display_name": "板儿姐｜电车避坑",
             "public_persona_label": "硬核工程嘴替",
-            "visibility": "shared",  # 非管理员仍强制保持 personal
+            "visibility": "shared",
             "forbidden_identity_terms": ["板儿姐聊电车", "板儿姐"],
         },
     )
@@ -165,7 +217,6 @@ def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path
     assert "isolation: structure_only" in handbook_text
     assert "电车冬季续航真相" in handbook_text
 
-    # 权限隔离验证：成员 A 可见、管理员可见，成员 B 不可见且无权读/删
     packs_a = [p["pack_id"] for p in client.get("/api/style-packs", headers=MEMBER_A_HEADERS).json()["style_packs"]]
     packs_b = [p["pack_id"] for p in client.get("/api/style-packs", headers=MEMBER_B_HEADERS).json()["style_packs"]]
     packs_admin = [p["pack_id"] for p in client.get("/api/style-packs", headers=ADMIN_HEADERS).json()["style_packs"]]
@@ -177,45 +228,23 @@ def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path
     assert client.get("/api/disassembly/handbooks/alice_ev_pack", headers=MEMBER_B_HEADERS).status_code == 403
     assert client.delete("/api/style-packs/alice_ev_pack", headers=MEMBER_B_HEADERS).status_code == 403
 
-    # 成员 A 可以删除自己的个人包（同时清理知识库手册）
     del_a = client.delete("/api/style-packs/alice_ev_pack", headers=MEMBER_A_HEADERS)
     assert del_a.status_code == 200
     assert not handbook_file.exists()
 
 
 def test_admin_shared_pack_visible_to_all_members_and_video_caption_rejected(tmp_path: Path):
-    client, _, _, _ = _make_isolated_client(tmp_path)
-    bundle_json = json.dumps({
-        "schema_version": "1.0",
-        "source_adapter": "browser",
-        "creator": {"platform": "xiaohongshu", "nickname": "测试共享博主"},
-        "samples": [
-            {
-                "note_id": "v_no_transcript",
-                "note_type": "video",
-                "title": "无逐字稿视频",
-                "caption_body": "这是一段很长的配文但没有转写逐字稿，绝不能拿来冒充口播稿。" * 4,
-                "transcript": None,
-                "like_count": 9999,
-            },
-            {
-                "note_id": "v_good_1",
-                "note_type": "video",
-                "title": "有效高赞口播",
-                "transcript": (
-                    "打算买电车的听我一句劝！别再被销售忽悠了。什么？你说大家都买这台，应该没问题？"
-                    "别自己骗自己！你以为标600公里冬天就能跑600？大错特错！今天直截了当说，"
-                    "电池衰减和质保条款白纸黑字写在那儿，千万别踩坑，回去先查这三项再交定金。"
-                ),
-                "like_count": 3200,
-            },
-        ],
-    }, ensure_ascii=False)
+    client, _, _, _ = _make_isolated_client(tmp_path, scenario="caption_rejected")
 
     resp = client.post(
-        "/api/disassembly/jobs/from-text",
+        "/api/disassembly/jobs/from-url",
         headers=ADMIN_HEADERS,
-        json={"creator_nickname": "测试共享博主", "raw_text": bundle_json, "visibility": "shared", "mode": "mock"},
+        json={
+            "profile_url": "https://www.xiaohongshu.com/user/profile/6419bc4d00000000120100e5",
+            "limit": 10,
+            "visibility": "shared",
+            "mode": "mock",
+        },
     )
     assert resp.status_code == 200
     job = resp.json()
@@ -236,17 +265,14 @@ def test_admin_shared_pack_visible_to_all_members_and_video_caption_rejected(tmp
     assert pub.status_code == 200
     assert pub.json()["style_pack"]["visibility"] == "shared"
 
-    # 共享包对所有成员均可见，且普通成员不可删除
     packs_b = [p["pack_id"] for p in client.get("/api/style-packs", headers=MEMBER_B_HEADERS).json()["style_packs"]]
     assert "team_shared_demo" in packs_b
     assert client.delete("/api/style-packs/team_shared_demo", headers=MEMBER_B_HEADERS).status_code == 403
     assert client.delete("/api/style-packs/xiaolin", headers=ADMIN_HEADERS).status_code == 400
 
 
-def test_media_upload_uses_funasr_cache_and_skill_files_exist(tmp_path: Path):
-    client, _, asr_cache_dir, _ = _make_isolated_client(tmp_path)
-    fake_mp4 = b"fake-mp4-binary-payload-for-cache-test-001"
-    note_id = f"media_{hashlib.sha256(fake_mp4).hexdigest()[:16]}"
+def test_url_disassembly_uses_funasr_cache_and_skill_files_exist(tmp_path: Path):
+    client, _, asr_cache_dir, _ = _make_isolated_client(tmp_path, scenario="cache_hit")
     asr_cache_dir.mkdir(parents=True, exist_ok=True)
     cached_transcript = (
         "前几天有位候选人条件很好，拿着大厂经历急着问我能不能直接去谈薪？"
@@ -254,16 +280,19 @@ def test_media_upload_uses_funasr_cache_and_skill_files_exist(tmp_path: Path):
         "上周复盘过一个类似案例，条件其实不差，可偏偏前期没核对岗位真实门槛，结果连着几轮都没推进。"
         "把顺序调一下，先把核心匹配度对齐，少一点想当然的假设，主动权才在你手里。"
     )
-    (asr_cache_dir / f"{note_id}.json").write_text(
-        json.dumps({"note_id": note_id, "transcript": cached_transcript, "speaker_segments": []}, ensure_ascii=False),
+    (asr_cache_dir / "cached_video_001.json").write_text(
+        json.dumps({"note_id": "cached_video_001", "transcript": cached_transcript, "speaker_segments": []}, ensure_ascii=False),
         encoding="utf-8",
     )
 
     resp = client.post(
-        "/api/disassembly/jobs/from-media",
+        "/api/disassembly/jobs/from-url",
         headers=MEMBER_A_HEADERS,
-        data={"creator_nickname": "猎头案例博主", "platform": "xiaohongshu", "mode": "mock"},
-        files=[("files", ("demo_case.mp4", fake_mp4, "video/mp4"))],
+        json={
+            "profile_url": "https://www.douyin.com/user/MS4wLjABAAAAfGQaOagaBXe1i_wzZ2xzITZdyg08laclhypzTmLJkPq3nyoZ_iv0sCe210JEnCC9",
+            "limit": 5,
+            "mode": "mock",
+        },
     )
     assert resp.status_code == 200, resp.text
     job = resp.json()

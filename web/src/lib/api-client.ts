@@ -1109,34 +1109,6 @@ export const startDisassemblyFromUrl = (payload: {
   visibility?: "personal" | "shared";
   mode?: ApiMode;
 }) => json<DisassemblyJobRecord>("/api/disassembly/jobs/from-url", "POST", payload);
-export const startDisassemblyFromText = (payload: {
-  creator_nickname: string;
-  raw_text: string;
-  platform?: string;
-  profile_url?: string;
-  creator_bio?: string;
-  visibility?: "personal" | "shared";
-  mode?: ApiMode;
-}) => json<DisassemblyJobRecord>("/api/disassembly/jobs/from-text", "POST", payload);
-export function startDisassemblyFromMedia(payload: {
-  creator_nickname: string;
-  platform?: string;
-  profile_url?: string;
-  visibility?: "personal" | "shared";
-  mode?: ApiMode;
-  files: File[];
-}) {
-  const form = new FormData();
-  form.set("creator_nickname", payload.creator_nickname);
-  form.set("platform", payload.platform || "xiaohongshu");
-  form.set("profile_url", payload.profile_url || "");
-  form.set("visibility", payload.visibility || "personal");
-  form.set("mode", payload.mode || "auto");
-  for (const file of payload.files) {
-    form.append("files", file);
-  }
-  return json<DisassemblyJobRecord>("/api/disassembly/jobs/from-media", "POST", form);
-}
 export const publishDisassemblyJob = (
   jobId: string,
   overrides: {

@@ -3,13 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp,
-  Download, FileJson, FileText, Link2, Loader2, Plus, Settings2,
-  Sparkles, Upload, Video, X,
+  Download, Link2, Loader2, Plus, Settings2,
+  Sparkles, X,
 } from "lucide-react";
 import {
   deleteDisassemblyJob, deleteStylePack, fetchDisassemblyJobs, pollDisassemblyJob,
-  publishDisassemblyJob, readCreatorHandbook, startDisassemblyFromMedia,
-  startDisassemblyFromText, startDisassemblyFromUrl,
+  publishDisassemblyJob, readCreatorHandbook, startDisassemblyFromUrl,
   type ApiMode, type CreatorHandbookDetail, type DisassemblyJobRecord, type StylePackMeta,
 } from "@/lib/api-client";
 
@@ -84,13 +83,10 @@ export function DisassemblyStudioView({
   onUseStylePack,
   onNotify,
 }: DisassemblyStudioViewProps) {
-  const [inputMode, setInputMode] = useState<"url" | "text" | "media">("url");
   const [showSettings, setShowSettings] = useState(false);
-  const [showManualSources, setShowManualSources] = useState(false);
 
   // URL mode fields
   const [profileUrl, setProfileUrl] = useState("");
-  const [creatorNickname, setCreatorNickname] = useState("");
   const [readLimit, setReadLimit] = useState<number>(20);
   const [customLimitInput, setCustomLimitInput] = useState("20");
   const [sortBy, setSortBy] = useState<"likes" | "engagement">("likes");
@@ -101,9 +97,6 @@ export function DisassemblyStudioView({
     ? Math.max(1, Math.min(100, parsedCustom))
     : readLimit;
 
-  // Manual fallback fields
-  const [rawText, setRawText] = useState("");
-  const [mediaFiles, setMediaFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   // Jobs state
@@ -194,88 +187,25 @@ export function DisassemblyStudioView({
     setOpenAdvanced(false);
   }, [selectedJob?.job_id, selectedJob?.status, isAdmin]);
 
-  async function handleJsonFileImport(file: File | null) {
-    if (!file) return;
-    try {
-      const text = await file.text();
-      setRawText(text);
-      try {
-        const parsed = JSON.parse(text);
-        const nick = parsed?.creator?.nickname;
-        if (typeof nick === "string" && nick.trim() && !creatorNickname.trim()) {
-          setCreatorNickname(nick.trim());
-        }
-        const url = parsed?.creator?.profile_url;
-        if (typeof url === "string" && url.trim() && !profileUrl.trim()) {
-          setProfileUrl(url.trim());
-        }
-      } catch {
-        // Plain text
-      }
-      onNotify(`已导入：${file.name}`);
-    } catch {
-      onNotify("读取文件失败，请确认文件为文本格式");
-    }
-  }
-
   async function handleStartDisassembly() {
     if (submitting) return;
+    if (!profileUrl.trim()) {
+      onNotify("请先粘贴小红书或抖音博主主页链接");
+      return;
+    }
     const effectiveVisibility: "personal" | "shared" = isAdmin ? saveVisibility : "personal";
     setSubmitting(true);
     try {
-      let created: DisassemblyJobRecord;
-      if (inputMode === "url") {
-        if (!profileUrl.trim()) {
-          onNotify("请先粘贴小红书或抖音博主主页链接");
-          return;
-        }
-        created = await startDisassemblyFromUrl({
-          profile_url: profileUrl.trim(),
-          limit: resolvedReadLimit,
-          sort_by: sortBy,
-          creator_nickname: creatorNickname.trim(),
-          visibility: effectiveVisibility,
-          mode: apiMode,
-        });
-      } else if (inputMode === "text") {
-        if (!creatorNickname.trim()) {
-          onNotify("请填写博主昵称");
-          return;
-        }
-        if (rawText.trim().length < 20) {
-          onNotify("请粘贴至少 1 篇口播逐字稿");
-          return;
-        }
-        created = await startDisassemblyFromText({
-          creator_nickname: creatorNickname.trim(),
-          raw_text: rawText,
-          profile_url: profileUrl.trim(),
-          visibility: effectiveVisibility,
-          mode: apiMode,
-        });
-      } else {
-        if (!creatorNickname.trim()) {
-          onNotify("请填写博主昵称");
-          return;
-        }
-        if (!mediaFiles.length) {
-          onNotify("请至少选择 1 个视频或音频文件");
-          return;
-        }
-        created = await startDisassemblyFromMedia({
-          creator_nickname: creatorNickname.trim(),
-          profile_url: profileUrl.trim(),
-          visibility: effectiveVisibility,
-          mode: apiMode,
-          files: mediaFiles,
-        });
-      }
+      const created = await startDisassemblyFromUrl({
+        profile_url: profileUrl.trim(),
+        limit: resolvedReadLimit,
+        sort_by: sortBy,
+        visibility: effectiveVisibility,
+        mode: apiMode,
+      });
       setJobs(prev => [created, ...prev.filter(j => j.job_id !== created.job_id)]);
       setSelectedJobId(created.job_id);
-      setRawText("");
-      setMediaFiles([]);
       setShowSettings(false);
-      setShowManualSources(false);
       onNotify(`已开始拆解：${created.creator_nickname}`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "启动拆解失败");
@@ -385,83 +315,51 @@ export function DisassemblyStudioView({
 
   return (
     <div className={embedded ? "wb-disassembly-embedded" : "wb-content wb-disassembly-page"}>
-      {/* 1. 极简输入卡：一行贴链接 + 主按钮，设置项与备用入口默认收起 */}
+      {/* 1. 极简输入卡：一行贴链接 + 主按钮，读取设置默认收起 */}
       <article className="wb-disassembly-card">
-        {inputMode === "url" && (
-          <div className="wb-disassembly-url-row">
-            <div className="wb-disassembly-url-input-wrap">
-              <Link2 size={16} style={{ color: "var(--text-muted)", flex: "none" }} />
-              <input
-                placeholder="粘贴小红书或抖音博主主页链接…"
-                value={profileUrl}
-                onChange={e => setProfileUrl(e.target.value)}
-                onKeyDown={e => { if (e.key === "Enter") void handleStartDisassembly(); }}
-              />
-              {profileUrl && (
-                <button type="button" className="wb-icon-btn" aria-label="清空链接" onClick={() => setProfileUrl("")}>
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="wb-primary"
-              style={{ flex: "none", whiteSpace: "nowrap" }}
-              disabled={submitting || !profileUrl.trim()}
-              onClick={() => void handleStartDisassembly()}
-            >
-              {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
-              {submitting ? "正在启动…" : "开始拆解"}
-            </button>
+        <div className="wb-disassembly-url-row">
+          <div className="wb-disassembly-url-input-wrap">
+            <Link2 size={16} style={{ color: "var(--text-muted)", flex: "none" }} />
+            <input
+              placeholder="粘贴小红书或抖音博主主页链接…"
+              value={profileUrl}
+              onChange={e => setProfileUrl(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") void handleStartDisassembly(); }}
+            />
+            {profileUrl && (
+              <button type="button" className="wb-icon-btn" aria-label="清空链接" onClick={() => setProfileUrl("")}>
+                <X size={14} />
+              </button>
+            )}
           </div>
-        )}
+          <button
+            type="button"
+            className="wb-primary"
+            style={{ flex: "none", whiteSpace: "nowrap" }}
+            disabled={submitting || !profileUrl.trim()}
+            onClick={() => void handleStartDisassembly()}
+          >
+            {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
+            {submitting ? "正在启动…" : "开始拆解"}
+          </button>
+        </div>
 
         {/* 收起态的一行精简操作条 */}
         <div className="wb-disassembly-subbar">
-          {inputMode === "url" ? (
-            <button
-              type="button"
-              className="wb-disassembly-toggle-btn"
-              aria-expanded={showSettings}
-              onClick={() => { setShowSettings(v => !v); setShowManualSources(false); }}
-            >
-              <Settings2 size={14} />
-              <span>读取设置：{settingsSummary}</span>
-              {showSettings ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="wb-disassembly-toggle-btn"
-              onClick={() => { setShowManualSources(false); setInputMode("url"); }}
-            >
-              <Link2 size={14} />
-              <span>返回粘贴主页链接</span>
-            </button>
-          )}
-
           <button
             type="button"
             className="wb-disassembly-toggle-btn"
-            aria-expanded={showManualSources}
-            onClick={() => {
-              if (showManualSources) {
-                setShowManualSources(false);
-                setInputMode("url");
-              } else {
-                setShowManualSources(true);
-                setShowSettings(false);
-                setInputMode("text");
-              }
-            }}
+            aria-expanded={showSettings}
+            onClick={() => setShowSettings(v => !v)}
           >
-            <span>{showManualSources ? "收起手动导入" : "或 粘贴逐字稿 / 上传视频"}</span>
-            {showManualSources ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            <Settings2 size={14} />
+            <span>读取设置：{settingsSummary}</span>
+            {showSettings ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
         </div>
 
         {/* 展开：读取设置（默认收起） */}
-        {inputMode === "url" && showSettings && (
+        {showSettings && (
           <div className="wb-disassembly-collapse-panel">
             <div className="wb-disassembly-control-group">
               <span className="wb-style-pack-bar-label">读取条数</span>
@@ -529,60 +427,6 @@ export function DisassemblyStudioView({
                 </div>
               </div>
             )}
-          </div>
-        )}
-
-        {/* 展开：手动粘贴逐字稿 / 上传本地音视频（默认收起） */}
-        {showManualSources && (
-          <div className="wb-disassembly-collapse-panel">
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-              <div className="wb-batch-tabs" role="tablist" aria-label="选择导入方式">
-                <button type="button" role="tab" className="wb-batch-tab" aria-selected={inputMode === "text"} onClick={() => setInputMode("text")}>
-                  <FileText size={14} /> 粘贴逐字稿
-                </button>
-                <button type="button" role="tab" className="wb-batch-tab" aria-selected={inputMode === "media"} onClick={() => setInputMode("media")}>
-                  <Video size={14} /> 上传音视频
-                </button>
-              </div>
-              {inputMode === "text" && (
-                <label className="wb-chip" style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
-                  <FileJson size={13} /> 导入文件
-                  <input type="file" accept=".json,.txt,.md" hidden onChange={e => void handleJsonFileImport(e.target.files?.[0] || null)} />
-                </label>
-              )}
-            </div>
-
-            <div className="wb-disassembly-form-grid">
-              <label className="wb-disassembly-field">
-                <span>博主昵称 *</span>
-                <input className="wb-field" placeholder="输入博主名称" value={creatorNickname}
-                  onChange={e => setCreatorNickname(e.target.value)} />
-              </label>
-              <label className="wb-disassembly-field">
-                <span>主页链接（选填）</span>
-                <input className="wb-field" placeholder="https://..." value={profileUrl} onChange={e => setProfileUrl(e.target.value)} />
-              </label>
-            </div>
-
-            {inputMode === "text" ? (
-              <textarea className="wb-field wb-disassembly-textarea" rows={5} value={rawText}
-                placeholder={"多篇内容请用 === 标题 === 分隔粘贴…"}
-                onChange={e => setRawText(e.target.value)} />
-            ) : (
-              <label className="wb-disassembly-dropzone">
-                <Upload size={18} />
-                <span>{mediaFiles.length ? `已选 ${mediaFiles.length} 个文件（点击重选）` : "点击选择本地视频或音频文件"}</span>
-                <input type="file" multiple accept=".mp4,.mov,.mkv,.flv,.webm,.mp3,.m4a,.wav,.aac,.ogg" hidden
-                  onChange={e => setMediaFiles(Array.from(e.target.files || []))} />
-              </label>
-            )}
-
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button type="button" className="wb-primary" disabled={submitting} onClick={() => void handleStartDisassembly()}>
-                {submitting ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <Sparkles size={15} />}
-                {submitting ? "正在启动…" : "开始拆解"}
-              </button>
-            </div>
           </div>
         )}
       </article>

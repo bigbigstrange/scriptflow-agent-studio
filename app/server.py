@@ -30,8 +30,7 @@ from app.audit_store import (
     extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
 )
 from app.disassembly_studio import (
-    ALLOWED_MEDIA_EXTS, CreatorInfo, CreatorSampleBundle, CreatorSampleItem, DisassemblyStudioManager,
-    FunASRQueueService, MAX_MEDIA_UPLOAD_BYTES, PublishStylePackOverrides, parse_pasted_or_json_samples,
+    DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
 )
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
@@ -218,17 +217,6 @@ class DisassemblyFromUrlPayload(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
     sort_by: Literal["likes", "engagement"] = "likes"
     creator_nickname: str = ""
-    visibility: Literal["personal", "shared"] = "personal"
-    mode: Mode = "auto"
-
-
-class DisassemblyFromTextPayload(BaseModel):
-    creator_nickname: str = Field(min_length=1, max_length=60)
-    raw_text: str = Field(min_length=10)
-    platform: str = "xiaohongshu"
-    profile_url: str = ""
-    creator_bio: str = ""
-    preferred_format_type: Literal["solo_teleprompter", "multi_role_script", "carousel_cards"] = "solo_teleprompter"
     visibility: Literal["personal", "shared"] = "personal"
     mode: Mode = "auto"
 
@@ -639,7 +627,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                mcp_guard: McpCostGuard | None = None,
                style_packs_dir: Path | None = None,
                disassembly_jobs_path: Path | None = None,
-               disassembly_uploads_dir: Path | None = None,
                creator_kb_dir: Path | None = None,
                asr_cache_dir: Path | None = None,
                socialdatax_collector_factory: Any = None) -> FastAPI:
@@ -673,7 +660,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     disassembly_studio = DisassemblyStudioManager(
         registry=style_pack_registry,
         jobs_path=disassembly_jobs_path,
-        uploads_dir=disassembly_uploads_dir,
         creator_kb_dir=creator_kb_dir,
         asr_service=FunASRQueueService(asr_cache_dir),
         collector_factory=socialdatax_collector_factory,
@@ -980,112 +966,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             actor, "disassemble_creator", started,
             title=f"链接拆解博主：{job.creator_nickname}",
             detail=f"url={job.profile_url[:80]} | limit={inputs.limit} | sort={inputs.sort_by} | visibility={effective_visibility}",
-        )
-        return job.model_dump(mode="json")
-
-    @api.post("/api/disassembly/jobs/from-text")
-    def start_disassembly_from_text(inputs: DisassemblyFromTextPayload, request: Request):
-        started = time.perf_counter()
-        actor = require_disassembly_actor(request)
-        op_key = _operator_key(actor)
-        resolved_mode = _mode(inputs.mode)
-        effective_visibility: Literal["personal", "shared"] = (
-            "shared" if (actor.is_admin and inputs.visibility == "shared") else "personal"
-        )
-        try:
-            bundle = parse_pasted_or_json_samples(
-                creator_nickname=inputs.creator_nickname,
-                raw_text=inputs.raw_text,
-                platform=inputs.platform,
-                profile_url=inputs.profile_url,
-                creator_bio=inputs.creator_bio,
-            )
-            job = disassembly_studio.start_job(
-                bundle,
-                created_by=actor.operator_name or actor.username or "成员",
-                owner_key=op_key,
-                visibility=effective_visibility,
-                preferred_format_type="solo_teleprompter",
-                mode=resolved_mode,
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        log_action(
-            actor, "disassemble_creator", started,
-            title=f"拆解博主：{bundle.creator.nickname}",
-            detail=f"samples={len(bundle.samples)} | source={bundle.source_adapter} | mode={resolved_mode}",
-        )
-        return job.model_dump(mode="json")
-
-    @api.post("/api/disassembly/jobs/from-media")
-    def start_disassembly_from_media(
-        request: Request,
-        creator_nickname: str = Form(...),
-        platform: str = Form("xiaohongshu"),
-        profile_url: str = Form(""),
-        visibility: Literal["personal", "shared"] = Form("personal"),
-        mode: Mode = Form("auto"),
-        files: list[UploadFile] = File(...),
-    ):
-        started = time.perf_counter()
-        actor = require_disassembly_actor(request)
-        op_key = _operator_key(actor)
-        resolved_mode = _mode(mode)
-        effective_visibility: Literal["personal", "shared"] = (
-            "shared" if (actor.is_admin and visibility == "shared") else "personal"
-        )
-        if not files:
-            raise HTTPException(400, "请至少上传 1 个视频或音频文件")
-
-        batch_dir = disassembly_studio.uploads_dir / f"upload_{uuid4().hex[:10]}"
-        batch_dir.mkdir(parents=True, exist_ok=True)
-        samples: list[CreatorSampleItem] = []
-        for idx, up in enumerate(files, 1):
-            orig_name = Path(up.filename or f"media_{idx}.mp4").name
-            ext = Path(orig_name).suffix.lower()
-            if ext not in ALLOWED_MEDIA_EXTS:
-                raise HTTPException(400, f"不支持的音视频格式：{orig_name}（支持 {', '.join(sorted(ALLOWED_MEDIA_EXTS))}）")
-            content = up.file.read(MAX_MEDIA_UPLOAD_BYTES + 1)
-            if len(content) > MAX_MEDIA_UPLOAD_BYTES:
-                raise HTTPException(400, f"文件 {orig_name} 超过单文件 200MB 限制")
-            if not content:
-                continue
-            saved_path = batch_dir / f"{idx:02d}_{re.sub(r'[^a-zA-Z0-9._-]+', '_', orig_name)}"
-            saved_path.write_bytes(content)
-            import hashlib as _hashlib
-            note_id = f"media_{_hashlib.sha256(content).hexdigest()[:16]}"
-            samples.append(CreatorSampleItem(
-                note_id=note_id,
-                note_type="video",
-                title=Path(orig_name).stem[:80],
-                local_media_path=str(saved_path),
-                like_count=max(100, 1000 - idx * 20),
-            ))
-
-        if not samples:
-            raise HTTPException(400, "未读取到有效的音视频文件内容")
-
-        bundle = CreatorSampleBundle(
-            source_adapter="local_upload",
-            creator=CreatorInfo(
-                platform=platform,
-                nickname=creator_nickname.strip(),
-                profile_url=profile_url.strip(),
-            ),
-            samples=samples,
-        )
-        job = disassembly_studio.start_job(
-            bundle,
-            created_by=actor.operator_name or actor.username or "成员",
-            owner_key=op_key,
-            visibility=effective_visibility,
-            preferred_format_type="solo_teleprompter",
-            mode=resolved_mode,
-        )
-        log_action(
-            actor, "disassemble_creator", started,
-            title=f"FunASR 拆解博主：{bundle.creator.nickname}",
-            detail=f"media_files={len(samples)} | mode={resolved_mode}",
         )
         return job.model_dump(mode="json")
 

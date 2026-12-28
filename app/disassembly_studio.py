@@ -58,11 +58,8 @@ _BEIJING_TZ = timezone(timedelta(hours=8))
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = _REPO_ROOT / "skills" / "creator-disassembly"
 DEFAULT_DISASSEMBLY_JOBS_PATH = _REPO_ROOT / ".local_data" / "disassembly_jobs.json"
-DEFAULT_DISASSEMBLY_UPLOADS_DIR = _REPO_ROOT / ".local_data" / "disassembly_uploads"
 DEFAULT_ASR_CACHE_DIR = _REPO_ROOT / ".local_data" / "asr_cache"
 DEFAULT_CREATOR_KB_DIR = _REPO_ROOT / ".local_data" / "creator_kb_docs"
-MAX_MEDIA_UPLOAD_BYTES = 200 * 1024 * 1024
-ALLOWED_MEDIA_EXTS = {".mp4", ".mov", ".mkv", ".flv", ".webm", ".mp3", ".m4a", ".wav", ".aac", ".ogg"}
 
 JobStatus = Literal[
     "queued",
@@ -279,114 +276,6 @@ class CreatorHandbookSummary(_BaseModel):
     relative_path: str
     updated_at: str = ""
     size_bytes: int = 0
-
-
-def parse_pasted_or_json_samples(
-    *,
-    creator_nickname: str,
-    raw_text: str,
-    platform: str = "xiaohongshu",
-    profile_url: str = "",
-    creator_bio: str = "",
-) -> CreatorSampleBundle:
-    """将粘贴的批量逐字稿文本或标准 CreatorSampleBundle JSON 归一化为标准样本包。"""
-    cleaned = (raw_text or "").strip()
-    if not cleaned:
-        raise ValueError("请输入至少 1 条口播逐字稿或上传标准样本包 JSON")
-
-    if cleaned.startswith("{") or cleaned.startswith("["):
-        try:
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, dict) and "samples" in parsed:
-                creator_raw = parsed.get("creator") or {}
-                if not creator_raw.get("nickname"):
-                    creator_raw = {**creator_raw, "nickname": creator_nickname.strip() or "未命名博主"}
-                if profile_url and not creator_raw.get("profile_url"):
-                    creator_raw = {**creator_raw, "profile_url": profile_url}
-                parsed = {**parsed, "creator": creator_raw}
-                return CreatorSampleBundle.model_validate(parsed)
-            if isinstance(parsed, list):
-                items: list[CreatorSampleItem] = []
-                for idx, row in enumerate(parsed, 1):
-                    if not isinstance(row, dict):
-                        continue
-                    transcript = str(row.get("transcript") or row.get("body") or row.get("text") or "").strip()
-                    title = str(row.get("title") or f"样本 {idx}").strip()
-                    items.append(CreatorSampleItem(
-                        note_id=str(row.get("note_id") or f"json_{idx:03d}"),
-                        note_type=row.get("note_type") if row.get("note_type") in ("video", "image_text") else "video",
-                        title=title,
-                        caption_body=str(row.get("caption_body") or ""),
-                        transcript=transcript or None,
-                        like_count=int(row.get("like_count") or 0),
-                        collect_count=int(row.get("collect_count") or 0),
-                    ))
-                if items:
-                    return CreatorSampleBundle(
-                        source_adapter="local_upload",
-                        creator=CreatorInfo(
-                            platform=platform,
-                            creator_id=_slugify_pack_id(creator_nickname),
-                            nickname=creator_nickname.strip() or "未命名博主",
-                            bio=creator_bio.strip(),
-                            profile_url=profile_url.strip(),
-                        ),
-                        samples=items,
-                    )
-        except json.JSONDecodeError:
-            pass
-
-    chunks: list[tuple[str, str]] = []
-    heading_blocks = re.split(r"(?m)^\s*(?:={3,}\s*([^\n=]+?)\s*={3,}|#{1,3}\s+([^\n]+))\s*$", cleaned)
-    if len(heading_blocks) >= 4:
-        preamble = heading_blocks[0].strip()
-        if _clean_chars_count(preamble) >= 40:
-            chunks.append(("样本 1", preamble))
-        for i in range(1, len(heading_blocks), 3):
-            title = (heading_blocks[i] or heading_blocks[i + 1] or f"样本 {len(chunks) + 1}").strip()
-            body = heading_blocks[i + 2].strip() if i + 2 < len(heading_blocks) else ""
-            if body:
-                chunks.append((title, body))
-    else:
-        sep_blocks = [b.strip() for b in re.split(r"(?m)^\s*-{3,}\s*$", cleaned) if b.strip()]
-        if len(sep_blocks) == 1:
-            sep_blocks = [b.strip() for b in re.split(r"\n{3,}", cleaned) if b.strip()]
-        for idx, block in enumerate(sep_blocks, 1):
-            lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
-            if not lines:
-                continue
-            if len(lines) >= 2 and len(lines[0]) <= 36 and not re.search(r"[。！？!?]$", lines[0]):
-                title = lines[0].lstrip("《「【# ").rstrip("》」】")
-                body = "\n".join(lines[1:])
-            else:
-                title = f"口播样本 {idx}"
-                body = "\n".join(lines)
-            chunks.append((title, body))
-
-    if not chunks:
-        raise ValueError("未能解析出有效口播逐字稿，请检查输入格式")
-
-    samples = [
-        CreatorSampleItem(
-            note_id=f"txt_{hashlib.sha1(f'{idx}:{title}:{body[:40]}'.encode('utf-8')).hexdigest()[:12]}",
-            note_type="video",
-            title=title[:80],
-            transcript=body,
-            like_count=max(100, 1000 - idx * 20),
-        )
-        for idx, (title, body) in enumerate(chunks, 1)
-    ]
-    return CreatorSampleBundle(
-        source_adapter="pasted_text",
-        creator=CreatorInfo(
-            platform=platform,
-            creator_id=_slugify_pack_id(creator_nickname),
-            nickname=creator_nickname.strip() or "未命名博主",
-            bio=creator_bio.strip(),
-            profile_url=profile_url.strip(),
-        ),
-        samples=samples,
-    )
 
 
 class FunASRQueueService:
@@ -1714,14 +1603,12 @@ class DisassemblyStudioManager:
         *,
         registry: StylePackRegistry,
         jobs_path: Path | None = None,
-        uploads_dir: Path | None = None,
         creator_kb_dir: Path | None = None,
         asr_service: FunASRQueueService | None = None,
         collector_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.registry = registry
         self.jobs_path = jobs_path or DEFAULT_DISASSEMBLY_JOBS_PATH
-        self.uploads_dir = uploads_dir or DEFAULT_DISASSEMBLY_UPLOADS_DIR
         self.creator_kb_dir = creator_kb_dir or DEFAULT_CREATOR_KB_DIR
         self.asr_service = asr_service or FunASRQueueService()
         self._collector_factory = collector_factory
@@ -1843,42 +1730,6 @@ class DisassemblyStudioManager:
             mode,
             on_done,
         )
-        return job
-
-    def start_job(
-        self,
-        bundle: CreatorSampleBundle,
-        *,
-        created_by: str = "",
-        owner_key: str = "default",
-        visibility: Literal["personal", "shared"] = "personal",
-        preferred_format_type: FormatType = "solo_teleprompter",
-        sort_by: Literal["likes", "engagement"] = "likes",
-        mode: str = "mock",
-        on_done: Callable[[DisassemblyJobRecord], None] | None = None,
-    ) -> DisassemblyJobRecord:
-        if not bundle.samples:
-            raise ValueError("样本包内至少需要包含 1 条有效作品")
-        job = DisassemblyJobRecord(
-            created_by=created_by,
-            owner_key=owner_key or "default",
-            visibility=visibility,
-            source_adapter=bundle.source_adapter,
-            mode_used=mode,
-            status="queued",
-            stage="样本已入库，等待拆解流水线启动",
-            progress_percent=5,
-            creator_nickname=bundle.creator.nickname,
-            profile_url=bundle.creator.profile_url,
-            requested_limit=len(bundle.samples),
-            sort_by=sort_by,
-            preferred_format_type="solo_teleprompter",
-        )
-        with self._lock:
-            self._jobs[job.job_id] = job
-            self._persist_locked()
-
-        self._pool.submit(self._run_pipeline, job.job_id, bundle, mode, {}, on_done)
         return job
 
     def _update_job(self, job_id: str, **patch: Any) -> DisassemblyJobRecord:
