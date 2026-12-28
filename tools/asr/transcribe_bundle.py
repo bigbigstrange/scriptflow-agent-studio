@@ -272,14 +272,19 @@ def process_bundle(
         local_path = Path(local_raw) if isinstance(local_raw, str) and local_raw.strip() else None
         video_url = sample.get("video_url") if isinstance(sample.get("video_url"), str) else None
 
-        result = transcribe_one(
-            note_id=note_id,
-            local_media_path=local_path,
-            video_url=video_url,
-            runner=runner,
-            cache_dir=cache_dir,
-            force=force,
-        )
+        try:
+            result = transcribe_one(
+                note_id=note_id,
+                local_media_path=local_path,
+                video_url=video_url,
+                runner=runner,
+                cache_dir=cache_dir,
+                force=force,
+            )
+        except Exception as exc:
+            sample["asr_error"] = str(exc)
+            print(f"  [FAIL ] {note_id}: {exc}", flush=True)
+            continue
         sample["transcript"] = result["transcript"]
         if result.get("speaker_segments"):
             sample["speaker_segments"] = result["speaker_segments"]

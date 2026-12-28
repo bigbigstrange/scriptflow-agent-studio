@@ -390,7 +390,7 @@ def parse_pasted_or_json_samples(
 
 
 class FunASRQueueService:
-    """本机 RTX 3080 FunASR 单队列限流转写服务（严格 max_workers=1，复用 note_id 缓存）。"""
+    """本机 RTX 3080 FunASR 单队列限流转写服务（严格 max_workers=1，自动路由至 .venv-asr 并复用 note_id 缓存）。"""
 
     def __init__(self, cache_dir: Path | None = None) -> None:
         self.cache_dir = cache_dir or DEFAULT_ASR_CACHE_DIR
@@ -398,18 +398,34 @@ class FunASRQueueService:
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="funasr-single-queue"
         )
-        self._runner: Any = None
         self._pending_count = 0
+
+    def _resolve_asr_python(self) -> Path:
+        configured = os.getenv("FUNASR_PYTHON", "").strip()
+        if configured and Path(configured).is_file():
+            return Path(configured)
+        candidates = (
+            _REPO_ROOT / ".venv-asr" / "Scripts" / "python.exe",
+            _REPO_ROOT / ".venv-asr" / "bin" / "python",
+            _REPO_ROOT / ".venv" / "Scripts" / "python.exe",
+        )
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+        import sys
+        return Path(sys.executable)
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             pending = self._pending_count
         cached_files = len(list(self.cache_dir.glob("*.json"))) if self.cache_dir.is_dir() else 0
+        asr_py = self._resolve_asr_python()
         return {
             "max_workers": 1,
             "pending_tasks": pending,
             "cache_dir": str(self.cache_dir),
             "cached_transcripts": cached_files,
+            "asr_python": str(asr_py),
         }
 
     def _safe_key(self, raw: str) -> str:
@@ -428,44 +444,179 @@ class FunASRQueueService:
             return None
         return None
 
-    def transcribe_item(self, item: CreatorSampleItem, *, diarize: bool = False) -> tuple[str, list[dict[str, Any]], bool]:
-        """返回 (transcript, speaker_segments, from_cache)。"""
-        if (item.transcript or "").strip():
-            return (item.transcript or "").strip(), list(item.speaker_segments), True
-        cached = self.read_cached(item.note_id)
-        if cached is not None:
-            return str(cached.get("transcript") or "").strip(), list(cached.get("speaker_segments") or []), True
+    def transcribe_batch(
+        self,
+        items: list[CreatorSampleItem],
+        *,
+        diarize: bool = False,
+        progress_callback: Callable[[int, int, int], None] | None = None,
+    ) -> tuple[int, int, list[str]]:
+        """批量转写视频（优先命中缓存，未命中部分单次拉起 .venv-asr 加载一次 RTX 3080 模型完成全批）。
 
-        if not item.local_media_path and not item.video_url:
-            raise ValueError(f"视频作品 {item.note_id} 缺少逐字稿与音视频源，严禁用配文替代")
+        返回 (transcribed_count, cache_hits, errors)。
+        """
+        transcribed_count = 0
+        cache_hits = 0
+        errors: list[str] = []
+        need_gpu: list[CreatorSampleItem] = []
+
+        for item in items:
+            if (item.transcript or "").strip():
+                transcribed_count += 1
+                cache_hits += 1
+                continue
+            cached = self.read_cached(item.note_id)
+            if cached is not None:
+                item.transcript = str(cached.get("transcript") or "").strip()
+                item.speaker_segments = list(cached.get("speaker_segments") or [])
+                transcribed_count += 1
+                cache_hits += 1
+                continue
+            if not item.local_media_path and not item.video_url:
+                continue
+            need_gpu.append(item)
+
+        if progress_callback:
+            progress_callback(transcribed_count, len(items), cache_hits)
+        if not need_gpu:
+            return transcribed_count, cache_hits, errors
 
         with self._lock:
             self._pending_count += 1
         try:
-            future = self._executor.submit(self._run_single_gpu_job, item, diarize)
-            return future.result()
+            future = self._executor.submit(
+                self._run_asr_subprocess_batch,
+                need_gpu,
+                diarize,
+                len(items),
+                transcribed_count,
+                cache_hits,
+                progress_callback,
+            )
+            sub_ok, sub_hits, sub_errs = future.result()
+            transcribed_count += sub_ok
+            cache_hits += sub_hits
+            errors.extend(sub_errs)
+            return transcribed_count, cache_hits, errors
         finally:
             with self._lock:
                 self._pending_count = max(0, self._pending_count - 1)
 
-    def _run_single_gpu_job(self, item: CreatorSampleItem, diarize: bool) -> tuple[str, list[dict[str, Any]], bool]:
-        from tools.asr.transcribe_bundle import FunASRRunner, transcribe_one
+    def _run_asr_subprocess_batch(
+        self,
+        need_gpu: list[CreatorSampleItem],
+        diarize: bool,
+        total_items: int,
+        base_done: int,
+        base_hits: int,
+        progress_callback: Callable[[int, int, int], None] | None,
+    ) -> tuple[int, int, list[str]]:
+        import subprocess
+        import tempfile
 
-        if self._runner is None or getattr(self._runner, "diarize", False) != diarize:
-            self._runner = FunASRRunner(device="auto", diarize=diarize)
-        local_path = Path(item.local_media_path) if (item.local_media_path or "").strip() else None
+        asr_python = self._resolve_asr_python()
+        script_path = _REPO_ROOT / "tools" / "asr" / "transcribe_bundle.py"
+        if not script_path.is_file():
+            raise RuntimeError(f"找不到转写脚本：{script_path}")
+
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        out = transcribe_one(
-            note_id=item.note_id,
-            local_media_path=local_path,
-            video_url=item.video_url,
-            runner=self._runner,
-            cache_dir=self.cache_dir,
-        )
-        transcript = str(out.get("transcript") or "").strip()
-        segments = list(out.get("speaker_segments") or [])
-        from_cache = bool(out.get("cache_hit"))
-        return transcript, segments, from_cache
+        errors: list[str] = []
+        done_now = 0
+        hits_now = 0
+
+        with tempfile.TemporaryDirectory(prefix="disassembly_asr_") as tmp:
+            tmp_dir = Path(tmp)
+            in_path = tmp_dir / "bundle_in.json"
+            out_path = tmp_dir / "bundle_out.json"
+            payload = {"samples": [item.model_dump() for item in need_gpu]}
+            in_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            cmd = [
+                str(asr_python),
+                "-u",
+                str(script_path),
+                "--bundle",
+                str(in_path),
+                "--output",
+                str(out_path),
+                "--cache-dir",
+                str(self.cache_dir),
+            ]
+            if diarize:
+                cmd.append("--diarize")
+
+            sub_env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(_REPO_ROOT),
+                env=sub_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            tail_lines: list[str] = []
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                tail_lines.append(line)
+                if len(tail_lines) > 25:
+                    tail_lines.pop(0)
+                if line.startswith("[FAIL"):
+                    errors.append(line)
+                elif line.startswith("[ASR") or line.startswith("[CACHE]"):
+                    done_now += 1
+                    if line.startswith("[CACHE]"):
+                        hits_now += 1
+                    if progress_callback:
+                        progress_callback(min(total_items, base_done + done_now), total_items, base_hits + hits_now)
+            rc = proc.wait()
+
+            if out_path.is_file():
+                out_data = json.loads(out_path.read_text(encoding="utf-8"))
+                by_id = {
+                    str(s.get("note_id") or ""): s
+                    for s in (out_data.get("samples") or [])
+                    if isinstance(s, dict)
+                }
+                ok_count = 0
+                for item in need_gpu:
+                    matched = by_id.get(item.note_id)
+                    if matched and str(matched.get("transcript") or "").strip():
+                        item.transcript = str(matched["transcript"]).strip()
+                        item.speaker_segments = list(matched.get("speaker_segments") or [])
+                        ok_count += 1
+                    else:
+                        cached = self.read_cached(item.note_id)
+                        if cached:
+                            item.transcript = str(cached.get("transcript") or "").strip()
+                            item.speaker_segments = list(cached.get("speaker_segments") or [])
+                            ok_count += 1
+                if rc != 0 and ok_count == 0:
+                    errors.append(" / ".join(tail_lines[-4:]) or f"FunASR 进程退出码 {rc}")
+                return ok_count, hits_now, errors
+
+            # 若整批中断，仍尝试从 cache_dir 回收已完成的单条转写
+            recovered = 0
+            for item in need_gpu:
+                cached = self.read_cached(item.note_id)
+                if cached:
+                    item.transcript = str(cached.get("transcript") or "").strip()
+                    item.speaker_segments = list(cached.get("speaker_segments") or [])
+                    recovered += 1
+            if recovered == 0:
+                errors.append(" / ".join(tail_lines[-4:]) or f"FunASR 子进程异常退出 (code={rc})")
+            return recovered, hits_now, errors
+
+    def transcribe_item(self, item: CreatorSampleItem, *, diarize: bool = False) -> tuple[str, list[dict[str, Any]], bool]:
+        """单条兼容接口，底层复用批量单队列逻辑。"""
+        ok, hits, errs = self.transcribe_batch([item], diarize=diarize)
+        if ok and (item.transcript or "").strip():
+            return (item.transcript or "").strip(), list(item.speaker_segments), hits > 0
+        raise RuntimeError(errs[0] if errs else f"视频 {item.note_id} 转写失败")
 
 
 def _sample_effective_text(item: CreatorSampleItem) -> str | None:
@@ -1797,29 +1948,24 @@ class DisassemblyStudioManager:
                 self._update_job(
                     job_id,
                     status="transcribing",
-                    stage=f"本机 RTX 3080 FunASR 单队列转写中（0/{len(video_need_asr)}）",
+                    stage=f"本机 RTX 3080 FunASR 单队列加载并转写中（0/{len(video_need_asr)}）",
                     progress_percent=32,
                 )
-                for idx, item in enumerate(video_need_asr, 1):
-                    try:
-                        text, segs, from_cache = self.asr_service.transcribe_item(item, diarize=False)
-                        if text:
-                            item.transcript = text
-                            item.speaker_segments = segs
-                            transcribed_count += 1
-                            if from_cache:
-                                cache_hits += 1
-                    except Exception as exc:
-                        _LOG.warning("样本 %s FunASR 转写失败，将按工程底线过滤: %s", item.note_id, exc)
-                        if len(asr_errors) < 3:
-                            asr_errors.append(f"{item.title or item.note_id}: {exc}")
-                    pct = 32 + int(28 * idx / max(1, len(video_need_asr)))
+
+                def on_asr_progress(done_cnt: int, total_cnt: int, hits_cnt: int) -> None:
+                    pct = 32 + int(28 * done_cnt / max(1, total_cnt))
                     self._update_job(
                         job_id,
                         status="transcribing",
-                        stage=f"本机 RTX 3080 FunASR 单队列转写中（{idx}/{len(video_need_asr)}，缓存命中 {cache_hits}）",
+                        stage=f"本机 RTX 3080 FunASR 单队列转写中（{done_cnt}/{total_cnt}，缓存命中 {hits_cnt}）",
                         progress_percent=pct,
                     )
+
+                transcribed_count, cache_hits, asr_errors = self.asr_service.transcribe_batch(
+                    video_need_asr,
+                    diarize=False,
+                    progress_callback=on_asr_progress,
+                )
 
             self._update_job(
                 job_id,

@@ -76,12 +76,14 @@ export function DisassemblyStudioView({
   const [profileUrl, setProfileUrl] = useState("");
   const [creatorNickname, setCreatorNickname] = useState("");
   const [readLimit, setReadLimit] = useState<number>(20);
-  const [customLimitActive, setCustomLimitActive] = useState(false);
   const [customLimitInput, setCustomLimitInput] = useState("20");
   const [sortBy, setSortBy] = useState<"likes" | "engagement">("likes");
   const [saveVisibility, setSaveVisibility] = useState<"personal" | "shared">("personal");
 
-  const resolvedReadLimit = Math.max(1, Math.min(100, Number(customLimitActive ? customLimitInput : readLimit) || readLimit || 20));
+  const parsedCustom = Number.parseInt(customLimitInput, 10);
+  const resolvedReadLimit = Number.isFinite(parsedCustom)
+    ? Math.max(1, Math.min(100, parsedCustom))
+    : readLimit;
 
   // Manual fallback fields
   const [rawText, setRawText] = useState("");
@@ -403,44 +405,38 @@ export function DisassemblyStudioView({
                 <span className="wb-style-pack-bar-label">读取作品条数</span>
                 <div className="wb-chips">
                   {LIMIT_PRESETS.map(num => (
-                    <button key={num} type="button" className="wb-chip" aria-pressed={!customLimitActive && readLimit === num}
-                      onClick={() => { setCustomLimitActive(false); setReadLimit(num); setCustomLimitInput(String(num)); }}>
+                    <button key={num} type="button" className="wb-chip" aria-pressed={resolvedReadLimit === num}
+                      onClick={() => { setReadLimit(num); setCustomLimitInput(String(num)); }}>
                       {num} 条
                     </button>
                   ))}
-                  <button type="button" className="wb-chip" aria-pressed={customLimitActive}
-                    onClick={() => setCustomLimitActive(true)}>
-                    自定义条数
-                  </button>
-                  {customLimitActive && (
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
-                      <input
-                        autoFocus
-                        type="number"
-                        aria-label="自定义读取作品条数"
-                        min={1}
-                        max={100}
-                        placeholder="1–100"
-                        value={customLimitInput}
-                        onChange={e => {
-                          const v = e.target.value;
-                          setCustomLimitInput(v);
-                          const parsed = Number(v);
-                          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
-                            setReadLimit(Math.floor(parsed));
-                          }
-                        }}
-                        onBlur={() => {
-                          const clamped = Math.max(1, Math.min(100, Math.floor(Number(customLimitInput) || 20)));
-                          setReadLimit(clamped);
-                          setCustomLimitInput(String(clamped));
-                        }}
-                        className="wb-field"
-                        style={{ width: 76, padding: "4px 8px", textAlign: "center" }}
-                      />
-                      <span>条（支持 1–100 条）</span>
-                    </label>
-                  )}
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-secondary)" }}>
+                    <span>自定义：</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="自定义读取作品条数"
+                      placeholder="1-100"
+                      value={customLimitInput}
+                      onChange={e => {
+                        const digits = e.target.value.replace(/\D+/g, "").slice(0, 3);
+                        setCustomLimitInput(digits);
+                        const n = Number.parseInt(digits, 10);
+                        if (Number.isFinite(n) && n >= 1 && n <= 100) {
+                          setReadLimit(n);
+                        }
+                      }}
+                      onBlur={() => {
+                        const n = Number.parseInt(customLimitInput, 10);
+                        const clamped = Number.isFinite(n) ? Math.max(1, Math.min(100, n)) : 20;
+                        setReadLimit(clamped);
+                        setCustomLimitInput(String(clamped));
+                      }}
+                      className="wb-field"
+                      style={{ width: 72, padding: "4px 8px", textAlign: "center" }}
+                    />
+                    <span>条（1–100）</span>
+                  </label>
                 </div>
               </div>
 
