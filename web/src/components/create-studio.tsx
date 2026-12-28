@@ -792,8 +792,9 @@ function StudioSession({
         body: activeDoc.body,
         instruction,
         architecture_id: activeDoc.architectureId,
-        style_profile_id: styleProfileId,
+        style_profile_id: isStudyAbroad && activeDocPack.is_default ? styleProfileId : null,
         style_pack_id: activeDocPack.pack_id,
+        ip_profile_id: activeIpProfile.profile_id,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
       });
@@ -1270,7 +1271,7 @@ function StudioSession({
       )}
 
       {activeDoc && report && <>
-        {hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
+        {isStudyAbroad && hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
           <div className="wb-safety-summary">
             <span style={{ color: "var(--status-error)", fontWeight: 600 }}>
               违禁词提醒：{hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).join("、")}

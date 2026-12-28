@@ -139,6 +139,7 @@ class ReviseScript(BaseModel):
     architecture_id: str | None = None
     style_profile_id: str | None = None
     style_pack_id: str | None = None
+    ip_profile_id: str | None = None
     conversation_id: str | None = None
     mode: Mode = "auto"
 
@@ -380,6 +381,9 @@ def _operator_key(actor: ActorContext) -> str:
 _CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str, StylePack | None]] = ContextVar(
     "current_rule_context", default=(None, "", None)
 )
+_CURRENT_IP_CONTEXT: ContextVar[tuple[str, dict[str, Any] | None]] = ContextVar(
+    "current_ip_context", default=("study_abroad", None)
+)
 
 
 def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None,
@@ -535,6 +539,7 @@ def _rewrite_text(item, inputs, kb, mode):
 
 def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
     rule_bundle, operator_key, style_pack = _CURRENT_RULE_CONTEXT.get()
+    domain_mode, ip_context = _CURRENT_IP_CONTEXT.get()
     if mode == "mock":
         inst = inputs.instruction.strip()
         orig_title = inputs.title.strip() or "口播稿"
@@ -569,7 +574,10 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
         operator_key=operator_key,
         style_pack=style_pack,
     )
-    out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
+    out = provider.revise_full_script(
+        inputs.title, inputs.body, inputs.instruction, kb,
+        domain_mode=domain_mode, ip_context=ip_context,
+    )
     if not out.body:
         raise HTTPException(502, "Gemini 未返回修改后的文稿")
     return out.title, out.body, inputs.conversation_id, provider.usage_tracker.summary().model_dump()
@@ -1923,18 +1931,31 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def revise_script(inputs: ReviseScript, request: Request):
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
         mode = _mode(inputs.mode)
         pack = resolve_pack(inputs.style_pack_id)
+        profile = ip_profiles.resolve_or_default(
+            inputs.ip_profile_id,
+            operator_key=op_key,
+            is_admin=actor.is_admin,
+            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
+        )
+        ip_ctx = profile.to_prompt_context()
         active_rules = rule_store.load()
         with _model_errors(mode):
-            token = _CURRENT_RULE_CONTEXT.set((active_rules, _operator_key(actor), pack))
+            token = _CURRENT_RULE_CONTEXT.set((active_rules, op_key, pack))
+            ip_token = _CURRENT_IP_CONTEXT.set((profile.industry, ip_ctx))
             try:
                 new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
             finally:
+                _CURRENT_IP_CONTEXT.reset(ip_token)
                 _CURRENT_RULE_CONTEXT.reset(token)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(
-            ScriptDraftInput(title=new_title, body=new_body), style_pack=pack
+            ScriptDraftInput(title=new_title, body=new_body),
+            style_pack=pack,
+            domain_mode=profile.industry,
+            extra_forbidden_terms=ip_ctx.get("forbidden_terms"),
         )
         log_action(actor, "revise_script", started, title=new_title,
                    script_body=new_body,

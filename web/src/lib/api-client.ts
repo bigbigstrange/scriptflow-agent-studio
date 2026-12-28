@@ -404,6 +404,7 @@ export interface ReviseScriptPayload {
   architecture_id?: string;
   style_profile_id?: string | null;
   style_pack_id?: string | null;
+  ip_profile_id?: string | null;
   conversation_id?: string | null;
   mode?: ApiMode;
 }

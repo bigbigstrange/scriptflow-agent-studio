@@ -1157,7 +1157,16 @@ class GeminiScriptProvider:
         self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
         return (response.text or "").strip()
 
-    def revise_full_script(self, title: str, body: str, instruction: str, kb: KnowledgeBase) -> RevisedScriptOutput:
+    def revise_full_script(
+        self,
+        title: str,
+        body: str,
+        instruction: str,
+        kb: KnowledgeBase,
+        *,
+        domain_mode: str = "study_abroad",
+        ip_context: dict[str, Any] | None = None,
+    ) -> RevisedScriptOutput:
         if not self.api_key:
             raise RuntimeError("Gemini 改稿需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
         from google import genai
@@ -1170,20 +1179,36 @@ class GeminiScriptProvider:
             "请严格输出 JSON（包含 title 和 body 两个独立字段）：\n"
             "- 若修改意见要求修改标题（例如“只改标题、保留正文”），必须把新标题（严格少于 20 字含标点）写入 title 字段；"
             "若要求保留正文，body 必须原样保留原正文，严禁把标题拼进 body 首行；\n"
-            "- 若修改意见仅针对正文，title 保持原标题不变，body 输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）；\n"
+            "- 若修改意见仅针对正文，title 保持原标题不变，body 输出修改后的完整正文（每句独立成行，长短句自然错落，大白话面对面聊天，自然分段空行）；\n"
             "- 任何情况下，body 首行都不得出现“标题：xxx”或与 title 重复的标题行。"
         )
-        system_instruction = (
-            "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修标题和/或正文，保持 V3.1 逐句断行节奏、"
-            "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
-            "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
-            + _format_dynamic_rules_block(
-                self.rule_bundle,
-                style_profile_id=self.style_profile_id,
-                operator_key=self.operator_key,
+        if domain_mode != "study_abroad":
+            system_instruction = (
+                "你是全领域单人口播主编，严格按修改意见精修标题和/或正文，保持当前稿件所属领域与真实事实，绝不串台到留学或其他无关行业。\n"
+                "把生硬政策/行业术语翻成普通人一听就懂的大白话，长短句错落有呼吸感，严禁写“情况一/情况二”清单体、书面抽象词、AI 报幕词、油腻口癖与虚构头衔。\n"
+                "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
+                + _build_ip_identity_block(ip_context)
+                + "\n"
+                + _format_dynamic_rules_block(
+                    self.rule_bundle,
+                    operator_key=self.operator_key,
+                    include_numeric_summary=False,
+                    include_style_profile=False,
+                    domain_mode=domain_mode,
+                )
             )
-            + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
-        )
+        else:
+            system_instruction = (
+                "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修标题和/或正文，保持 V3.1 逐句断行节奏、"
+                "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
+                "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
+                + _format_dynamic_rules_block(
+                    self.rule_bundle,
+                    style_profile_id=self.style_profile_id,
+                    operator_key=self.operator_key,
+                )
+                + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
+            )
         with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=90000)) as client:
             response = generate_with_fallback(
                 client,

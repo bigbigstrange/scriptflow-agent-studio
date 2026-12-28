@@ -836,11 +836,11 @@ def _build_deterministic_pack_draft(
     if archetype == "short_sharp_pain":
         hooks = [
             StylePackHook(id="slap_myth_open", name="反常识冷水暴击", psychology="前3秒直接打碎听众固有幻想",
-                          template="【目标人群】听我一句劝！别再被【常见误区】忽悠了！", adaptation_hint="直击选校/预科/预算误区"),
+                          template="【目标人群】听我一句劝！别再被【常见误区】忽悠了！", adaptation_hint="直击消费/决策/预算常见误区"),
             StylePackHook(id="callout_audience_pain", name="精准点名人群痛点", psychology="强代入感触发停留",
-                          template="均分【区间】想申【目标院校】的先停一下！", adaptation_hint="按双非/低GPA/转专业人群点名"),
+                          template="预算【区间】准备做【目标决策】的先停一下！", adaptation_hint="按预算/阶段/核心场景精准点名"),
             StylePackHook(id="loss_aversion_alert", name="真金白银避损预警", psychology="损失厌恶高于收益吸引",
-                          template="花几十万做【决策】前，这笔隐性账你算清楚了吗？", adaptation_hint="切入学费涨价、税费与就业回报"),
+                          template="花大钱做【决策】前，这笔隐性账你算清楚了吗？", adaptation_hint="切入涨价、税费、维护与长期回报"),
         ]
         bridges = [
             StylePackBridge(id="self_rebuttal_bridge", name="替观众嘴硬再当场拆穿", solves_flaw="防止观众心里反驳划走",
@@ -852,28 +852,28 @@ def _build_deterministic_pack_draft(
             StylePackArchitecture(
                 id="sharp_slap_action",
                 name="泼冷水反问+硬核行动令",
-                best_for="留学避坑、选错专业、预算踩雷、反常识真相",
+                best_for="大件消费避坑、选型踩雷、预算误区、反常识真相",
                 preview_summary="前3秒泼冷水破幻想 → 替观众反问再戳穿 → 亮真实代价 → 给1条死盯行动令。",
-                stages=["反常识冷水暴击开场", "自问自答拆穿常见借口", "亮官网门槛与真实代价", "给死盯一条的硬核行动令", "一句扎心反转金句自然收刀"],
+                stages=["反常识冷水暴击开场", "自问自答拆穿常见借口", "亮官方口径与真实隐性代价", "给死盯一条的硬核行动令", "一句扎心反转金句自然收刀"],
             ),
             StylePackArchitecture(
                 id="three_traps_rapid",
                 name="三连避坑短刀快拆",
-                best_for="择校雷区、中介常见套路、申请时间线陷阱",
+                best_for="行业套路拆穿、报价陷阱、决策时间线误区",
                 preview_summary="开场点名最容易踩的坑 → 连续三记短刀拆解后果 → 结尾直给替代路线。",
-                stages=["开场点名高频踩坑人群", "第一刀戳破表面光环", "第二刀算清隐性成本账", "第三刀给出可落地替代解", "一句直白现实原则干脆定音"],
+                stages=["开场点名高频踩坑人群", "第一刀戳破表面卖点", "第二刀算清隐性成本账", "第三刀给出可落地替代解", "一句直白现实原则干脆定音"],
             ),
             StylePackArchitecture(
                 id="myth_vs_reality_flip",
                 name="以为vs现实强反差对照",
-                best_for="名校录取率差、毕业就业落差、费用预期偏差",
-                preview_summary="一句话并置“你以为的”和“官网真实的”反差 → 拆核心分水岭 → 给出可执行底线。",
-                stages=["你以为vs真实数据强对照", "拆穿信息差来源", "用脱敏真实案例印证分水岭", "给出下一步底线动作"],
+                best_for="宣传落差、投入回报偏差、关键条款对照",
+                preview_summary="一句话并置“你以为的”和“真实落地的”反差 → 拆核心分水岭 → 给出可执行底线。",
+                stages=["你以为vs真实数据强对照", "拆穿信息差来源", "用真实生活场景印证分水岭", "给出下一步底线动作"],
             ),
         ]
         valves = [
             StylePackRhythmValve(id="mock_qa_valve", name="自问自答急停阀", mechanism="中段用一句尖锐反问拉回注意力",
-                                 triggers_or_phrases=["什么？你说大家都这么申？", "醒醒吧，真不是你想的那样"]),
+                                 triggers_or_phrases=["什么？你说大家都这么选？", "醒醒吧，真不是你想的那样"]),
             StylePackRhythmValve(id="one_rule_anchor", name="死盯一条收束阀", mechanism="结尾把复杂判断压成1条好记规则",
                                  triggers_or_phrases=["你就死盯一条：", "记住这个底线就行"]),
         ]
@@ -882,80 +882,80 @@ def _build_deterministic_pack_draft(
                                     phrases=["我直截了当说", "听我一句实在话", "先把话放这儿"]),
             StylePackTransitionSlot(slot_id="rebut_excuse", name="戳穿幻想反问", purpose="替观众嘴硬再拆穿",
                                     phrases=["别自己骗自己", "你真以为这么简单？", "醒醒吧，账不是这么算的"]),
-            StylePackTransitionSlot(slot_id="hard_fact", name="甩硬核证据", purpose="切入官网数字和真实代价",
-                                    phrases=["官网白纸黑字写着", "把账摊开算一眼", "真刀真枪看结果"]),
+            StylePackTransitionSlot(slot_id="hard_fact", name="甩硬核证据", purpose="切入公开条款和真实代价",
+                                    phrases=["合同白纸黑字写着", "把账摊开算一眼", "真刀真枪看结果"]),
             StylePackTransitionSlot(slot_id="action_close", name="硬核行动令", purpose="给出立刻能做的动作",
                                     phrases=["你就死盯一条", "回去先查这三项", "别急着交钱，先核对"]),
         ]
         anchors = [
             StylePackGoldenAnchor(
                 anchor_id="anchor_01",
-                title="申英国别乱冲，先把这笔账算清",
+                title="买大件别乱冲，先把这笔账算清",
                 architecture_id="sharp_slap_action",
-                avoid_keywords=["英国学费", "2028"],
+                avoid_keywords=["大件消费", "家电"],
                 body=(
-                    "打算申英国研究生的同学听我一句劝！别再稀里糊涂往热门池子里硬撞了。\n"
-                    "我直截了当说，很多人不是分数不够，是第一步选项目就把自己送进了高危区。\n"
-                    "什么？你说排名高、大家都这么申，应该没问题？别自己骗自己！\n"
-                    "官网白纸黑字写着不同学院的录取门槛和先修课要求，同一个学校，隔壁项目的录取率能差出好几倍。\n"
-                    "我见过太多均分八十出头的同学，死磕纯泛商科全军覆没，回头一看，同校交叉专业课表更硬、竞争小了一半。\n"
-                    "你就死盯一条：提交前先把官网课程模块和近两届真实去向翻透，再决定交不交申请费。\n"
-                    "记住，花钱是为了给自己买出路，不是为了给面子买单。"
+                    "准备花大钱买大件的听我一句劝！别再盯着宣传海报上的特价直接交定金了。\n"
+                    "我直截了当说，很多人不是预算不够，是第一步看报价就把自己送进了坑里。\n"
+                    "什么？你说大家都这么选，应该没问题？别自己骗自己！\n"
+                    "合同白纸黑字写着核心件保修年限和安装加项，看着便宜八百块，上门加完材料费反倒多掏两千。\n"
+                    "我见过太多人图省事扫两眼就签字，真出故障找售后扯皮，耗掉的精力比省下的钱贵多了。\n"
+                    "你就死盯一条：掏钱前先把保修条款和全部附带费用摊开问透，再决定下不下单。\n"
+                    "记住，花钱是为了给自己买省心，不是为了给面子买单。"
                 ),
             ),
             StylePackGoldenAnchor(
                 anchor_id="anchor_02",
-                title="均分不高硬冲名校？先停一下",
+                title="预算紧还硬冲高配？先停一下",
                 architecture_id="three_traps_rapid",
-                avoid_keywords=["低GPA", "双非"],
+                avoid_keywords=["高配", "预算"],
                 body=(
-                    "均分刚过八十就想硬冲顶尖名校的同学先停一下！听我一句实在话，硬莽大概率白交申请费。\n"
-                    "把账摊开算一眼：名校初筛先卡院校名单和核心专业课均分，不是文书吹得漂亮就能翻盘。\n"
-                    "醒醒吧，账不是这么算的！第一刀别碰盲目追高，第二刀别乱报跟本科毫无关联的热门专业。\n"
-                    "真想提高胜率，得把核心高分课程、匹配度高的交叉方向和可验证实习摆到前面。\n"
-                    "回去先查这三项：目标学院历年偏好、必修先修课、以及你成绩单里最硬的三门课。\n"
-                    "选专业拿不准的，评论区聊聊或者私信问我都行。"
+                    "预算卡得紧还想硬冲旗舰高配的先停一下！听我一句实在话，硬莽大概率买回来吃灰。\n"
+                    "把账摊开算一眼：宣传单上最花哨的那堆功能，普通人一年到头根本用不上三次。\n"
+                    "醒醒吧，账不是这么算的！第一刀别碰华而不实的噱头配置，第二刀别忽略后面的长期维护费。\n"
+                    "真想买得划算，得把每天高频用得上的核心性能和靠谱售后摆在最前面。\n"
+                    "回去先查这三项：核心部件质保几年、日常耗材贵不贵、真坏了本地好不好修。\n"
+                    "挑配置拿不准的，评论区聊聊或者私信问我都行。"
                 ),
             ),
         ]
     elif archetype == "story_dialogue_reversal":
         hooks = [
             StylePackHook(id="client_scene_freeze", name="咨询现场急停开场", psychology="单人复述真实求助瞬间制造悬念",
-                          template="前几天有位【背景】同学急着问我：【常见冲动决定】？听到这儿我直接叫停了他。",
-                          adaptation_hint="用真实脱敏咨询提问切入"),
+                          template="前几天有位朋友急着问我：【常见冲动决定】？听到这儿我直接叫停了他。",
+                          adaptation_hint="用真实脱敏求助提问切入"),
             StylePackHook(id="good_hand_trap", name="好牌打烂复盘切入", psychology="反差感引发自我对照",
                           template="上周复盘了一个特别可惜的案例，条件明明不差，却偏偏卡在了【隐蔽误区】。",
-                          adaptation_hint="复盘高分被拒或选校踩坑案例"),
-            StylePackHook(id="reverse_seat_open", name="换位审核官视角开场", psychology="信息差与专业掌控感",
-                          template="站到审核方对面看一眼，你就会明白为什么【直觉做法】反而最吃亏。",
-                          adaptation_hint="站在招生官/项目组视角拆局"),
+                          adaptation_hint="复盘高预期却踩坑的真实经历"),
+            StylePackHook(id="reverse_seat_open", name="换位对面视角开场", psychology="信息差与专业掌控感",
+                          template="站到对方立场对面看一眼，你就会明白为什么【直觉做法】反而最吃亏。",
+                          adaptation_hint="站在决策对方/供应方视角拆局"),
         ]
         bridges = [
             StylePackBridge(id="pause_zoom_out", name="急停拉远拆结构", solves_flaw="避免流水账讲故事",
-                            logic="先复述当事人的焦急判断，立刻按暂停键，用顾问视角点破真正卡点。"),
+                            logic="先复述当事人的焦急判断，立刻按暂停键，用过来人视角点破真正卡点。"),
             StylePackBridge(id="perspective_flip", name="对立视角换位揭秘", solves_flaw="听众只看自己忽略对方标准",
-                            logic="用“换到审核官桌上来看”把情绪冲突转化为可执行的破局顺序。"),
+                            logic="用“换到对方桌子上来看”把情绪冲突转化为可执行的破局顺序。"),
         ]
         architectures = [
             StylePackArchitecture(
                 id="case_freeze_reversal",
-                name="咨询急停+换位反转拆局",
-                best_for="真实脱敏申请复盘、低分逆袭、高分避坑、选校纠偏",
-                preview_summary="单人复述咨询卡点并叫停 → 拆解当事人盲区 → 换位审核方视角给破局顺序 → 落普适提醒。",
-                stages=["单人复述咨询现场并急停", "还原当事人的直觉误区", "切换审核方视角点破核心矛盾", "给出调序破局动作与脱敏结果", "输出不针对个人的普适提醒与收口"],
+                name="现场急停+换位反转拆局",
+                best_for="真实脱敏案例复盘、谈判避坑、方案纠偏",
+                preview_summary="单人复述咨询卡点并叫停 → 拆解当事人盲区 → 换位对面视角给破局顺序 → 落普适提醒。",
+                stages=["单人复述现场并急停", "还原当事人的直觉误区", "切换对面视角点破核心矛盾", "给出调序破局动作与结果", "输出不针对个人的普适提醒与收口"],
             ),
             StylePackArchitecture(
                 id="three_turn_story",
                 name="三幕递进案例复盘",
-                best_for="跨专业申请、时间线补救、家庭预算分歧沟通",
-                preview_summary="开局抛困境 → 中段揭隐藏变量形成反转 → 结尾给出低风险操作清单。",
-                stages=["抛出真实脱敏困境", "拆解第一轮失败原因", "引入关键前置核对完成反转", "沉淀普通家庭可直接照抄的法则"],
+                best_for="复杂决策、临时补救、预算分歧沟通",
+                preview_summary="开局抛困境 → 中段揭隐藏变量形成反转 → 结尾给出低风险操作思路。",
+                stages=["抛出真实脱敏困境", "拆解第一轮踩坑原因", "引入关键前置核对完成反转", "沉淀普通人可直接照抄的法则"],
             ),
             StylePackArchitecture(
                 id="calm_myth_diagnosis",
                 name="冷静拆局+顺序重排",
-                best_for="策略规划、背景短板弥补、多Offer二选一",
-                preview_summary="不制造焦虑，用冷静顾问口吻拆出“顺序做反了”的本质，给出三步重排解法。",
+                best_for="策略规划、短板弥补、多方案二选一",
+                preview_summary="不制造焦虑，用冷静口吻拆出“顺序做反了”的本质，给出三步重排解法。",
                 stages=["点出看似合理却暗藏风险的做法", "拆解为什么顺序反了会失主动权", "给出三步前置核对解法", "一句克制专业原则自然收口"],
             ),
         ]
@@ -963,91 +963,91 @@ def _build_deterministic_pack_draft(
             StylePackRhythmValve(id="calm_freeze", name="冷静急停阀", mechanism="在情绪最高点按暂停，切回理性拆局",
                                  triggers_or_phrases=["听到这儿我直接叫停了他", "先别急着往下走，咱们停一拍"]),
             StylePackRhythmValve(id="reverse_lens", name="对面视角切换阀", mechanism="一句换位让听众恍然大悟",
-                                 triggers_or_phrases=["站到审核方对面看一眼", "把位置换一下就全通了"]),
+                                 triggers_or_phrases=["站到对面看一眼", "把位置换一下就全通了"]),
         ]
         slots = [
-            StylePackTransitionSlot(slot_id="scene_open", name="单人现场复述", purpose="自然带出脱敏咨询场景",
-                                    phrases=["前几天有位同学问我", "上周复盘了个挺典型的案例", "我碰到过好几位家长这么想"]),
-            StylePackTransitionSlot(slot_id="calm_stop", name="顾问急停纠偏", purpose="温和但笃定地按下暂停键",
+            StylePackTransitionSlot(slot_id="scene_open", name="单人现场复述", purpose="自然带出脱敏真实场景",
+                                    phrases=["前几天有位朋友问我", "上周复盘了个挺典型的案例", "我碰到过好几位这么想的人"]),
+            StylePackTransitionSlot(slot_id="calm_stop", name="冷静急停纠偏", purpose="温和但笃定地按下暂停键",
                                     phrases=["听到这儿我直接叫停了", "没有冒犯的意思，但这一步很险", "先别急着按自己的直觉拍板"]),
             StylePackTransitionSlot(slot_id="lens_flip", name="换位拆穿本质", purpose="切到对面视角讲清规则",
-                                    phrases=["站到审核方对面看一眼", "把顺序调一下就不一样了", "真正卡住的其实不是分数"]),
+                                    phrases=["站到对面看一眼", "把顺序调一下就不一样了", "真正卡住的其实不是价格"]),
             StylePackTransitionSlot(slot_id="takeaway_close", name="普适复盘收尾", purpose="落到普通人可复用的原则",
                                     phrases=["前期把规则核对透", "少一点想当然的假设", "把主动权留在自己手里"]),
         ]
         anchors = [
             StylePackGoldenAnchor(
                 anchor_id="anchor_01",
-                title="条件不错却连收拒信，问题出在哪",
+                title="报价看着最低却超支？顺序搞反了",
                 architecture_id="case_freeze_reversal",
-                avoid_keywords=["拒信", "顺序"],
+                avoid_keywords=["装修", "报价"],
                 body=(
-                    "前几天有位同学拿着不错的均分急着问我，能不能把热门商科全铺一遍直接递交？\n"
-                    "听到这儿我直接叫停了他。没有冒犯的意思，但按这个顺序交表，主动权一下就丢了。\n"
-                    "很多家庭最大的误区，就是拿自己的主观期待替招生官做决定，以为分数过线就万事大吉。\n"
-                    "站到审核方对面看一眼：同样均分八十五的申请人一抓一大把，对方真正筛的是你的专业课结构和研究方向对不对口。\n"
-                    "后来我们把顺序调了一下，先逐条核对官网先修课清单，撤掉两个纯粹凑数的热门方向，换上跟他定量课程高度贴合的交叉项目。\n"
-                    "前期把规则核对透，少一点想当然的假设，整套材料的说服力才立得住。\n"
-                    "把能控的变量先控住，比临门一脚赌运气稳得多。"
+                    "前几天有位朋友拿着一份低得惊人的打包报价急着问我，能不能趁月底优惠赶紧把合同签了？\n"
+                    "听到这儿我直接叫停了他。没有冒犯的意思，但按这个顺序拍板，主动权一下就丢了。\n"
+                    "很多人最大的误区，就是只盯最底下的总价数字，以为砍掉两万就是捡了便宜。\n"
+                    "站到对面看一眼：人工和主材成本都明摆在那儿，总价硬压低两万，利润一定得从漏报项目里补回来。\n"
+                    "后来我们把顺序调了一下，先不谈总价，让对方把材料型号、施工范围和增项上限逐条写死在附件里再比三家。\n"
+                    "单子一摊平，原先看着最便宜的那家，算上隐形增项反而是总价最高的一家。\n"
+                    "前期把规则核对透，少一点想当然的假设，把能控的变量先控住，比临门一脚赌运气稳得多。"
                 ),
             ),
             StylePackGoldenAnchor(
                 anchor_id="anchor_02",
-                title="双非想申名校，别把顺序做反了",
+                title="条件不差却总谈崩？错在第一步",
                 architecture_id="calm_myth_diagnosis",
-                avoid_keywords=["双非", "名校"],
+                avoid_keywords=["谈崩", "顺序"],
                 body=(
-                    "上周复盘了个挺典型的案例：一位同学早早刷高了语言成绩，却在临递交前发现目标院校根本不在自己能匹配的梯队里。\n"
-                    "先别急着按自己的直觉拍板。把位置换一下就全通了：审核官拿到申请材料，先看院校背景和核心课匹配度，语言只是达标门槛。\n"
-                    "如果前期没核对清楚各学院的真实门槛和课程偏好，后面花再多时间包装文书，也很难弥补方向偏差。\n"
-                    "真正稳妥的节奏是倒推着走：先看官网公开门槛，再对照自己的成绩单挑最契合的梯度项目，最后再围绕这个项目打磨经历。\n"
-                    "把主动权留在自己手里，比盲目广撒网省心太多。如果正好卡在选校顺序上，有疑问可以评论区聊聊或者私信问我。"
+                    "上周复盘了个挺典型的案例：一位朋友前期花了不少功夫准备方案，却在最后拍板前因为核心预期没对齐直接谈崩。\n"
+                    "先别急着按自己的直觉拍板。把位置换一下就全通了：对方做决定前，先看核心底线能不能对得上，细节包装都是锦上添花。\n"
+                    "如果前期没核对清楚对方的真实标准和红线，后面花再多精力打磨表面细节，也很难弥补方向偏差。\n"
+                    "真正稳妥的节奏是倒推着走：先把核心底线和硬条件摊开对齐，再对照自身筹码选最契合的方案，最后再谈细节优惠。\n"
+                    "把主动权留在自己手里，比盲目忙活省心太多。如果正好卡在决策顺序上，评论区聊聊或者私信问我都行。"
                 ),
             ),
         ]
     else:
         hooks = [
             StylePackHook(id="data_contrast_open", name="反常识数据对照开场", psychology="数字反差制造认知好奇",
-                          template="你以为【常规认知】？把官网数字摊开一看，真实差距比想象大得多。", adaptation_hint="切入录取率、学费与周期数据"),
+                          template="你以为【常规认知】？把真实账本摊开一看，差距比想象大得多。", adaptation_hint="切入费用、回报与周期反差数据"),
             StylePackHook(id="sandbox_question", name="生活场景提问切入", psychology="降低专业门槛",
-                          template="把【复杂政策】换算成日常生活里的一笔账，你一听就懂。", adaptation_hint="用生活类比拆解政策或回报"),
+                          template="把【复杂规则】换算成日常生活里的一笔账，你一听就懂。", adaptation_hint="用生活类比拆解复杂规则或回报"),
             StylePackHook(id="conclusion_ahead", name="结论前置破题", psychology="前3句给明确判断留住高意向人群",
-                          template="【热点问题】别急着听风就是雨，一句话看清底层逻辑。", adaptation_hint="直接给政策或择校判断"),
+                          template="【热点问题】别急着听风就是雨，一句话先看清真正划算还是吃亏。", adaptation_hint="直接亮明核心判断"),
         ]
         bridges = [
             StylePackBridge(id="one_line_frame", name="一句话定性承接", solves_flaw="避免背景铺垫过长",
                             logic="第3句直接定性核心机制，引出后续分层拆解。"),
             StylePackBridge(id="sandbox_enter", name="生活沙盘直接代入", solves_flaw="术语堆砌导致晦涩",
-                            logic="用日常小生意或家庭账本先跑通逻辑，再回扣真实政策。"),
+                            logic="用日常小生意或家庭账本先跑通逻辑，再回扣真实规则。"),
         ]
         architectures = [
             StylePackArchitecture(
                 id="deep_layer_breakdown",
                 name="剥洋葱逐层拆解",
-                best_for="政策变化、院校财政、专业录取机制深度解读",
-                preview_summary="抛反常现象 → 先看表面变化 → 拆底层成本与审核机制 → 给出可执行判断。",
-                stages=["抛出反常现象与核心判断", "拆解表面直接变化", "切入官网口径与底层机制", "用真实脱敏案例验证", "落到听众可执行核对清单"],
+                best_for="政策变化、行业规则、价格机制深度解读",
+                preview_summary="抛反常现象 → 先看表面变化 → 拆隐性成本与运行机制 → 给出可执行判断。",
+                stages=["抛出反常现象与核心判断", "拆解表面直接变化", "切入公开规则与真实利益链", "用贴近生活的场景验证", "落到听众立刻能用的判断法则"],
             ),
             StylePackArchitecture(
                 id="model_plus_reality",
                 name="理想账本加现实摩擦",
-                best_for="留学预算回报、学制工签、奖学金测算",
-                preview_summary="先算理想账 → 转折引入现实变量（汇率/政策/就业）→ 给出实操底线。",
-                stages=["先跑通最直观的理想账本", "转折指出容易漏算的现实变量", "逐项核对官网新口径", "给不同预算家庭的落地建议"],
+                best_for="大额消费回报、长期投入、补贴优惠测算",
+                preview_summary="先算理想账 → 转折引入现实变量（维护/折旧/隐性成本）→ 给出实操底线。",
+                stages=["先跑通最直观的理想账本", "转折指出容易漏算的现实摩擦", "逐项核对真实使用代价", "给不同需求人群的落地建议"],
             ),
             StylePackArchitecture(
                 id="multi_path_compare",
                 name="多路径横向对照",
-                best_for="跨国联申、同校不同专业对比、直申与替代路径",
+                best_for="多方案对比、同预算不同选择、替代路线权衡",
                 preview_summary="抛统领问题 → 拆3条路径对比门槛与回报 → 总结选型铁律。",
-                stages=["抛出核心选型问题", "横向拆解三条路径的硬门槛", "点明各自隐性代价", "收束到如何按自身条件匹配"],
+                stages=["抛出核心选型问题", "横向拆解三条路径的硬条件", "点明各自隐性代价", "收束到如何按自身场景匹配"],
             ),
         ]
         valves = [
             StylePackRhythmValve(id="breath_brake", name="复杂信息急刹车", mechanism="专业数据后用大白话安抚并给结论",
                                  triggers_or_phrases=["听个大概就行，咱直接看结论", "说白了落到你身上就一件事"]),
             StylePackRhythmValve(id="mid_rehook", name="中段悬念微钩子", mechanism="中段抛出第二层反差维持完播",
-                                 triggers_or_phrases=["这事儿还没完", "更关键的还在后面一行"]),
+                                 triggers_or_phrases=["这事儿还没完", "更关键的还在后头"]),
         ]
         slots = [
             StylePackTransitionSlot(slot_id="plain_truth", name="直给大实话", purpose="拉近距离亮核心观点",
@@ -1055,73 +1055,72 @@ def _build_deterministic_pack_draft(
             StylePackTransitionSlot(slot_id="detail_zoom", name="细节深挖", purpose="引出容易被忽略的条款",
                                     phrases=["有一点容易看漏", "再往下看一行", "这儿有个细节"]),
             StylePackTransitionSlot(slot_id="key_mark", name="划重点停顿", purpose="提醒听众记住关键信息",
-                                    phrases=["这里要划重点", "先看这一条", "最要紧的是这点"]),
+                                    phrases=["这里要划重点", "最要紧的是这点", "这句话得留意"]),
             StylePackTransitionSlot(slot_id="audience_q", name="替观众发问", purpose="自然承接下一层逻辑",
                                     phrases=["你可能想问", "那问题来了", "听到这儿你会想"]),
             StylePackTransitionSlot(slot_id="concrete_calc", name="具象算账", purpose="用账本和例子落地",
-                                    phrases=["咱们算笔账", "拿课表来看", "打个比方"]),
+                                    phrases=["咱们算笔账", "把账摊开看", "打个比方"]),
             StylePackTransitionSlot(slot_id="action_step", name="落地行动", purpose="自然过渡到结尾建议",
                                     phrases=["我的建议很简单", "先从这步来", "回去先看看"]),
         ]
         anchors = [
             StylePackGoldenAnchor(
                 anchor_id="anchor_01",
-                title="留学算账别只看学费，这三项最易漏",
+                title="大额消费别只看标价，三项最易漏",
                 architecture_id="model_plus_reality",
-                avoid_keywords=["学费", "汇率"],
+                avoid_keywords=["标价", "维护费"],
                 body=(
-                    "讲实在的，很多家庭做留学预算，光盯着官网标的那一栏学费数字，算到最后往往超支一大截。\n"
-                    "说白了，账面上的学费只是理想账本，真正拉开差距的，是后面加进来的三项现实摩擦。\n"
-                    "先看这一条：不同城市的房租和生活费差距非常大，首都圈和非核心城市一年就能差出十来万。\n"
-                    "再往下看一行，很多热门项目每年都会按通胀小幅调整学费，加上汇率和签证医疗附加费，整本账必须留出安全垫。\n"
-                    "你可能想问，那预算卡在三四十万的家庭是不是就没机会冲好学校了？其实真不是。\n"
-                    "咱们算笔账：把一年制紧缩项目、高性价比地区以及奖学金减免口径并排放到一起看，很多时候换个地区或细分专业，总花费能直接降下来一大块。\n"
-                    "之前帮一位理工科同学梳理方案时，他原本只盯着最贵的单一城市，后来按官网数据对照完总投入和课程设置，转去同梯队另一所院校，既省了预算，课程含金量还更高。\n"
-                    "我的建议很简单：做选校表之前，先把学费、生活费、附加费和目标就业出口写进同一张表，别只看单一榜单做决定。\n"
+                    "讲实在的，很多人做大额消费预算，光盯着商品明面上的那栏标价数字，算到最后往往超支一大截。\n"
+                    "说白了，账面上的标价只是理想账本，真正拉开差距的，是后面悄悄加进来的隐性摩擦。\n"
+                    "最要紧的是这点：买回来之后的日常耗材、保险维护和售后成本，不同产品几年下来能差出好几万。\n"
+                    "再往下看一行，很多看似诱人的折扣套餐，往往把核心保修年限悄悄缩短，或者把必装配件拆出来单独收费。\n"
+                    "你可能想问，那预算有限的普通家庭，是不是就只能将就凑合了？其实真不是。\n"
+                    "咱们算笔账：把入手总价、三年持有成本和二手残值并排放到一张纸上看，很多时候换一个务实配置，总花费直接省下一大块，体验还不打折。\n"
+                    "打个比方，同样是买日常高频用的大件，死盯华而不实的噱头款最容易当冤大头，挑核心部件过硬、售后省心的走量款，长期用下来反而最踏实。\n"
+                    "我的建议很简单：掏钱之前，把标价、必选加项和三年维护账写在同一张表里对一遍，别只看海报数字拍板。\n"
                     "提前把账算在前面，比交完定金再后悔踏实得多。"
                 ),
             ),
             StylePackGoldenAnchor(
                 anchor_id="anchor_02",
-                title="同校不同专业，申请难度能差多远",
+                title="同样预算选方案，差距能有多大",
                 architecture_id="deep_layer_breakdown",
-                avoid_keywords=["同校", "专业"],
+                avoid_keywords=["预算", "方案"],
                 body=(
-                    "很多同学选校只看综合排名，觉得进了同一所大学，各个专业难度应该差不多。说句大实话，这恰恰是最容易踩空的误区。\n"
-                    "这里要划重点：名校不同学院的招生体量、申请池密度和先修课门槛，完全是几套独立标准。\n"
-                    "有一点容易看漏，大家扎堆冲的纯泛商科，往往是申请人数最多、筛选最严的池子；而同校下面偏定量分析、数字管理或交叉学科的项目，不仅课表更扎实，竞争压力也合理得多。\n"
-                    "那问题来了，怎么判断自己到底该冲哪个细分方向？拿课表来看，直接翻官网的模块清单和先修要求，看看你成绩单里高分课能对应上几门。\n"
-                    "打个比方，同样是参加比赛，硬挤进高手扎堆的赛道容易陪跑，选一个跟自己核心优势完全贴合的分组，胜算会高出很多。\n"
-                    "之前有位均分中等的同学，一开始非热门大类不申，后来把成绩单拆开逐门核对，转申同校一个强调数据分析的交叉项目，顺利拿到理想录取。\n"
-                    "先从这步来：别光看专业名字好不好听，把目标学院的官网课程表和近两年录取偏好逐条对齐。\n"
-                    "对细分专业课表还有疑问的，评论区聊聊或者私信问我都行。"
+                    "很多人挑服务或者买大件，只看牌子响不响，觉得花差不多的钱，拿到手的体验应该大差不差。说句大实话，这恰恰是最容易踩空的误区。\n"
+                    "这里要划重点：同一个大类底下，不同细分产品面向的人群、用料标准和利润结构，完全是几套独立账本。\n"
+                    "有一点容易看漏，大家扎堆冲的网红爆款，往往营销费用占了大头，真正花在核心品质上的比例反而不高；而同梯队里低调扎实的务实款，性价比高出很多。\n"
+                    "那问题来了，普通人不懂行，怎么一眼筛出靠谱的那一档？把账摊开看，直接翻核心参数、保修细则和老用户用满一年后的真实吐槽。\n"
+                    "打个比方，就像去馆子吃饭，门口排队最长的网红店未必最好吃，看后厨食材新不新鲜、回头客多不多，基本就不会踩大雷。\n"
+                    "回去先看看你最在乎的那两个核心需求，别被一堆用不上的花哨卖点带偏节奏。\n"
+                    "对这类方案挑选还有疑问的，评论区聊聊或者私信问我都行。"
                 ),
             ),
         ]
 
     cadence_moves = [
         StylePackCadenceMove(id="move_1", name="短句砸重点", technique="核心结论压到 15 字以内单独成句",
-                             example="说白了，先看门槛再看排名。"),
+                             example="说白了，先算总账再看标价。"),
         StylePackCadenceMove(id="move_2", name="自问自答提速", technique="用一句听众心里的疑问承接下一层证据",
-                             example="你可能想问，那均分一般怎么办？"),
+                             example="你可能想问，那预算紧怎么办？"),
         StylePackCadenceMove(id="move_3", name="具体动作落点", technique="结尾不喊空话，给一个 5 分钟能做完的核对动作",
-                             example="回去先翻目标项目官网的必修课列表。"),
+                             example="掏钱前先把保修和加项条款翻一遍。"),
     ]
     rewrite_pairs = [
         StylePackRewritePair(before="综上所述", after="说白了"),
         StylePackRewritePair(before="值得注意的是", after="有一点容易看漏"),
-        StylePackRewritePair(before="学术含金量", after="专业课硬不硬"),
-        StylePackRewritePair(before="综合评估适配度", after="拿你的成绩单逐条对课表"),
+        StylePackRewritePair(before="核心竞争力", after="真本事硬不硬"),
+        StylePackRewritePair(before="综合评估适配度", after="拿你的真实需求一条条对"),
         StylePackRewritePair(before="存在较大不确定性", after="变数不小，容易踩空"),
         StylePackRewritePair(before="优化资源配置", after="把钱和时间花在刀刃上"),
     ]
     endings = [
-        StylePackEndingExample(topic_type="选校定校", decision_point="背景与梯队不匹配",
-                               ending_example="拿不准梯度怎么搭的，可以在评论区聊聊，或者私信问我。"),
-        StylePackEndingExample(topic_type="政策费用", decision_point="担心涨价或规则变化影响自己这届",
-                               ending_example="对新政适用时间线还有疑问的，评论区留言或者私信问我都行。"),
-        StylePackEndingExample(topic_type="低分逆袭", decision_point="不确定短板能不能靠选专业绕开",
-                               ending_example="还在纠结交叉方向怎么挑的，欢迎评论区说说，或者私信聊聊。"),
+        StylePackEndingExample(topic_type="方案选型", decision_point="需求与方案不匹配",
+                               ending_example="拿不准哪种方案适合自己的，可以在评论区聊聊，或者私信问我。"),
+        StylePackEndingExample(topic_type="政策费用", decision_point="担心规则变化或隐性收费",
+                               ending_example="对最新规则和费用细则还有疑问的，评论区留言或者私信问我都行。"),
+        StylePackEndingExample(topic_type="避坑复盘", decision_point="担心信息差导致吃亏",
+                               ending_example="还在纠结怎么避开这些坑的，欢迎评论区说说，或者私信聊聊。"),
     ]
 
     for anchor in anchors:
@@ -1216,7 +1215,7 @@ def _refine_draft_with_skill_llm(
         f"2. 呈现形态严格锁定为 **单人口播提词器（solo_teleprompter）**，严禁生成任何 [学生]/[顾问] 等多角色台本标签；\n"
         f"3. 架构与口语骨架必须跨行业通用（industry_agnostic=true），不得把原博主领域专有词写进架构名或口语槽；\n"
         f"4. 严禁在输出中出现任何原博主防串台词：{forbidden_str}；严禁出现保录/包过/100%录取/加我微信等违规词；\n"
-        f"5. 黄金示范稿（anchors）必须 100% 套用我方「高端留学规划师」真实业务底座，严格符合字数边界 "
+        f"5. 黄金示范稿（anchors）必须采用**跨行业通用的日常消费/决策/避坑场景**（严禁写死留学、选校、均分等单一行业，也严禁照搬原博主行业素材），严格符合字数边界 "
         f"{base_draft.manifest.length_policy.target_min_chars}–{base_draft.manifest.length_policy.target_max_chars} 字；"
         f"严禁把私信/留资推销写死进 architectures 骨架步骤里；2 篇 anchors 固定为 1 篇纯自然流无钩子结尾 + 1 篇自然流极轻 1 句互动收尾。\n\n"
         f"请仅输出一个合法 JSON 对象，结构如下：\n"
@@ -1230,7 +1229,7 @@ def _refine_draft_with_skill_llm(
         f'"architectures":[{{"id":"snake_id","name":"8-14字架构名","best_for":"适用选题","preview_summary":"1句话爽感概括","stages":["步骤1","步骤2","步骤3","步骤4"]}}],'
         f'"rhythm_valves":[{{"id":"snake_id","name":"节奏阀名","mechanism":"触发机制","triggers_or_phrases":["短语1","短语2"]}}],'
         f'"transition_slots":[{{"slot_id":"slot_1","name":"功能槽名","purpose":"说话意图","phrases":["短语1","短语2","短语3"]}}],'
-        f'"cadence_moves":[{{"id":"move_1","name":"微动作名","technique":"怎么用","example":"基于留学改写的自然示例"}}],'
+        f'"cadence_moves":[{{"id":"move_1","name":"微动作名","technique":"怎么用","example":"跨行业通用的自然口播示例"}}],'
         f'"written_to_oral_pairs":[{{"before":"书面表达","after":"该风格口语表达"}}],'
         f'"anchors":[{{"anchor_id":"anchor_01","title":"19字内强钩子标题","architecture_id":"对应架构id","avoid_keywords":["词1","词2"],"body":"完整单人口播示范稿"}}],'
         f'"topic_specific_ending_examples":[{{"topic_type":"选题类型","decision_point":"听众卡点","ending_example":"仅1句自然流轻互动收尾（严禁硬广服务推销）"}}]}}\n'
