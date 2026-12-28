@@ -1,6 +1,6 @@
 """官网调研、人工选钩子与口播生成的数据契约。"""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +20,7 @@ __all__ = [
 LiveSearchCategory = Literal[
     "university_official_admissions", "government_immigration_and_education_policy",
     "study_abroad_breaking_news",
+    "industry_authoritative_data", "industry_breaking_news",
 ]
 HookOptionId = Literal["A", "B", "C"]
 TrafficMode = Literal["pure_organic", "organic_soft_hook"]
@@ -42,6 +43,9 @@ class TopicRequest(_PipelineModel):
     style_pack_id: str = DEFAULT_STYLE_PACK_ID
     style_profile_id: str | None = None
     hot_news_context: HotNewsContext | None = None
+    ip_profile_id: str | None = None
+    industry: str = "study_abroad"
+    ip_context: dict[str, Any] | None = None
 
 
 class LiveOfficialEvidence(_PipelineModel):
@@ -76,6 +80,7 @@ class MergedResearchBundle(_PipelineModel):
     matched_insight_ids: list[str]
     recommended_magnet_id: str | None
     live_search_succeeded: bool
+    domain_mode: str = "study_abroad"
     local_kb_references: list[LocalKBFactReference] = Field(default_factory=list)
     research_notes: list[str] = Field(default_factory=list)
 

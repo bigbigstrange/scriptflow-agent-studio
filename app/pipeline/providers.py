@@ -30,6 +30,29 @@ DEFAULT_GEMINI_WRITER_MODEL = "gemini-4-hydrogen"
 DEFAULT_GEMINI_THINKING_LEVEL = "MEDIUM"
 V31_STYLE_ANCHORS_PATH = Path(__file__).resolve().parents[1] / "assets" / "v31_style_anchors.json"
 GOLDEN_CONVERSATIONAL_ANCHOR_PATH = Path(__file__).resolve().parents[1] / "assets" / "golden_conversational_anchor.json"
+UNIVERSAL_CONVERSATIONAL_ANCHORS_PATH = Path(__file__).resolve().parents[1] / "assets" / "universal_conversational_anchors.json"
+
+
+def load_universal_conversational_anchor(topic: str = "", archetype: str = "solo_deep_knowledge") -> str | None:
+    """加载全领域通用的活人聊天语感标杆（按原型匹配并避开同题材，传递零书面词与术语翻人话语感）。"""
+    if not UNIVERSAL_CONVERSATIONAL_ANCHORS_PATH.is_file():
+        return None
+    data = json.loads(UNIVERSAL_CONVERSATIONAL_ANCHORS_PATH.read_text(encoding="utf-8"))
+    anchors = data.get("anchors") or []
+    topic_cf = (topic or "").casefold()
+    candidates = [
+        item for item in anchors
+        if not any(kw.casefold() in topic_cf for kw in item.get("avoid_keywords", []))
+    ]
+    if not candidates:
+        candidates = anchors
+    matched = next((item for item in candidates if item.get("archetype") == archetype), None) or (candidates[0] if candidates else None)
+    if not matched:
+        return None
+    return (
+        "【全领域活人聊天语感标杆（只学习这种把专业词翻成大白话、长短句错落有呼吸感、不写“情况一/情况二”清单、像朋友面对面聊天的松弛感，严禁照抄其中具体行业或内容）】\n"
+        f"{matched['title']}\n{matched['body']}"
+    )
 
 
 def load_conversational_anchor(topic: str = "") -> str | None:
@@ -176,7 +199,7 @@ def _compact_style_pack_context(style_pack: StylePack, architecture_id: str | No
     }, ensure_ascii=False, separators=(",", ":"))
 
 
-def _select_pack_oral_style_block(style_pack: StylePack, seed_text: str) -> str:
+def _select_pack_oral_style_block(style_pack: StylePack, seed_text: str, *, restrained: bool = False) -> str:
     bank = style_pack.oral_bank
     digest = hashlib.sha256(seed_text.encode("utf-8")).digest()
 
@@ -186,14 +209,22 @@ def _select_pack_oral_style_block(style_pack: StylePack, seed_text: str) -> str:
         start = offset % len(items)
         return (items[start:] + items[:start])[:min(count, len(items))]
 
+    raw_slots = rotate(bank.transition_slots, 3, digest[0]) if restrained else bank.transition_slots
     slots = [
-        {"name": slot.name, "purpose": slot.purpose, "phrases": rotate(slot.phrases, 3, digest[i % len(digest)])}
-        for i, slot in enumerate(bank.transition_slots)
+        {"name": slot.name, "purpose": slot.purpose, "phrases": rotate(slot.phrases, 2 if restrained else 3, digest[i % len(digest)])}
+        for i, slot in enumerate(raw_slots)
     ]
     moves = rotate(bank.cadence_moves, 3, digest[-2])
     pairs = rotate(bank.written_to_oral_pairs, 5, digest[-1])
+    rules = (
+        [
+            "全篇最多挑 2–3 处顺口自然带入即可，绝不允许每段开头都套口头禅，其余过渡靠事实因果与短问衔接。",
+            "同一衔接词全篇最多出现 1 次，严禁机械堆砌。",
+        ]
+        if restrained else bank.usage_rules
+    )
     return f"【当前风格包（{style_pack.display_name}）口语衔接、节奏微动作与书面转口语对照】\n" + json.dumps({
-        "usage_rules": bank.usage_rules,
+        "usage_rules": rules,
         "transition_slots": slots,
         "cadence_moves": [move.model_dump(exclude={"id"}) for move in moves],
         "written_to_oral_pairs": [pair.model_dump() for pair in pairs],
@@ -278,6 +309,108 @@ def _compact_research_for_writer(research: MergedResearchBundle) -> str:
     }, ensure_ascii=False, separators=(",", ":"))
 
 
+_STUDY_ABROAD_ANCHOR_RE = re.compile(r"留学|选校|学费|均分|招生官|申硕|美本|名校|双非|保录|成绩单|港新|英澳")
+
+
+def _build_ip_identity_block(ip_context: dict[str, Any] | None) -> str:
+    ctx = ip_context or {}
+    industry_label = str(ctx.get("industry_label") or "全领域通用").strip()
+    persona_name = str(ctx.get("persona_name") or "").strip()
+    persona_bio = str(ctx.get("persona_bio") or "").strip()
+    business_scope = str(ctx.get("business_scope") or "").strip()
+    tone_notes = str(ctx.get("tone_notes") or "").strip()
+    forbidden_terms = [str(t).strip() for t in (ctx.get("forbidden_terms") or []) if str(t).strip()]
+    knowledge_notes = str(ctx.get("knowledge_notes") or "").strip()
+
+    parts = [f"【当前创作领域与 IP 身份定位（绝对边界，严禁串台到留学或其他无关行业）】\n- 所属领域：{industry_label}"]
+    if persona_name or persona_bio:
+        who = persona_name or "主讲人"
+        bio_part = f"（{persona_bio}）" if persona_bio else ""
+        parts.append(f"- 出镜人设：{who}{bio_part}。仅在语境自然时顺带体现经验，不机械背简历。")
+    else:
+        parts.append(
+            "- 出镜人设：通用无固定人设模式（以客观、懂行的领域内行人/观察者视角直接聊透问题）。"
+            "严禁自称“李颖博士”或任何特定姓名，严禁捏造博士学历、留学规划经历或虚构从业年限。"
+        )
+    if business_scope:
+        parts.append(f"- 业务与内容范围：{business_scope}")
+    if tone_notes:
+        parts.append(f"- 说话分寸与偏好：{tone_notes}")
+    if forbidden_terms:
+        parts.append(f"- 当前 IP 个人避讳词（VETO 红线，严禁出现）：{'、'.join(forbidden_terms)}")
+    if knowledge_notes:
+        parts.append(f"【当前 IP 私有资料与真实案例库（仅作客观素材参考，严禁编造未列出的具体案例）】\n{knowledge_notes[:4000]}")
+    else:
+        parts.append("【真实性约束】当前未提供具体客户个案，如需举例请用“打个比方 / 假设有两种常见情况”自然说明，严禁凭空编造虚假个案。")
+    return "\n".join(parts)
+
+
+def _build_universal_writer_system_prompt(
+    kb: KnowledgeBase,
+    research: MergedResearchBundle,
+    selected_architecture_id: str | None,
+    *,
+    rule_bundle=None,
+    operator_key: str = "",
+    style_pack: StylePack | None = None,
+    traffic_mode: str = "pure_organic",
+    ip_context: dict[str, Any] | None = None,
+) -> str:
+    pack = style_pack if style_pack is not None else get_style_pack_registry().get_pack(None)
+    style = kb.style_and_redlines
+    dictionary = kb.xiaolin.de_ai_oral_dictionary
+    m = pack.manifest
+    lp = m.length_policy
+    de_ai_dict_json = json.dumps({
+        "banned_written_connectors": dictionary.banned_written_connectors,
+        "connector_replacements": dictionary.connector_replacements,
+        "dialog_particles": dictionary.dialog_particles,
+        "roleplay_rules": dictionary.roleplay_rules[:2],
+    }, ensure_ascii=False, separators=(",", ":"))
+    lines = [
+        f"【全领域单人口播总纲】严格围绕用户选题「{research.topic}」及其所属领域创作纯单人口播稿，绝不扯到留学、选校、学费、签证或任何与选题无关的行业。",
+        f"【当前叙事骨架与风格节奏：{m.display_name}（原型：{m.archetype}）】只吸收该风格包的骨架推进逻辑、钩子公式、口语节奏与句长呼吸，严禁念出框架术语，严禁混入原博主身份或原行业素材。",
+        "【像真人面对镜头聊天（最高优先级，彻底去 AI 腔与通稿腔！）】\n"
+        "- 把新闻通稿、政策条文、行业报告里的专业术语全部翻译成菜市场大爷大妈都能听懂的大白话！不要照念“政策红利、技术门槛、硬指标、渗透率、减半征收、三部门公告、减税目录”这类书面词；必须提的关键数字或规则，当场用一句生活类比或买单算账讲明白。\n"
+        "- 严禁写“情况一 / 情况二”“第一点 / 第二点 / 第三点”“先看这一条 / 接着看 / 最后看”的 AI 说明书清单！改用“你要是……那就……；反过来如果你……”自然带入具体生活场景。\n"
+        "- 严禁每段开头都机械堆砌口头禅（全篇最多自然带 2–3 处衔接词即可，不要把“说句大实话 / 这事儿还没完 / 你可能想问 / 有一点容易看漏 / 落到你身上就一件事 / 咱们算笔账”全塞进同一篇！）。\n"
+        "- 打破每句都是 18 字的 AI 节拍器！长短句自然错落，穿插 4–8 字的短问或短评（如“啥意思？”“听着挺划算对吧？”“可麻烦马上就来了！”），有情绪起伏和真实人味。",
+        "【呈现形态铁律：纯单人口播提词器】全篇保持单人出镜第一人称口播，严禁出现 [学生]/[家长]/[顾问]/[旁白]/[客户] 等多人剧本标签；需要还原对话场景时由主讲人自然转述。",
+        f"【字数与断句硬红线】标题严格 ≤ {lp.max_title_chars} 字（含标点）；正文严格控制在 {lp.target_min_chars}–{lp.target_max_chars} 字（硬边界 {lp.min_chars}–{lp.max_chars} 字），单句建议 ≤ {lp.max_sentence_chars} 字，每句独立成行、自然分段空行。",
+        f"【防串台 VETO 红线】严禁出现以下原博主身份词或专属梗：{'、'.join(m.forbidden_identity_terms)}；已剥离高危特征：{'；'.join(m.stripped_risk_patterns)}。",
+        _build_ip_identity_block(ip_context),
+        _compact_style_pack_context(pack, selected_architecture_id),
+        _select_pack_oral_style_block(pack, research.topic, restrained=True),
+        "【去 AI 书面词替换与口语语气词词典】" + de_ai_dict_json,
+        "【去 AI 书面腔与公域合规】禁用“首先、其次、此外、综上所述、值得一提的是、赋能、格局、情况一、情况二、政策红利、硬指标、技术门槛”及 AI 报幕词（"
+        + "、".join(style.ai_stage_direction_ban_phrases)
+        + "）；严禁夸大保底承诺或硬导流微信号。",
+        "【自然流结尾控制】" + " ".join(_traffic_mode_ending_lines(traffic_mode)),
+        _format_dynamic_rules_block(
+            rule_bundle,
+            country_codes=[],
+            architecture_id=selected_architecture_id,
+            style_profile_id=None,
+            operator_key=operator_key,
+            include_numeric_summary=False,
+            include_style_profile=False,
+            domain_mode=research.domain_mode,
+        ),
+        "小红书/抖音公域违禁词要求：" + json.dumps(style.xiaohongshu_compliance.hard_ban_words, ensure_ascii=False),
+        "已核验实时权威事实（写进稿件时必须把生硬政策/技术表述翻译成大白话，严禁照抄公告原文）：" + _official_facts(research),
+    ]
+    # 仅吸收不含留学污染的示范稿语感
+    neutral_anchors = [
+        a for a in pack.select_golden_anchors(research.topic, limit=2)
+        if not _STUDY_ABROAD_ANCHOR_RE.search(f"{a.title}\n{a.body}")
+    ]
+    for anchor in neutral_anchors:
+        lines.append(
+            f"【风格语感参考（只学节奏与断句，严禁照抄内容）】\n{anchor.title}\n{anchor.body}"
+        )
+    return "\n".join(line for line in lines if line)
+
+
 def _format_dynamic_rules_block(
     rule_bundle,
     *,
@@ -287,6 +420,7 @@ def _format_dynamic_rules_block(
     operator_key: str = "",
     include_numeric_summary: bool = True,
     include_style_profile: bool = True,
+    domain_mode: str = "study_abroad",
 ) -> str:
     selected = select_prompt_rules(
         rule_bundle,
@@ -294,6 +428,7 @@ def _format_dynamic_rules_block(
         architecture_id=architecture_id,
         style_profile_id=style_profile_id,
         operator_key=operator_key,
+        domain_mode=domain_mode,
     )
     l1_lines = list(selected["l1_lines"])
     if not include_numeric_summary and selected.get("numeric_summary") and l1_lines:
@@ -324,7 +459,19 @@ def build_writer_system_prompt(
     kb: KnowledgeBase, research: MergedResearchBundle, selected_architecture_id: str | None = None,
     *, rule_bundle=None, style_profile_id: str | None = None, operator_key: str = "",
     style_pack: StylePack | None = None, traffic_mode: str = "pure_organic",
+    ip_context: dict[str, Any] | None = None,
 ) -> str:
+    if research.domain_mode != "study_abroad":
+        return _build_universal_writer_system_prompt(
+            kb,
+            research,
+            selected_architecture_id,
+            rule_bundle=rule_bundle,
+            operator_key=operator_key,
+            style_pack=style_pack,
+            traffic_mode=traffic_mode,
+            ip_context=ip_context,
+        )
     old_values = {c.field_name: c.local_value for c in research.conflicts_found}
     persona = kb.persona_and_cases.persona
     style = kb.style_and_redlines
@@ -1010,7 +1157,16 @@ class GeminiScriptProvider:
         self.usage_tracker.record(self.model, getattr(response, "usage_metadata", None))
         return (response.text or "").strip()
 
-    def revise_full_script(self, title: str, body: str, instruction: str, kb: KnowledgeBase) -> RevisedScriptOutput:
+    def revise_full_script(
+        self,
+        title: str,
+        body: str,
+        instruction: str,
+        kb: KnowledgeBase,
+        *,
+        domain_mode: str = "study_abroad",
+        ip_context: dict[str, Any] | None = None,
+    ) -> RevisedScriptOutput:
         if not self.api_key:
             raise RuntimeError("Gemini 改稿需要 GEMINI_API_KEY 或 GOOGLE_API_KEY")
         from google import genai
@@ -1023,20 +1179,36 @@ class GeminiScriptProvider:
             "请严格输出 JSON（包含 title 和 body 两个独立字段）：\n"
             "- 若修改意见要求修改标题（例如“只改标题、保留正文”），必须把新标题（严格少于 20 字含标点）写入 title 字段；"
             "若要求保留正文，body 必须原样保留原正文，严禁把标题拼进 body 首行；\n"
-            "- 若修改意见仅针对正文，title 保持原标题不变，body 输出修改后的完整正文（每句独立成行，12-22字大白话为主，自然分段空行）；\n"
+            "- 若修改意见仅针对正文，title 保持原标题不变，body 输出修改后的完整正文（每句独立成行，长短句自然错落，大白话面对面聊天，自然分段空行）；\n"
             "- 任何情况下，body 首行都不得出现“标题：xxx”或与 title 重复的标题行。"
         )
-        system_instruction = (
-            "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修标题和/或正文，保持 V3.1 逐句断行节奏、"
-            "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
-            "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
-            + _format_dynamic_rules_block(
-                self.rule_bundle,
-                style_profile_id=self.style_profile_id,
-                operator_key=self.operator_key,
+        if domain_mode != "study_abroad":
+            system_instruction = (
+                "你是全领域单人口播主编，严格按修改意见精修标题和/或正文，保持当前稿件所属领域与真实事实，绝不串台到留学或其他无关行业。\n"
+                "把生硬政策/行业术语翻成普通人一听就懂的大白话，长短句错落有呼吸感，严禁写“情况一/情况二”清单体、书面抽象词、AI 报幕词、油腻口癖与虚构头衔。\n"
+                "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
+                + _build_ip_identity_block(ip_context)
+                + "\n"
+                + _format_dynamic_rules_block(
+                    self.rule_bundle,
+                    operator_key=self.operator_key,
+                    include_numeric_summary=False,
+                    include_style_profile=False,
+                    domain_mode=domain_mode,
+                )
             )
-            + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
-        )
+        else:
+            system_instruction = (
+                "你是李颖博士（9年高端留学规划经验）口播主编，严格按修改意见精修标题和/或正文，保持 V3.1 逐句断行节奏、"
+                "犀利短评与顾问笃定语气交叉、大白话画面感，严禁书面抽象词、油腻口癖、AI 报幕词与小红书违禁词。\n"
+                "必须严格区分 title 与 body 两个 JSON 字段：只改标题时不动正文，绝不把新标题写进 body 首行。\n"
+                + _format_dynamic_rules_block(
+                    self.rule_bundle,
+                    style_profile_id=self.style_profile_id,
+                    operator_key=self.operator_key,
+                )
+                + "\n结合原段语气选用口头衔接和小Lin节奏微动作。\n" + _select_oral_style_block(kb, f"{title}|{instruction}")
+            )
         with genai.Client(api_key=self.api_key, http_options=types.HttpOptions(timeout=90000)) as client:
             response = generate_with_fallback(
                 client,
@@ -1093,6 +1265,7 @@ class GeminiScriptProvider:
                     operator_key=self.operator_key,
                     style_pack=_resolve_style_pack(request, self.style_pack),
                     traffic_mode=request.traffic_mode,
+                    ip_context=request.ip_context,
                 ),
                 thinking_config=self._thinking_config(types),
                 response_mime_type="application/json", response_json_schema=response_schema,
@@ -1171,6 +1344,29 @@ class GeminiScriptProvider:
         pack = _resolve_style_pack(request, self.style_pack)
         arch = _direct_architecture(request, research, kb, style_pack=pack)
         hot_news_block = format_hot_news_bridge_prompt(request.hot_news_context)
+        if research.domain_mode != "study_abroad":
+            lp = pack.manifest.length_policy
+            univ_anchor = load_universal_conversational_anchor(request.topic, archetype=pack.manifest.archetype)
+            instruction = (
+                f"请严格围绕选题「{request.topic}」写出可直接对着镜头拍的单人口播终稿。"
+                f"采用风格包「{pack.display_name}」与架构「{arch.name}」，推进阶段：{' -> '.join(arch.stages)}。"
+                f"标题严格 ≤ {lp.max_title_chars} 字；正文严格控制在 {lp.target_min_chars}–{lp.target_max_chars} 字（硬边界 {lp.min_chars}–{lp.max_chars} 字），"
+                f"单句建议 ≤ {lp.max_sentence_chars} 字，每句独立成行、自然分段空行。"
+                "【核心去 AI 要求】严格参照下方活人聊天语感标杆的大白话松弛感与长短句起伏："
+                "1) 把联网查到的政策/行业术语全部翻成普通人一听就懂的大白话，绝不照念公告通稿词；"
+                "2) 严禁写“情况一/情况二”“先看这一条/接着看/最后看”等说明书清单体，严禁每段开头堆砌口头禅（全篇衔接词只自然用 2–3 处）；"
+                "3) 长短句错落，穿插 4–8 字短问/短评带起节奏，结尾干脆收束不回头复述；"
+                "4) 严禁出现任何原博主禁词、留学无关内容或虚构头衔。"
+            )
+            parts = [
+                instruction,
+                *([hot_news_block] if hot_news_block else []),
+                *([univ_anchor] if univ_anchor else []),
+            ]
+            return self._generate(
+                ScriptDraftInput, "\n\n".join(parts),
+                request, research, kb, selected_architecture_id=arch.id,
+            )
         if not pack.is_default:
             lp = pack.manifest.length_policy
             instruction = (
@@ -1248,14 +1444,29 @@ class DeterministicMockScriptProvider:
                 insight.recommended_architecture if insight else "onion_four_layers"
             )
             arch = next((a for a in kb.xiaolin.architectures if a.id == architecture_id), pack.get_architecture(architecture_id))
-        label = "留学"
-        if research.country_codes:
-            label = kb.get_country(research.country_codes[0]).name_zh
-        if research.school_ids:
-            label = kb.get_university(research.school_ids[0])[1].name_zh
-        if len(label) > 9:
-            label = "目标院校"
-        if pack.manifest.archetype == "short_sharp_pain":
+        if research.domain_mode != "study_abroad":
+            label = re.sub(r"[？?！!，,。.\s]+", "", request.topic)[:8] or "这件事"
+        else:
+            label = "留学"
+            if research.country_codes:
+                label = kb.get_country(research.country_codes[0]).name_zh
+            if research.school_ids:
+                label = kb.get_university(research.school_ids[0])[1].name_zh
+            if len(label) > 9:
+                label = "目标院校"
+        if research.domain_mode != "study_abroad":
+            hooks = [
+                HookOption(option_id="A", hook_type_id="counterintuitive_data", bridge_type_id="challenge_first_guess",
+                           opening_3s_text=f"聊{label}，别只看表面卖点！", bridge_sentence="把隐性账摊开看一眼。",
+                           core_conclusion_sentence="真正拉开差距的，往往藏在细节里。", rationale="全领域通用反差开场。"),
+                HookOption(option_id="B", hook_type_id="lived_pain", bridge_type_id="one_sentence_diagnosis",
+                           opening_3s_text=f"关于{label}，最容易踩的坑在哪？", bridge_sentence="先别急着听风就是雨。",
+                           core_conclusion_sentence="把核心账算清，比盲目跟风省心多了。", rationale="全领域通用痛点切入。"),
+                HookOption(option_id="C", hook_type_id="conclusion_first", bridge_type_id="one_sentence_diagnosis",
+                           opening_3s_text=f"{label}值不值，先看这三点。", bridge_sentence="换个角度算一笔总账。",
+                           core_conclusion_sentence="看清真实使用场景，决定一点都不难。", rationale="全领域结论前置切入。"),
+            ]
+        elif pack.manifest.archetype == "short_sharp_pain":
             hooks = [
                 HookOption(option_id="A", hook_type_id="counter_intuitive_slap", bridge_type_id="mock_rebuttal_bridge",
                            opening_3s_text=f"申{label}的同学听我一句劝！", bridge_sentence="别再稀里糊涂往坑里撞了。",
@@ -1352,7 +1563,15 @@ class DeterministicMockScriptProvider:
             citations.append(FactCitation(claim=value, fact_source=fact.source_used,
                                           source_url=fact.official_source_url))
         cases = [c for c in kb.get_cases() if c.case_id in research.matched_case_ids][:1]
-        if pack.manifest.archetype == "short_sharp_pain":
+        if research.domain_mode != "study_abroad":
+            lines = [
+                hook.opening_3s_text, hook.bridge_sentence, hook.core_conclusion_sentence,
+                *(fact_lines[:3] or ["先把公开参数、费用和关键条款摆到桌面上一项项核对。"]),
+                "很多人容易被宣传卖点带偏，其实真正决定体验和性价比的，是后面长期使用的隐性成本。",
+                "把总账和真实使用场景对一遍，结论一下子就清楚了。",
+                outline.ending_cta_strategy,
+            ]
+        elif pack.manifest.archetype == "short_sharp_pain":
             lines = [
                 hook.opening_3s_text, hook.bridge_sentence, hook.core_conclusion_sentence,
                 *(fact_lines[:2] or ["先把官网最新条款核对清楚，别听二手传言。"]),

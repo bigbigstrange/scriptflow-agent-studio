@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  Check, ChevronDown, Copy, FileText, Flame, Loader2, RotateCcw, Sparkles, X,
+  Check, ChevronDown, Copy, FileText, Flame, Loader2, Pencil, Plus, RotateCcw, Sparkles, UserCircle2, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
@@ -10,13 +10,14 @@ import {
 } from "@/data/preview-data";
 import { analyzeScriptRedlines, autoCleanAiStyle, type DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
-  copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, pollGenerateBatch, reviseScript,
+  copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, fetchIpProfiles, pollGenerateBatch, reviseScript,
   startGenerateBatch, triggerBlobDownload,
-  type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type RuleExtractionResult, type ScriptAnnotation,
+  type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type IndustryPreset, type IPProfile, type RuleExtractionResult, type ScriptAnnotation,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta, type TrafficMode,
 } from "@/lib/api-client";
 import { HotNewsStrip } from "@/components/hot-news-strip";
 import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
+import { IPProfileModal } from "@/components/ip-profile-modal";
 import { RuleProposalModal } from "@/components/rule-proposal-modal";
 import { ScriptAnnotationWorkspace } from "@/components/script-annotation-workspace";
 import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-workspace";
@@ -288,6 +289,68 @@ function toDisplayArchitectures(pack: StylePackMeta): Architecture[] {
   }));
 }
 
+const FALLBACK_IP_PROFILES: IPProfile[] = [
+  {
+    profile_id: "general_creator",
+    owner_key: "system",
+    is_builtin: true,
+    name: "全领域通用（不限行业）",
+    industry: "general",
+    industry_label: "全领域通用",
+    persona_name: "",
+    persona_bio: "",
+    target_audience: "关注该话题的普通观众",
+    business_scope: "",
+    tone_notes: "",
+    forbidden_terms: [],
+    knowledge_notes: "",
+    trusted_domains: [],
+    default_traffic_mode: "pure_organic",
+    created_at: "",
+    updated_at: "",
+  },
+  {
+    profile_id: "study_abroad_liying",
+    owner_key: "system",
+    is_builtin: true,
+    name: "李颖博士 · 留学规划",
+    industry: "study_abroad",
+    industry_label: "留学与国际教育",
+    persona_name: "李颖博士",
+    persona_bio: "9年高端留学规划经验",
+    target_audience: "留学申请学生及家长",
+    business_scope: "英港新澳美欧高端留学规划",
+    tone_notes: "",
+    forbidden_terms: [],
+    knowledge_notes: "",
+    trusted_domains: [],
+    default_traffic_mode: "pure_organic",
+    created_at: "",
+    updated_at: "",
+  },
+];
+
+const FALLBACK_INDUSTRIES: IndustryPreset[] = [
+  {
+    id: "general",
+    label: "全领域通用",
+    default_audience: "关注该话题的普通观众",
+    placeholder: "输入任意领域选题，例如：今年买新能源车值不值得？20万预算怎么选不踩坑",
+    sample_topics: [
+      "今年买新能源车值不值得？20万预算怎么选不踩坑",
+      "35岁职场转型，先裸辞还是先攒退路？",
+      "普通家庭买房，总价和地段到底怎么权衡？",
+    ],
+  },
+  {
+    id: "study_abroad",
+    label: "留学与国际教育",
+    default_audience: "留学申请学生及家长",
+    placeholder: "输入留学选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100",
+    sample_topics: PRESET_TOPICS.slice(0, 3).map(p => p.title),
+  },
+];
+
 function StudioSession({
   loadedScript, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
   countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
@@ -298,6 +361,17 @@ function StudioSession({
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
   const [step, setStep] = useState(loadedScript ? 2 : 0);
   const [homeMode, setHomeMode] = useState<"write" | "disassemble">("write");
+  const [ipProfiles, setIpProfiles] = useState<IPProfile[]>(FALLBACK_IP_PROFILES);
+  const [industryPresets, setIndustryPresets] = useState<IndustryPreset[]>(FALLBACK_INDUSTRIES);
+  const [ipProfileId, setIpProfileId] = useState<string>(() => {
+    if (loadedScript?.country) return "study_abroad_liying";
+    if (typeof window !== "undefined") {
+      return window.localStorage.getItem("wb.activeIpProfileId") || "general_creator";
+    }
+    return "general_creator";
+  });
+  const [ipModalOpen, setIpModalOpen] = useState(false);
+  const [editingIp, setEditingIp] = useState<IPProfile | null>(null);
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
   const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
   const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
@@ -309,6 +383,40 @@ function StudioSession({
   const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
   const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | "traffic" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
+
+  const activeIpProfile = ipProfiles.find(p => p.profile_id === ipProfileId) || ipProfiles[0] || FALLBACK_IP_PROFILES[0];
+  const isStudyAbroad = activeIpProfile.industry === "study_abroad";
+  const activeIndustryPreset = industryPresets.find(i => i.id === activeIpProfile.industry) || industryPresets[0] || FALLBACK_INDUSTRIES[0];
+
+  useEffect(() => {
+    let active = true;
+    fetchIpProfiles()
+      .then(res => {
+        if (!active) return;
+        if (res.profiles?.length) setIpProfiles(res.profiles);
+        if (res.industries?.length) setIndustryPresets(res.industries);
+      })
+      .catch(() => {
+        // Fallback to built-ins when offline
+      });
+    return () => { active = false; };
+  }, [operatorName]);
+
+  function handleSelectIpProfile(nextId: string) {
+    setIpProfileId(nextId);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("wb.activeIpProfileId", nextId);
+    }
+    const found = ipProfiles.find(p => p.profile_id === nextId);
+    if (found?.default_traffic_mode) {
+      setTrafficMode(found.default_traffic_mode);
+    }
+    if (found && found.industry !== "study_abroad") {
+      setCountries([]);
+      setSchools([]);
+      if (filter === "country" || filter === "school") setFilter(null);
+    }
+  }
 
   const activeStylePack = availableStylePacks.find(p => p.pack_id === stylePackId) || availableStylePacks[0];
   const packArchitectures = toDisplayArchitectures(activeStylePack);
@@ -451,7 +559,9 @@ function StudioSession({
   const availableSchools = selectedCountries.flatMap(country => country.schools);
   const preset = PRESET_TOPICS.find(p => p.title === topic.trim()) ?? (topic === loadedScript?.title ? initialPreset : undefined);
   const selectedSchools = availableSchools.filter(s => schoolIds.includes(s.id));
-  const readership = [extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || "留学申请学生及家长";
+  const readership = isStudyAbroad
+    ? ([extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || activeIpProfile.target_audience || "留学申请学生及家长")
+    : (extra.trim() || activeIpProfile.target_audience || "关注该话题的普通观众");
   const recommendedArchId = activeStylePack.is_default || activeStylePack.pack_id === "xiaolin"
     ? recommend(topic + " " + extra, audience, preset)
     : (packArchitectures[0]?.id || ARCHITECTURES[0].id);
@@ -553,13 +663,14 @@ function StudioSession({
     try {
       const job = await startGenerateBatch({
         topic: topic.trim(),
-        target_countries: countries,
-        target_schools: schoolIds,
+        target_countries: isStudyAbroad ? countries : [],
+        target_schools: isStudyAbroad ? schoolIds : [],
         target_audience: readership,
         architecture_ids: selectedArchs,
-        style_profile_id: styleProfileId,
+        style_profile_id: isStudyAbroad && activeStylePack.is_default ? styleProfileId : null,
         style_pack_id: activeStylePack.pack_id,
         traffic_mode: trafficMode,
+        ip_profile_id: activeIpProfile.profile_id,
         mode: apiMode,
         hot_news_context: selectedHotNews ? {
           news_id: selectedHotNews.id,
@@ -681,8 +792,9 @@ function StudioSession({
         body: activeDoc.body,
         instruction,
         architecture_id: activeDoc.architectureId,
-        style_profile_id: styleProfileId,
+        style_profile_id: isStudyAbroad && activeDocPack.is_default ? styleProfileId : null,
         style_pack_id: activeDocPack.pack_id,
+        ip_profile_id: activeIpProfile.profile_id,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
       });
@@ -832,27 +944,65 @@ function StudioSession({
           onNotify={msg => onNotify?.(msg)}
         />
       ) : <>
+      <div className="wb-ip-bar" aria-label="切换当前创作 IP 身份">
+        <span className="wb-ip-bar-label"><UserCircle2 size={14} /> 创作身份</span>
+        <div className="wb-ip-pills">
+          {ipProfiles.map(profile => {
+            const active = profile.profile_id === activeIpProfile.profile_id;
+            return (
+              <div key={profile.profile_id} className="wb-ip-pill" data-active={active}
+                role="button" tabIndex={0}
+                onClick={() => handleSelectIpProfile(profile.profile_id)}
+                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleSelectIpProfile(profile.profile_id); } }}>
+                <span>{profile.name}</span>
+                {!profile.is_builtin && (
+                  <button
+                    type="button"
+                    aria-label={`编辑 ${profile.name}`}
+                    className="wb-ip-pill-edit"
+                    onClick={e => { e.stopPropagation(); setEditingIp(profile); setIpModalOpen(true); }}
+                  >
+                    <Pencil size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            className="wb-ip-add-btn"
+            onClick={() => { setEditingIp(null); setIpModalOpen(true); }}
+          >
+            <Plus size={13} /> 新建我的 IP
+          </button>
+        </div>
+      </div>
+
       <div className="wb-fusion-intake">
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
-          placeholder="输入选题，例如：英国商业预科值不值得读？双非均分80怎么直申QS前100"
+          placeholder={activeIndustryPreset.placeholder}
           onChange={e => setTopic(e.target.value)} />
         <div className="wb-intake-controls">
           <button className="wb-chip" aria-label="选择对标博主风格" aria-expanded={filter === "pack"} onClick={() => setFilter(filter === "pack" ? null : "pack")}>
-            <span>博主风格：{activeStylePack.short_name || activeStylePack.display_name}</span><ChevronDown size={14} /></button>
-          <button className="wb-chip" aria-label="选择国家或地区" aria-expanded={filter === "country"} onClick={() => setFilter(filter === "country" ? null : "country")}>
-            <span>{countryLabel || "国家 / 地区"}</span><ChevronDown size={14} /></button>
-          <button className="wb-chip" aria-label="选择目标院校" aria-expanded={filter === "school"} onClick={() => setFilter(filter === "school" ? null : "school")}>
-            <span>{selectedSchools.map(s => s.name).join("、") || "目标院校"}</span><ChevronDown size={14} /></button>
+            <span>风格：{activeStylePack.short_name || activeStylePack.display_name}</span><ChevronDown size={14} /></button>
+          {isStudyAbroad && <>
+            <button className="wb-chip" aria-label="选择国家或地区" aria-expanded={filter === "country"} onClick={() => setFilter(filter === "country" ? null : "country")}>
+              <span>{countryLabel || "国家 / 地区"}</span><ChevronDown size={14} /></button>
+            <button className="wb-chip" aria-label="选择目标院校" aria-expanded={filter === "school"} onClick={() => setFilter(filter === "school" ? null : "school")}>
+              <span>{selectedSchools.map(s => s.name).join("、") || "目标院校"}</span><ChevronDown size={14} /></button>
+          </>}
           <button className="wb-chip" aria-label="选择目标受众" aria-expanded={filter === "audience"} onClick={() => setFilter(filter === "audience" ? null : "audience")}>
-            <span>{audience.length || extra.trim() ? readership : "目标受众"}</span><ChevronDown size={14} /></button>
+            <span>{(isStudyAbroad ? (audience.length || extra.trim()) : extra.trim()) ? readership : "受众补充"}</span><ChevronDown size={14} /></button>
           <button className="wb-chip" aria-label="选择自然流结尾模式" aria-expanded={filter === "traffic"} onClick={() => setFilter(filter === "traffic" ? null : "traffic")}>
-            <span>结尾：{trafficMode === "pure_organic" ? "纯自然流（无钩子）" : "自然流（轻互动钩子）"}</span><ChevronDown size={14} /></button>
-          <button className="wb-chip" aria-label="选择语气风格" aria-expanded={filter === "style"} onClick={() => setFilter(filter === "style" ? null : "style")}>
-            <span>语气：{activeStyleMeta?.name || "标准均衡版"}</span><ChevronDown size={14} /></button>
+            <span>结尾：{trafficMode === "pure_organic" ? "纯自然流" : "轻互动"}</span><ChevronDown size={14} /></button>
+          {isStudyAbroad && activeStylePack.is_default && (
+            <button className="wb-chip" aria-label="选择语气风格" aria-expanded={filter === "style"} onClick={() => setFilter(filter === "style" ? null : "style")}>
+              <span>语气：{activeStyleMeta?.name || "标准均衡版"}</span><ChevronDown size={14} /></button>
+          )}
         </div>
         {filter && <div className="wb-intake-options">
           {filter === "pack" && <section>
-            <h3>对标博主风格（业务事实仍 100% 归属留学底座）</h3>
+            <h3>选择口播风格骨架（仅借结构与语感，内容 100% 归属当前 IP 与选题领域）</h3>
             <div className="wb-style-pack-grid">
               {availableStylePacks.map(pack => {
                 const active = pack.pack_id === activeStylePack.pack_id;
@@ -869,8 +1019,6 @@ function StudioSession({
                     <div className="wb-style-pack-option-meta">
                       <span>{pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars} 字</span>
                       <span>·</span>
-                      <span>{pack.format_label}</span>
-                      <span>·</span>
                       <span>{pack.architectures.length} 套架构</span>
                     </div>
                     {pack.notes && <p className="wb-style-pack-option-desc">{pack.notes}</p>}
@@ -879,33 +1027,38 @@ function StudioSession({
               })}
             </div>
           </section>}
-          {(filter === "country" || (filter === "school" && !countries.length)) &&
+          {isStudyAbroad && (filter === "country" || (filter === "school" && !countries.length)) &&
             <Chips label="国家 / 地区" items={catalog} selected={countries} onToggle={id => {
               setCountries(toggle(countries, id));
               if (countries.includes(id)) setSchools(schoolIds.filter(s => !catalog.find(c => c.id === id)?.schools.some(item => item.id === s)));
             }} />}
-          {filter === "school" && countries.length > 0 && <Chips label="目标院校" items={availableSchools} selected={schoolIds} onToggle={id => setSchools(toggle(schoolIds, id))} />}
-          {filter === "audience" && <>
+          {isStudyAbroad && filter === "school" && countries.length > 0 && <Chips label="目标院校" items={availableSchools} selected={schoolIds} onToggle={id => setSchools(toggle(schoolIds, id))} />}
+          {filter === "audience" && (isStudyAbroad ? <>
             <Chips label="目标受众" items={TARGET_AUDIENCES} selected={audience} onToggle={id => setAudience(toggle(audience, id))} />
             <button className="wb-rewrite" aria-expanded={customAudienceOpen} onClick={() => setCustomAudienceOpen(!customAudienceOpen)}>+ 自定义人群</button>
             {customAudienceOpen && <input autoFocus className="wb-field" aria-label="自定义人群" placeholder="输入自定义人群" value={extra} onChange={e => setExtra(e.target.value)} />}
-          </>}
+          </> : (
+            <div className="wb-disassembly-field">
+              <span>针对谁讲？（留空则默认：{activeIpProfile.target_audience}）</span>
+              <input autoFocus className="wb-field" aria-label="目标受众" placeholder="例如：预算20万准备买第一台电车的家庭" value={extra} onChange={e => setExtra(e.target.value)} />
+            </div>
+          ))}
           {filter === "traffic" && <section>
-            <h3>自然流结尾模式（纯信息流硬广不走本流程）</h3>
+            <h3>自然流结尾模式</h3>
             <div className="wb-chips">
               <button className="wb-chip" aria-pressed={trafficMode === "pure_organic"}
-                title="第 1 类：纯自然流，零私信零推销，用观点金句或情绪留白自然收尾"
+                title="纯自然流，零私信零推销，用观点金句自然收尾"
                 onClick={() => { setTrafficMode("pure_organic"); setFilter(null); }}>
                 纯自然流（无钩子）
               </button>
               <button className="wb-chip" aria-pressed={trafficMode === "organic_soft_hook"}
-                title="第 2 类：自然流干货为主，仅末尾 1 句顺嘴带评论区或私信轻互动"
+                title="干货为主，仅末尾 1 句自然引导评论区或私信互动"
                 onClick={() => { setTrafficMode("organic_soft_hook"); setFilter(null); }}>
                 自然流（轻互动钩子）
               </button>
             </div>
           </section>}
-          {filter === "style" && <section>
+          {isStudyAbroad && filter === "style" && <section>
             <h3>语气风格包</h3>
             <div className="wb-chips">
               {availableStyles.map(style => (
@@ -937,9 +1090,35 @@ function StudioSession({
         </div>
       </div>
       <div className="wb-home-links">
-        {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
-        {isAdmin && <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>}
+        {isStudyAbroad ? (
+          <>
+            {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
+            {isAdmin && <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>}
+          </>
+        ) : (
+          activeIndustryPreset.sample_topics.slice(0, 3).map(sample => (
+            <button key={sample} onClick={() => { setTopic(sample); topicInput.current?.focus(); }}>{sample}</button>
+          ))
+        )}
       </div>
+      <IPProfileModal
+        open={ipModalOpen}
+        editing={editingIp}
+        industries={industryPresets}
+        onClose={() => setIpModalOpen(false)}
+        onSaved={saved => {
+          setIpProfiles(prev => {
+            const exists = prev.some(p => p.profile_id === saved.profile_id);
+            return exists ? prev.map(p => p.profile_id === saved.profile_id ? saved : p) : [...prev, saved];
+          });
+          handleSelectIpProfile(saved.profile_id);
+        }}
+        onDeleted={deletedId => {
+          setIpProfiles(prev => prev.filter(p => p.profile_id !== deletedId));
+          if (ipProfileId === deletedId) handleSelectIpProfile("general_creator");
+        }}
+        onNotify={msg => onNotify?.(msg)}
+      />
       <HotNewsStrip
         apiConnected={Boolean(apiConnected)}
         selectedNewsId={selectedHotNews?.id}
@@ -1092,7 +1271,7 @@ function StudioSession({
       )}
 
       {activeDoc && report && <>
-        {hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
+        {isStudyAbroad && hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
           <div className="wb-safety-summary">
             <span style={{ color: "var(--status-error)", fontWeight: 600 }}>
               违禁词提醒：{hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).join("、")}

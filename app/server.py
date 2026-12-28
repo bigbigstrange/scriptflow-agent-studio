@@ -35,6 +35,10 @@ from app.disassembly_studio import (
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
+from app.ip_profile_store import (
+    INDUSTRY_PRESETS, STUDY_ABROAD_IP_PROFILE_ID,
+    IPProfileCreatePayload, IPProfileStore, IPProfileUpdatePayload,
+)
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
 from app.mcp_guard import McpCostGuard
 from app.mcp_server import build_mcp_server
@@ -92,8 +96,9 @@ class TopicFields(BaseModel):
     topic: str = Field(min_length=2)
     target_countries: list[str] = Field(default_factory=list)
     target_schools: list[str] = Field(default_factory=list)
-    target_audience: str = "留学申请学生及家长"
+    target_audience: str = ""
     traffic_mode: TrafficMode = "pure_organic"
+    ip_profile_id: str | None = None
     mode: Mode = "auto"
 
 
@@ -134,6 +139,7 @@ class ReviseScript(BaseModel):
     architecture_id: str | None = None
     style_profile_id: str | None = None
     style_pack_id: str | None = None
+    ip_profile_id: str | None = None
     conversation_id: str | None = None
     mode: Mode = "auto"
 
@@ -375,6 +381,9 @@ def _operator_key(actor: ActorContext) -> str:
 _CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str, StylePack | None]] = ContextVar(
     "current_rule_context", default=(None, "", None)
 )
+_CURRENT_IP_CONTEXT: ContextVar[tuple[str, dict[str, Any] | None]] = ContextVar(
+    "current_ip_context", default=("study_abroad", None)
+)
 
 
 def _engine(kb, mode, local_kb_repo: LocalKBRepository | None = None, conversation_id: str | None = None,
@@ -530,6 +539,7 @@ def _rewrite_text(item, inputs, kb, mode):
 
 def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> tuple[str, str, str | None, dict]:
     rule_bundle, operator_key, style_pack = _CURRENT_RULE_CONTEXT.get()
+    domain_mode, ip_context = _CURRENT_IP_CONTEXT.get()
     if mode == "mock":
         inst = inputs.instruction.strip()
         orig_title = inputs.title.strip() or "口播稿"
@@ -564,7 +574,10 @@ def _revise_full_script(inputs: ReviseScript, kb: KnowledgeBase, mode: str) -> t
         operator_key=operator_key,
         style_pack=style_pack,
     )
-    out = provider.revise_full_script(inputs.title, inputs.body, inputs.instruction, kb)
+    out = provider.revise_full_script(
+        inputs.title, inputs.body, inputs.instruction, kb,
+        domain_mode=domain_mode, ip_context=ip_context,
+    )
     if not out.body:
         raise HTTPException(502, "Gemini 未返回修改后的文稿")
     return out.title, out.body, inputs.conversation_id, provider.usage_tracker.summary().model_dump()
@@ -631,6 +644,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                disassembly_jobs_path: Path | None = None,
                creator_kb_dir: Path | None = None,
                asr_cache_dir: Path | None = None,
+               ip_profiles_path: Path | None = None,
                socialdatax_collector_factory: Any = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
@@ -650,6 +664,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     rule_store = DynamicRuleStore(rules_path)
     proposal_store = RuleProposalStore(proposals_path)
     hot_news_store = HotNewsStore(hot_news_path, fetcher=hot_news_fetcher)
+    ip_profiles = IPProfileStore(ip_profiles_path)
     resolved_mcp_guard = mcp_guard if mcp_guard is not None else McpCostGuard(mcp_guard_path)
     api.add_middleware(
         CORSMiddleware,
@@ -751,6 +766,56 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"query": q, "hits": hits}
+
+    @api.get("/api/ip-profiles")
+    def list_ip_profiles(request: Request):
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        profiles = ip_profiles.list_profiles(operator_key=op_key, is_admin=actor.is_admin)
+        return {
+            "profiles": [p.model_dump(mode="json") for p in profiles],
+            "industries": list(INDUSTRY_PRESETS),
+        }
+
+    @api.post("/api/ip-profiles")
+    def create_ip_profile(inputs: IPProfileCreatePayload, request: Request):
+        actor = extract_actor(request, accounts)
+        if accounts.has_accounts() and not actor.is_admin and not actor.authenticated_member:
+            raise HTTPException(401, "请先登录成员账号后再创建 IP 档案")
+        op_key = _operator_key(actor)
+        try:
+            created = ip_profiles.create_profile(inputs, owner_key=op_key)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"profile": created.model_dump(mode="json")}
+
+    @api.patch("/api/ip-profiles/{profile_id}")
+    def update_ip_profile(profile_id: str, inputs: IPProfileUpdatePayload, request: Request):
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            updated = ip_profiles.update_profile(profile_id, inputs, operator_key=op_key, is_admin=actor.is_admin)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"profile": updated.model_dump(mode="json")}
+
+    @api.delete("/api/ip-profiles/{profile_id}")
+    def delete_ip_profile(profile_id: str, request: Request):
+        actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
+        try:
+            deleted = ip_profiles.delete_profile(profile_id, operator_key=op_key, is_admin=actor.is_admin)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if not deleted:
+            raise HTTPException(404, "找不到该 IP 档案")
+        return {"deleted": True, "profile_id": profile_id}
 
     @api.get("/api/health")
     def health(request: Request):
@@ -1656,10 +1721,22 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         mode: Mode,
         style_pack_id: str | None = None,
         traffic_mode: TrafficMode = "pure_organic",
+        ip_profile_id: str | None = None,
         on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
         pack = resolve_pack(style_pack_id)
+        op_key = _operator_key(actor)
+        profile = ip_profiles.resolve_or_default(
+            ip_profile_id,
+            operator_key=op_key,
+            is_admin=actor.is_admin,
+            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
+        )
+        effective_audience = (target_audience or "").strip() or profile.target_audience
+        effective_countries = target_countries if profile.industry == "study_abroad" else []
+        effective_schools = target_schools if profile.industry == "study_abroad" else []
+        ip_ctx = profile.to_prompt_context()
         provider_name = resolve_llm_provider_name()
         active_model = _active_model(provider_name) if resolved_mode == "live" else "mock"
         unique_archs = list(dict.fromkeys(architecture_ids))
@@ -1695,7 +1772,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         research_tracker = UsageTracker()
         shared_research_box: dict[str, Any] = {"bundle": None, "tracker": research_tracker}
         active_rule_bundle = rule_store.load()
-        op_key = _operator_key(actor)
 
         def get_shared_research() -> Any:
             with shared_research_lock:
@@ -1709,14 +1785,17 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     )
                     base_req = TopicRequest(
                         topic=topic,
-                        target_countries=target_countries,
-                        target_schools=target_schools,
-                        target_audience=target_audience,
+                        target_countries=effective_countries,
+                        target_schools=effective_schools,
+                        target_audience=effective_audience,
                         preferred_architecture=unique_archs[0],
                         style_profile_id=style_profile_id,
                         style_pack_id=pack.pack_id,
                         traffic_mode=traffic_mode,
                         hot_news_context=hot_news_context,
+                        ip_profile_id=profile.profile_id,
+                        industry=profile.industry,
+                        ip_context=ip_ctx,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
@@ -1760,14 +1839,17 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 )
                 req_obj = TopicRequest(
                     topic=topic,
-                    target_countries=target_countries,
-                    target_schools=target_schools,
-                    target_audience=target_audience,
+                    target_countries=effective_countries,
+                    target_schools=effective_schools,
+                    target_audience=effective_audience,
                     preferred_architecture=item.architecture_id,
                     style_profile_id=style_profile_id,
                     style_pack_id=pack.pack_id,
                     traffic_mode=traffic_mode,
                     hot_news_context=hot_news_context,
+                    ip_profile_id=profile.profile_id,
+                    industry=profile.industry,
+                    ip_context=ip_ctx,
                 )
                 result = engine.run_direct(
                     req_obj,
@@ -1832,6 +1914,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             style_profile_id=inputs.style_profile_id,
             style_pack_id=inputs.style_pack_id,
             traffic_mode=inputs.traffic_mode,
+            ip_profile_id=inputs.ip_profile_id,
             hot_news_context=inputs.hot_news_context,
             mode=inputs.mode,
         )
@@ -1848,18 +1931,31 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def revise_script(inputs: ReviseScript, request: Request):
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
+        op_key = _operator_key(actor)
         mode = _mode(inputs.mode)
         pack = resolve_pack(inputs.style_pack_id)
+        profile = ip_profiles.resolve_or_default(
+            inputs.ip_profile_id,
+            operator_key=op_key,
+            is_admin=actor.is_admin,
+            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
+        )
+        ip_ctx = profile.to_prompt_context()
         active_rules = rule_store.load()
         with _model_errors(mode):
-            token = _CURRENT_RULE_CONTEXT.set((active_rules, _operator_key(actor), pack))
+            token = _CURRENT_RULE_CONTEXT.set((active_rules, op_key, pack))
+            ip_token = _CURRENT_IP_CONTEXT.set((profile.industry, ip_ctx))
             try:
                 new_title, new_body, next_conv, cost_usage = _revise_full_script(inputs, kb, mode)
             finally:
+                _CURRENT_IP_CONTEXT.reset(ip_token)
                 _CURRENT_RULE_CONTEXT.reset(token)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(
-            ScriptDraftInput(title=new_title, body=new_body), style_pack=pack
+            ScriptDraftInput(title=new_title, body=new_body),
+            style_pack=pack,
+            domain_mode=profile.industry,
+            extra_forbidden_terms=ip_ctx.get("forbidden_terms"),
         )
         log_action(actor, "revise_script", started, title=new_title,
                    script_body=new_body,
@@ -1878,19 +1974,33 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         }
 
     @api.post("/api/prepare-hooks")
-    def prepare(inputs: Prepare):
+    def prepare(inputs: Prepare, request: Request):
         mode = _mode(inputs.mode)
         pack = resolve_pack(inputs.style_pack_id)
+        actor = extract_actor(request, accounts)
+        profile = ip_profiles.resolve_or_default(
+            inputs.ip_profile_id,
+            operator_key=_operator_key(actor),
+            is_admin=actor.is_admin,
+            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
+        )
         payload = inputs.model_dump(exclude={"mode"})
         payload["style_pack_id"] = pack.pack_id
-        request = PreferredTopic(**payload)
+        payload["ip_profile_id"] = profile.profile_id
+        payload["industry"] = profile.industry
+        payload["ip_context"] = profile.to_prompt_context()
+        payload["target_audience"] = (inputs.target_audience or "").strip() or profile.target_audience
+        if profile.industry != "study_abroad":
+            payload["target_countries"] = []
+            payload["target_schools"] = []
+        topic_req = PreferredTopic(**payload)
         with _model_errors(mode):
             tracker = UsageTracker()
             engine = _engine(kb, mode, repo, usage_tracker=tracker, style_pack=pack)
-            research, router = engine.prepare_hooks(request)
-        if request.preferred_hook_id or request.preferred_bridge_id:
+            research, router = engine.prepare_hooks(topic_req)
+        if topic_req.preferred_hook_id or topic_req.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
-                int(h.hook_type_id == request.preferred_hook_id) + int(h.bridge_type_id == request.preferred_bridge_id)
+                int(h.hook_type_id == topic_req.preferred_hook_id) + int(h.bridge_type_id == topic_req.preferred_bridge_id)
             ))
             router.hook_options = [h.model_copy(update={"option_id": letter})
                                    for letter, h in zip(("A", "B", "C"), ranked)]
@@ -1899,11 +2009,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         with batch_lock:
             while len(sessions) >= _MAX_RETAINED_SESSIONS:
                 sessions.pop(next(iter(sessions)))
-            session = sessions[sid] = Session(mode, request, research, router, conversation_id=conv_id)
+            session = sessions[sid] = Session(mode, topic_req, research, router, conversation_id=conv_id)
+        kb_refs = (
+            repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools)
+            if profile.industry == "study_abroad" else []
+        )
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
                     style_pack_id=pack.pack_id, style_pack_name=pack.display_name,
+                    ip_profile_id=profile.profile_id, industry=profile.industry,
                     cost_usage=tracker.summary().model_dump(),
-                    kb_references=repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools),
+                    kb_references=kb_refs,
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
                     official_findings=_findings(session), conflicts_found=[
                         c.model_dump(include={"field_name", "local_value", "official_live_value", "resolution_rule"})
@@ -1917,6 +2032,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         session = sessions.get(inputs.session_id or "")
         pack = resolve_pack(inputs.style_pack_id or (session.request.style_pack_id if session else None))
         actor = extract_actor(request, accounts)
+        profile = ip_profiles.resolve_or_default(
+            inputs.ip_profile_id or (session.request.ip_profile_id if session else None),
+            operator_key=_operator_key(actor),
+            is_admin=actor.is_admin,
+            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
+        )
         active_rules = rule_store.load()
         with _model_errors(mode):
             conv_id = session.conversation_id if session else None
@@ -1928,13 +2049,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             )
             if (session is None or mode != session.mode
                     or inputs.architecture_id not in (None, session.router.architecture_id)
-                    or session.request.style_pack_id != pack.pack_id):
-                topic_request = TopicRequest(topic=inputs.topic, target_countries=inputs.target_countries,
-                                       target_schools=inputs.target_schools, target_audience=inputs.target_audience,
-                                       preferred_architecture=inputs.architecture_id,
-                                       style_profile_id=inputs.style_profile_id,
-                                       style_pack_id=pack.pack_id,
-                                       traffic_mode=inputs.traffic_mode)
+                    or session.request.style_pack_id != pack.pack_id
+                    or session.request.ip_profile_id != profile.profile_id):
+                topic_request = TopicRequest(
+                    topic=inputs.topic,
+                    target_countries=inputs.target_countries if profile.industry == "study_abroad" else [],
+                    target_schools=inputs.target_schools if profile.industry == "study_abroad" else [],
+                    target_audience=(inputs.target_audience or "").strip() or profile.target_audience,
+                    preferred_architecture=inputs.architecture_id,
+                    style_profile_id=inputs.style_profile_id,
+                    style_pack_id=pack.pack_id,
+                    traffic_mode=inputs.traffic_mode,
+                    ip_profile_id=profile.profile_id,
+                    industry=profile.industry,
+                    ip_context=profile.to_prompt_context(),
+                )
                 research, router = engine.prepare_hooks(topic_request)
                 session = Session(mode, topic_request, research, router,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
@@ -1949,12 +2078,15 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         return dict(title=final.title, architecture_id=session.router.architecture_id,
                     style_pack_id=pack.pack_id, style_pack_name=pack.display_name,
                     format_type=pack.manifest.format_type,
+                    ip_profile_id=profile.profile_id, industry=profile.industry,
                     cost_usage=cost_usage,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     official_findings=_findings(session),
                     critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(
-                        final, style_pack=pack, traffic_mode=session.request.traffic_mode
+                        final, style_pack=pack, traffic_mode=session.request.traffic_mode,
+                        domain_mode=session.request.industry,
+                        extra_forbidden_terms=(session.request.ip_context or {}).get("forbidden_terms"),
                     ))
 
     @api.post("/api/rewrite-paragraph")
