@@ -999,6 +999,7 @@ export interface DisassemblyCheckupReport {
   transcribed_count: number;
   asr_cache_hits: number;
   collection_meta?: Record<string, unknown>;
+  traffic_type_breakdown?: Record<string, number>;
   selected_samples?: DisassemblySelectedSample[];
   filtered_samples: DisassemblyFilteredSample[];
   median_chars: number;

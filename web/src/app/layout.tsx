@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import "../styles/workbench.css";
 
 export const metadata: Metadata = {
-  title: "留学文稿工作台 · LINK",
-  description: "基于小Lin说底层架构与官网实时核验的留学口播文稿工作台预览版",
+  title: "AI 口播工作台 · LINK",
+  description: "全领域个人 IP 口播稿创作与对标博主架构拆解工作台",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

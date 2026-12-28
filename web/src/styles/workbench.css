@@ -274,7 +274,7 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
   border-color: var(--action-primary); background: var(--action-primary);
 }
 .wb-arch-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.wb-arch-badge { padding: 2px 8px; border-radius: 6px; background: var(--bg-subtle); color: var(--text-primary); font-size: 11.5px; font-weight: 600; }
+.wb-arch-badge { padding: 2px 8px; border-radius: 6px; background: var(--bg-subtle); color: var(--text-primary); font-size: 11.5px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
 .wb-style-pack-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

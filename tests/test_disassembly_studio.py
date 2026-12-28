@@ -351,3 +351,20 @@ def test_disassembly_three_category_traffic_classification():
     assert len(filtered) == 1
     assert filtered[0].note_id == "n3"
     assert "第3类·纯信息流/广告" in filtered[0].reason
+
+
+def test_extract_risk_and_identity_ignores_generic_phrases():
+    from app.disassembly_studio import _extract_risk_and_identity
+
+    creator = CreatorInfo(nickname="测试博主")
+    samples = [
+        (
+            CreatorSampleItem(note_id="g1", title="职场干货"),
+            "大家好，我是测试博主。最近很多人都在关注这个话题，也总在关注你的老板怎么想，其实打工人的核心是能力迁移。",
+        )
+    ]
+    _, forbidden = _extract_risk_and_identity(creator, samples)
+    assert "测试博主" in forbidden
+    assert "这个话题" not in forbidden
+    assert "你的老板" not in forbidden
+    assert "打工" not in forbidden

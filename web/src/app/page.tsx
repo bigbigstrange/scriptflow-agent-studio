@@ -64,6 +64,7 @@ export default function WorkbenchPage() {
     [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
+  const [requestedStylePack, setRequestedStylePack] = useState<{ packId: string; serial: number } | null>(null);
   const [architecture, setArchitecture] = useState<Architecture | null>(null);
   const [myRulesOpen, setMyRulesOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string } | null>(null);
@@ -481,7 +482,7 @@ export default function WorkbenchPage() {
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} countries={countries}
+      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
         styleProfiles={styleProfiles} stylePacks={stylePacks} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
         operatorName={mounted ? operatorName : ""}
         apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
@@ -491,7 +492,12 @@ export default function WorkbenchPage() {
     </div>
     {activePage === "disassembly" && <DisassemblyStudioView stylePacks={stylePacks}
       apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
-      onUseStylePack={() => { setActivePage("create"); }}
+      onUseStylePack={packId => {
+        setLoadedScript(null);
+        setCurrentCreateStep(0);
+        setRequestedStylePack(prev => ({ packId, serial: (prev?.serial ?? 0) + 1 }));
+        setActivePage("create");
+      }}
       onNotify={notify} />}
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}

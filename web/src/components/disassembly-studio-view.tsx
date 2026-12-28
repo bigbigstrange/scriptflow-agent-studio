@@ -205,6 +205,7 @@ export function DisassemblyStudioView({
       });
       setJobs(prev => [created, ...prev.filter(j => j.job_id !== created.job_id)]);
       setSelectedJobId(created.job_id);
+      setProfileUrl("");
       setShowSettings(false);
       onNotify(`已开始拆解：${created.creator_nickname}`);
     } catch (err) {
@@ -485,6 +486,11 @@ export function DisassemblyStudioView({
                   <span className="wb-disassembly-meta-pill">{selectedJob.checkup.recommended_archetype_label}</span>
                   <span className="wb-disassembly-meta-pill">分析 {selectedJob.checkup.sample_selected} 篇高赞视频</span>
                   <span className="wb-disassembly-meta-pill">约 {selectedJob.checkup.median_chars} 字 / 篇</span>
+                  {selectedJob.checkup.traffic_type_breakdown && (
+                    <span className="wb-disassembly-meta-pill">
+                      纯自然流 {selectedJob.checkup.traffic_type_breakdown.organic_pure ?? 0} · 轻钩子 {selectedJob.checkup.traffic_type_breakdown.organic_soft_hook ?? 0} · 隔离广告 {selectedJob.checkup.traffic_type_breakdown.paid_ad_filtered ?? 0}
+                    </span>
+                  )}
                 </div>
               ) : (
                 <div style={{ fontSize: 12.5, color: "var(--text-muted)", marginTop: 4 }}>
@@ -578,7 +584,9 @@ export function DisassemblyStudioView({
                   onClick={() => void handlePublish()}
                 >
                   {publishing ? <Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} /> : <CheckCircle2 size={15} />}
-                  {selectedJob.status === "published" ? "保存修改" : "保存到我的知识库"}
+                  {selectedJob.status === "published"
+                    ? "保存修改"
+                    : (isAdmin && editVisibility === "shared" ? "保存到团队共享库" : "保存到我的知识库")}
                 </button>
               </div>
 
@@ -686,6 +694,11 @@ export function DisassemblyStudioView({
                         <label className="wb-disassembly-field">
                           <span>风格标签</span>
                           <input className="wb-field" value={editPublicLabel} onChange={e => setEditPublicLabel(e.target.value)} />
+                        </label>
+                        <label className="wb-disassembly-field">
+                          <span>风格包标识 ID（小写英文/数字/下划线）</span>
+                          <input className="wb-field" value={editPackId}
+                            onChange={e => setEditPackId(e.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))} />
                         </label>
                       </div>
 
@@ -799,13 +812,34 @@ export function DisassemblyStudioView({
               <button type="button" className="wb-icon-btn" aria-label="关闭" onClick={() => setHandbookModal(null)}>×</button>
             </div>
           </header>
-          <pre style={{
-            whiteSpace: "pre-wrap", fontFamily: "var(--font-sans)", fontSize: 13.5, lineHeight: 1.75,
-            background: "var(--bg-input)", padding: 16, borderRadius: 10, border: "1px solid var(--border-hairline)",
-            overflowY: "auto", maxHeight: "calc(100dvh - 110px)", margin: "12px 0 0",
+          <div style={{
+            fontFamily: "var(--font-sans)", fontSize: 13.5, lineHeight: 1.75,
+            background: "var(--bg-input)", padding: "18px 20px", borderRadius: 10, border: "1px solid var(--border-hairline)",
+            overflowY: "auto", maxHeight: "calc(100dvh - 110px)", margin: "12px 0 0", display: "grid", gap: 8,
           }}>
-            {handbookModal.markdown}
-          </pre>
+            {handbookModal.markdown
+              .replace(/^---[\s\S]*?---\s*/, "")
+              .split(/\r?\n/)
+              .map((rawLine, idx) => {
+                const line = rawLine.trim();
+                if (!line) return <div key={idx} style={{ height: 4 }} />;
+                if (line.startsWith("### ")) return <h4 key={idx} style={{ margin: "10px 0 2px", fontSize: 14, color: "var(--text-primary)" }}>{line.slice(4)}</h4>;
+                if (line.startsWith("## ")) return <h3 key={idx} style={{ margin: "14px 0 4px", fontSize: 15.5, color: "var(--text-primary)", borderBottom: "1px solid var(--border-hairline)", paddingBottom: 4 }}>{line.slice(3)}</h3>;
+                if (line.startsWith("# ")) return <h2 key={idx} style={{ margin: "4px 0 6px", fontSize: 17.5, color: "var(--text-primary)" }}>{line.slice(2)}</h2>;
+                if (line.startsWith("> ")) return <blockquote key={idx} style={{ margin: "4px 0", padding: "6px 12px", borderLeft: "3px solid var(--accent)", background: "var(--bg-surface)", color: "var(--text-secondary)", borderRadius: 4 }}>{line.slice(2)}</blockquote>;
+                if (line.startsWith("- ")) return <div key={idx} style={{ paddingLeft: 14, color: "var(--text-secondary)" }}>• {line.slice(2).replace(/\*\*(.+?)\*\*/g, "$1")}</div>;
+                if (line.startsWith("|")) {
+                  if (/^\|[\s-:|]+\|$/.test(line)) return null;
+                  const cells = line.split("|").slice(1, -1).map(c => c.trim());
+                  return (
+                    <div key={idx} style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, cells.length)}, minmax(0, 1fr))`, gap: 8, padding: "4px 8px", background: "var(--bg-surface)", borderRadius: 6, fontSize: 12.5 }}>
+                      {cells.map((c, ci) => <span key={ci} style={{ color: ci === 0 ? "var(--text-primary)" : "var(--text-secondary)", fontWeight: ci === 0 ? 600 : 400 }}>{c.replace(/\*\*(.+?)\*\*/g, "$1")}</span>)}
+                    </div>
+                  );
+                }
+                return <p key={idx} style={{ margin: 0, color: "var(--text-secondary)" }}>{line.replace(/\*\*(.+?)\*\*/g, "$1")}</p>;
+              })}
+          </div>
         </dialog>
       )}
     </div>

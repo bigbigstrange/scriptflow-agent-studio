@@ -634,25 +634,32 @@ def _diagnose_archetype(
     all_text = "\n".join(text for _, text in selected)
     sample_count = max(1, len(selected))
     dialogue_hits = len(re.findall(r"(?:^|\n)\s*\[[^\]]{1,10}\]", all_text))
-    story_markers = len(re.findall(r"有个|有位|前几天|上周|去年|后来|结果|反转|没想到|客户|候选人|案例|复盘|叫停|当事人|面试", all_text))
-    sharp_markers = len(re.findall(r"别再|千万别|听我一句劝|什么？|你以为|醒醒|踩坑|踩雷|大错特错|亏死|别自己骗自己|死盯", all_text))
+    story_markers = len(re.findall(
+        r"有个|有位|前几天|上周|去年|后来|结果|反转|没想到|客户|候选人|案例|复盘|叫停|当事人|面试|案子|案情|现场|凶手|故事|误判",
+        all_text,
+    ))
+    sharp_markers = len(re.findall(
+        r"别再|千万别|听我一句劝|什么？|你以为|醒醒|踩坑|踩雷|大错特错|亏死|别自己骗自己|死盯|别信|劝退|智商税|大实话|真不是",
+        all_text,
+    ))
     deep_markers = len(re.findall(r"原理|机制|财报|数据|对比|模型|周期|底层|拆解|为什么|打个比方|好比", all_text))
 
     story_density = story_markers / sample_count
     sharp_density = sharp_markers / sample_count
     deep_density = deep_markers / sample_count
 
-    score_deep = 25 + (35 if median_c >= 620 else 12 if median_c >= 500 else 0) + min(35, int(deep_density * 9))
+    # 降低纯字数对深度原型的硬偏置：小红书真实高赞口播普遍 700–1500 字，应以叙事/痛点/机制信号密度为主导
+    score_deep = 22 + (16 if median_c >= 750 else 8 if median_c >= 520 else 0) + min(45, int(deep_density * 10))
     score_sharp = (
-        25
-        + (28 if median_c <= 460 and sharp_density >= 1.5 else 14 if median_c <= 460 else 0)
-        + (10 if avg_sent <= 16 and sharp_density >= 1.5 else 0)
-        + min(35, int(sharp_density * 11))
+        22
+        + (22 if median_c <= 520 and sharp_density >= 1.5 else 10 if median_c <= 520 else 0)
+        + (10 if avg_sent <= 18 and sharp_density >= 1.5 else 0)
+        + min(45, int(sharp_density * 12))
     )
     score_story = (
-        25
-        + (22 if 260 <= median_c <= 700 else 10)
-        + min(45, int(story_density * 10))
+        22
+        + (16 if 260 <= median_c <= 1400 else 8)
+        + min(48, int(story_density * 11))
         + min(25, dialogue_hits * 5)
     )
 
@@ -713,11 +720,21 @@ def _extract_risk_and_identity(
                 forbidden.append(p)
 
     combined = "\n".join(text for _, text in selected)
-    for m in re.finditer(r"(?:我是|关注|我叫|大家好我是)([\u4e00-\u9fa5A-Za-z0-9]{2,8})", combined):
+    # 仅匹配明确的自我介绍称谓（严禁捕获“关注这个话题 / 我是打工的”等普通高频词，防止误触红线）
+    generic_intro_stop = re.compile(
+        r"^(?:一个|大家|你们|我们|这里|今天|专门|打工|老板|你的|男领导|女领导|职场|话题|这个|那个|"
+        r"觉得|真的|现在|以前|最近|当时|其实|如果|因为|所以|比如|单身|前夫|异类|非常|希望|可以|拿自己)"
+    )
+    for m in re.finditer(r"(?:大家好[，,\s]*我是|哈喽[，,\s]*我是|我是你们的|我叫)([\u4e00-\u9fa5A-Za-z0-9]{2,6})", combined):
         cand = m.group(1).strip()
-        if cand and cand not in forbidden and not re.match(r"^(?:一个|大家|你们|这里|今天|专门)", cand):
+        if (
+            cand
+            and cand not in forbidden
+            and not generic_intro_stop.match(cand)
+            and not cand.endswith(("的", "了", "吗", "呢", "啊", "吧", "呀", "哦"))
+        ):
             forbidden.append(cand)
-        if len(forbidden) >= 12:
+        if len(forbidden) >= 10:
             break
 
     if not forbidden:
@@ -1223,7 +1240,7 @@ def _refine_draft_with_skill_llm(
         f'"persona_axes":{{"sharpness":3,"warmth":3,"authority":4,"storytelling":4}},'
         f'"content_goals":["意图1","意图2","意图3"],'
         f'"notes":"1-2句大白话概括该博主最鲜明的表达特色与适用场景",'
-        f'"extra_forbidden_terms":["从逐字稿中新发现的原博主专属梗/自称/口头禅"],'
+        f'"extra_forbidden_terms":["仅填原博主专有名词：真实姓名/别称/专属品牌/节目名/提及的嘉宾或赞助品牌；严禁填普通通用词如打工/老板/话题/前夫/大学名"],'
         f'"hooks":[{{"id":"snake_id","name":"钩子名","psychology":"留存心理","template":"抽象句式模板","adaptation_hint":"业务切入指引"}}],'
         f'"bridges":[{{"id":"snake_id","name":"承接桥名","solves_flaw":"解决什么问题","logic":"推进逻辑"}}],'
         f'"architectures":[{{"id":"snake_id","name":"8-14字架构名","best_for":"适用选题","preview_summary":"1句话爽感概括","stages":["步骤1","步骤2","步骤3","步骤4"]}}],'
@@ -1641,7 +1658,7 @@ class DisassemblyStudioManager:
         self._collector_factory = collector_factory
         self._lock = RLock()
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="disassembly-pipeline"
+            max_workers=4, thread_name_prefix="disassembly-pipeline"
         )
         self._jobs: dict[str, DisassemblyJobRecord] = {}
         self._load_persisted()

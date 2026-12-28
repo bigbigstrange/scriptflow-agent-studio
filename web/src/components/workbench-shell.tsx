@@ -252,16 +252,16 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           </button>
           <button ref={closeDrawer} className="wb-icon-btn wb-mobile-only" aria-label="关闭导航" onClick={dismissDrawer}><X size={18} /></button>
         </div>
-        <button className="wb-primary wb-new" aria-label="新建留学文稿" title="新建留学文稿" onClick={() => navigate("create", { kind: "new" })}>
-          <Plus size={18} /><span className="wb-label">新建留学文稿</span>
+        <button className="wb-primary wb-new" aria-label="新建口播文稿" title="新建口播文稿" onClick={() => navigate("create", { kind: "new" })}>
+          <Plus size={18} /><span className="wb-label">新建口播文稿</span>
         </button>
         <nav className="wb-navigation" aria-label="主导航">
           <div className="wb-nav-heading">工作台</div>
           <button className="wb-nav-btn" aria-label="创作中心（首页）" title="创作中心（首页）" onClick={() => navigate("create", { kind: "home" })}>
             <Home size={17} /><span className="wb-label">创作中心（首页）</span>
           </button>
-          <button className="wb-nav-btn wb-group" aria-label="留学文稿" title="留学文稿" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            <FolderOpen size={17} /><span className="wb-label">留学文稿</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          <button className="wb-nav-btn wb-group" aria-label="口播工作台" title="口播工作台" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            <FolderOpen size={17} /><span className="wb-label">口播工作台</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>
           {expanded && <div className="wb-subnav">{pages.map(({ id, name, icon: Icon }) => (
             <button key={id} className="wb-nav-btn" aria-current={page === id ? "page" : undefined}
@@ -308,7 +308,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
       <header className="wb-topbar" inert={drawer}>
         <div className="wb-breadcrumb">
           <button ref={trigger} className="wb-icon-btn wb-mobile-only" aria-label="打开导航" aria-expanded={drawer} onClick={() => { setAccount(false); setDrawer(true); }}><Menu size={19} /></button>
-          <span className="wb-parent">留学文稿</span><ChevronRight className="wb-parent" size={14} /><strong>{pageName}</strong>
+          <span className="wb-parent">口播工作台</span><ChevronRight className="wb-parent" size={14} /><strong>{pageName}</strong>
         </div>
         <div className="wb-top-actions">
           <button className="wb-search-trigger" aria-label="打开工作台搜索" onClick={() => { setAccount(false); setSearch(true); }}>

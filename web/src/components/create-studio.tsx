@@ -35,6 +35,7 @@ interface CreateStudioProps {
   apiMode?: ApiMode;
   activeModel?: string;
   resetSignal?: number;
+  requestedStylePack?: { packId: string; serial: number } | null;
   recentScripts?: HistoryScript[];
   onOpenHistoryScript?: (script: HistoryScript) => void;
   onOpenPage?: (page: "knowledge" | "history") => void;
@@ -352,7 +353,7 @@ const FALLBACK_INDUSTRIES: IndustryPreset[] = [
 ];
 
 function StudioSession({
-  loadedScript, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+  loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
   countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
   dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
@@ -417,6 +418,25 @@ function StudioSession({
       if (filter === "country" || filter === "school") setFilter(null);
     }
   }
+
+  const lastRequestedPackSerial = useRef(0);
+  useEffect(() => {
+    if (!requestedStylePack || requestedStylePack.serial === lastRequestedPackSerial.current) return;
+    lastRequestedPackSerial.current = requestedStylePack.serial;
+    const matched = availableStylePacks.find(p => p.pack_id === requestedStylePack.packId);
+    if (matched) {
+      setStylePackId(matched.pack_id);
+      if (matched.is_default || matched.pack_id === "xiaolin") {
+        setSelectedArchs([ARCHITECTURES[0].id]);
+      } else if (matched.architectures[0]?.id) {
+        setSelectedArchs([matched.architectures[0].id]);
+      }
+      setHomeMode("write");
+      setStep(0);
+      setFilter(null);
+      onNotify?.(`已切换风格：${matched.short_name || matched.display_name}`);
+    }
+  }, [requestedStylePack, availableStylePacks, onNotify]);
 
   const activeStylePack = availableStylePacks.find(p => p.pack_id === stylePackId) || availableStylePacks[0];
   const packArchitectures = toDisplayArchitectures(activeStylePack);
