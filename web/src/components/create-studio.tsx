@@ -73,6 +73,7 @@ interface EditableDoc {
   originalTitle: string;
   originalBody: string;
   conversationId?: string | null;
+  knowledgeSources?: HistoryScript["knowledgeSources"];
   officialFindings: OfficialFinding[];
   costCny?: number;
   costUsage?: CostUsage;
@@ -514,6 +515,7 @@ function StudioSession({
         body: bodyText,
         originalTitle: loadedScript.title,
         originalBody: bodyText,
+        knowledgeSources: loadedScript.knowledgeSources,
         officialFindings: loadedScript.officialFindings || [],
         modeUsed: loadedScript.modeUsed,
         costCny: loadedScript.costCny ?? undefined,
@@ -628,6 +630,7 @@ function StudioSession({
                 originalTitle: item.script.title,
                 originalBody: item.script.body,
                 conversationId: item.script.conversation_id,
+                knowledgeSources: item.script.knowledge_sources,
                 officialFindings: item.script.official_findings || [],
                 modeUsed: item.script.mode_used,
                 costCny: item.script.cost_usage?.cost_cny,
@@ -921,6 +924,7 @@ function StudioSession({
   };
   const activeBatchItem = batchItems.find(item => item.architecture_id === activeArchId);
   const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
+  const sources = activeDoc?.knowledgeSources?.filter(row => activeDoc.body.includes(row.sentence)) ?? [];
   const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig) : null;
   const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
   const availableStyles = styleProfiles.length ? styleProfiles : DEFAULT_STYLE_PROFILES;
@@ -1623,7 +1627,11 @@ function StudioSession({
               onChange={e => updateActiveDoc({ body: e.target.value, saved: false })} />
 
             <div className="studio-checks">
-              <details><summary>依据 · {activeDoc.officialFindings.some(f => f.conflictNote) ? "来源冲突" : "待核实"}</summary>
+              {sources.length > 0 && <details>
+                <summary>企业知识库来源 · {new Set(sources.map(s => s.title)).size} 份</summary>
+                {sources.map((entry, i) => <p key={i}><strong>{entry.title}</strong><br />{entry.sentence}</p>)}
+              </details>}
+              <details><summary>公开依据 · {activeDoc.officialFindings.some(f => f.conflictNote) ? "来源冲突" : "待核实"}</summary>
                 {!activeDoc.officialFindings.length && <p>暂无可追溯来源</p>}
                 {activeDoc.officialFindings.map((finding, i) => <p key={i}>
                   {/^https?:\/\//i.test(finding.url) && <a href={finding.url} target="_blank" rel="noopener noreferrer">{finding.domain || "原文"} ↗ </a>}

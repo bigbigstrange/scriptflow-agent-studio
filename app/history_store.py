@@ -32,7 +32,13 @@ class StoredScriptVersion(BaseModel):
     paragraphs: list[StoredParagraph]
 
 
+class KnowledgeSource(BaseModel):
+    title: str
+    sentence: str
+
+
 class StoredScriptRecord(BaseModel):
+    knowledgeSources: list[KnowledgeSource] = Field(default_factory=list)
     id: str
     title: str
     topic: str = ""

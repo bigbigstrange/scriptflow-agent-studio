@@ -19,6 +19,8 @@ interface HistoryViewProps {
 }
 
 export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit, onNotify, onDelete }: HistoryViewProps) {
+  const [company, setCompany] = useState(false);
+  const shared = scripts.filter(script => script.ownerKey === ":company").length;
   const [keyword, setKeyword] = useState("");
   const [stylePackFilter, setStylePackFilter] = useState("");
   const [architectureId, setArchitectureId] = useState("");
@@ -63,6 +65,7 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
     };
   }).sort((a, b) => b.script.updatedAt.localeCompare(a.script.updatedAt)), [scripts, stylePacks]);
   const rows = records.filter(row =>
+    (!company || row.script.ownerKey === ":company") &&
     (!ip || (row.script.ipProfileId || "unknown") === ip) &&
     (!days || Date.parse(row.script.updatedAt) >= Date.now() - Number(days) * 86400000) &&
     (!stylePackFilter || row.stylePackId === stylePackFilter) &&
@@ -92,6 +95,10 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
       <h1>历史文稿</h1>
       <button className="wb-primary" onClick={onNew}>＋ 新建文稿</button>
     </header>
+    {shared > 0 && <div className="ws-tabs" style={{ marginTop: 16 }}>
+      <button aria-pressed={!company} onClick={() => setCompany(false)}>全部文稿</button>
+      <button aria-pressed={company} onClick={() => setCompany(true)}>公司共享 {shared}</button>
+    </div>}
     <div className="wb-filter studio-filters">
       <input type="search" aria-label="搜索文稿" placeholder="搜索文稿关键词" value={keyword}
         onChange={event => setKeyword(event.target.value)} />
@@ -128,7 +135,7 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
           <button className="studio-open" onClick={() => onEdit(script)}>
             <span className="studio-file"><FileText size={20} /></span>
             <span className="studio-title"><strong>{script.title}</strong>
-              <small>{[profiles[script.ipProfileId || ""], stylePackLabel, country === "—" ? "" : country, architecture.split(/[（(｜·]/)[0]].filter(Boolean).join(" · ")}</small>
+              <small>{[script.ownerKey === ":company" && "公司共享", profiles[script.ipProfileId || ""], stylePackLabel, country === "—" ? "" : country, architecture.split(/[（(｜·]/)[0]].filter(Boolean).join(" · ")}</small>
             </span>
             <small data-passed={statusLabel === "表达通过"}>{statusLabel} · {score} 分</small>
             <time dateTime={script.updatedAt}>{script.updatedAt.includes("T") ? new Date(script.updatedAt).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : script.updatedAt}</time>

@@ -243,6 +243,8 @@ export interface PrepareHooksPayload extends TopicFields {
   style_pack_id?: string | null;
 }
 export interface KBFileItem {
+  revision: string;
+  approval?: Pick<Material, "id" | "status" | "expires" | "version"> | null;
   file_id: string;
   category_id: string;
   name: string;
@@ -379,6 +381,7 @@ export interface BatchGeneratedScript {
   mode_used: EngineMode;
   active_model?: string;
   paragraphs: ScriptParagraph[];
+  knowledge_sources?: HistoryScript["knowledgeSources"];
   official_findings: OfficialFinding[];
   critic_report: BackendCriticReport;
 }
@@ -454,6 +457,7 @@ export interface GenerateScriptResponse {
   mode_used: EngineMode;
   revision_rounds: number;
   paragraphs: ScriptParagraph[];
+  knowledge_sources?: HistoryScript["knowledgeSources"];
   official_findings: OfficialFinding[];
   critic_report: BackendCriticReport;
 }
@@ -1263,6 +1267,8 @@ export const readCreatorHandbook = (packId: string) =>
 
 export type MaterialDecision = "approved" | "rejected" | "revoked";
 export interface ReviewFields {
+  company_wide?: boolean;
+  source_label?: string;
   version: number;
   snippet?: string;
   permission?: string;
@@ -1273,6 +1279,9 @@ export interface ReviewFields {
   note?: string;
 }
 export interface Material extends ReviewFields {
+  file_id?: string;
+  revision?: string;
+  manual?: boolean;
   id: string;
   original: string;
   title?: string;
@@ -1303,3 +1312,12 @@ export const previewLegacy = (id: string) => json<{ payload: {
 } }>("/api/legacy/" + encodeURIComponent(id));
 export const claimLegacy = (id: string, binding: LegacyBinding) =>
   json("/api/legacy/" + encodeURIComponent(id) + "/claim", "POST", { ...binding, confirmed: true });
+
+export const submitKbFile = (file: KBFileItem, excerpt: string) =>
+  json<Material>("/api/kb/submit", "POST", { file_id: file.file_id, revision: file.revision, excerpt,
+    rejected_version: file.approval?.status === "rejected" ? file.approval.version : null });
+export const downloadKbFile = async (file: KBFileItem) =>
+  (await request("/api/kb/download?" + new URLSearchParams({ file_id: file.file_id, revision: file.revision }))).blob();
+export const fetchPendingCounts = () => json<{ pending: number; unclaimed: number }>("/api/materials/counts");
+export const shareCompany = (keys: string[], source: string) =>
+  json<{ added: number }>("/api/legacy/company", "POST", { keys, source, confirmed: true });

@@ -777,7 +777,7 @@ export function DisassemblyStudioView({
                   <div key={pack.pack_id} className="wb-style-pack-option" style={{ cursor: "default" }}>
                     <div className="wb-style-pack-option-top">
                       <strong>{pack.display_name}</strong>
-                      <span className="wb-arch-badge">{isPersonal ? "私有" : "共享"}</span>
+                      <span className="wb-arch-badge">{isPersonal ? "个人" : pack.owner_key === "system" || pack.is_default ? "官方内置" : "公司共享"}</span>
                     </div>
                     <div className="wb-style-pack-option-meta">
                       <span>{pack.archetype_label}</span>

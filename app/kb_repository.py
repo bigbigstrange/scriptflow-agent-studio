@@ -1,5 +1,6 @@
 """本地留学知识库的目录、正文预览与事实参考。"""
 
+import hashlib
 import os
 import re
 from datetime import datetime, timezone
@@ -66,6 +67,20 @@ class KBFileItem(BaseModel):
     size_bytes: int
     updated_at: str
     readable: bool
+    revision: str = ""
+    approval: dict | None = None
+
+
+class KBSubmission(BaseModel):
+    file_id: str
+    revision: str
+    excerpt: str = ""
+    rejected_version: int | None = None
+
+
+def file_revision(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 class KBCategorySummary(BaseModel):
@@ -199,6 +214,38 @@ class LocalKBRepository:
             fact_only_isolation=isolation, isolation_notice=notice,
             subfolders=sorted(subfolders), files=sorted(files, key=lambda item: item.relative_path),
         )
+
+    def resolve_file(self, file_id: str) -> Path:
+        category, _, relative = file_id.partition("/")
+        root = self._category_root(category)
+        path = _under(root, relative)
+        if (not path.is_file() or path.resolve() != path or path.relative_to(root).as_posix() != relative
+                or any(p.startswith((".", "~$")) for p in path.relative_to(root).parts)):
+            raise FileNotFoundError("文件不在当前分类内")
+        return path
+
+    def submission(self, inputs: KBSubmission):
+        path = self.resolve_file(inputs.file_id)
+        if file_revision(path) != inputs.revision:
+            raise ValueError("原件已更新，请刷新后重新提交")
+        manual = path.suffix.lower() not in READABLE
+        if not manual:
+            try:
+                text = _read_text(path).strip()
+            except (UnicodeError, ValueError):
+                manual = True
+        if manual:
+            text = inputs.excerpt.strip()
+        elif len(text) > 32000:
+            selected = inputs.excerpt.strip()
+            if not selected or selected not in text:
+                raise ValueError("长文请从原文中截取连续的待审内容")
+            text = selected
+        if not text or len(text) > 32000:
+            raise ValueError("请提供 1 至 32000 字的待审内容")
+        if file_revision(path) != inputs.revision:
+            raise ValueError("原件已变更，请刷新后重新提交")
+        return path.name, text, manual
 
     def list_overview(self) -> KBOverview:
         categories = [self._scan(category_id) for category_id in KB_CATEGORY_SPECS]

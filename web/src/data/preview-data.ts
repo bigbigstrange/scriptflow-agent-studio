@@ -40,15 +40,11 @@ export interface PresetTopic {
   openingOptions: OpeningOption[];
   paragraphs: ScriptParagraph[];
 }
-export interface KnowledgeCategory {
-  id: string;
-  name: string;
-  fileCount: number;
-  status: "ready_for_sync" | "pending_import";
-  subfolders: string[];
-  files: string[];
-}
+export interface KnowledgeSource { title: string; sentence: string }
+
 export interface HistoryScript {
+  knowledgeSources?: KnowledgeSource[];
+  ownerKey?: string;
   criticScore?: number;
   criticPassed?: boolean;
   canEdit?: boolean;
@@ -500,70 +496,6 @@ export const BRIDGE_TYPES: BridgeType[] = [
     solvesFlaw: "用定义强行转入科普。",
     logic: "直接让人物在日常场景里行动，边看过程边理解。",
     xiaolinExample: "013 奶茶国和隔壁奶牛国演关税"
-  }
-];
-
-export const KNOWLEDGE_BASE_CATEGORIES: KnowledgeCategory[] = [
-  {
-    id: "liying_scripts",
-    name: "李颖留学稿件文档修改",
-    fileCount: 147,
-    status: "ready_for_sync",
-    subfolders: ["拍摄稿件", "文稿整合"],
-    files: [
-      "拍摄稿件/AI等敏感专业留学避坑指南.docx",
-      "拍摄稿件/STEM 敏感专业留学避坑指南上.docx",
-      "拍摄稿件/STEM专业 留学避坑指南下.docx",
-      "拍摄稿件/Top-up之后的留学主申地区选择.docx",
-      "拍摄稿件/修改版 中美贸易战再加码，对美国留学的影响.docx",
-      "拍摄稿件/今天要探讨的是一个正在悄然改变流行格局的现象海外大学的财政危机.docx",
-      "文稿整合/12.10改稿-美本申请越来越难.docx",
-      "文稿整合/12.11改稿 英国留学生税.docx",
-      "文稿整合/12.12改稿 中国教育部发声.docx",
-      "文稿整合/12.12改稿南洋理工扩招.docx",
-      "文稿整合/12.18港大改稿.docx",
-      "文稿整合/1定稿 澳洲留学硕士学制对比（1年制）.docx"
-    ]
-  },
-  {
-    id: "essay_archive",
-    name: "文书存档",
-    fileCount: 0,
-    status: "pending_import",
-    subfolders: ["留学文书/cv", "留学文书/rl", "留学文书/英国", "留学文书/美国", "留学文书/加拿大", "留学文书/港新"],
-    files: []
-  },
-  {
-    id: "study_library",
-    name: "留学资料库",
-    fileCount: 0,
-    status: "pending_import",
-    subfolders: ["留学国家资料", "留学择校表", "留学院校排名表"],
-    files: []
-  },
-  {
-    id: "consultant_training",
-    name: "顾问培训",
-    fileCount: 0,
-    status: "pending_import",
-    subfolders: [
-      "专升硕项目",
-      "合作院校整理",
-      "国内外合作办学项目",
-      "文件Sample",
-      "新加坡学习",
-      "澳洲学习",
-      "爱尔兰学习",
-      "申请专业领域",
-      "留学资料",
-      "留学顾问",
-      "美国学习",
-      "英国学习",
-      "资料文件",
-      "院校排名",
-      "香港"
-    ],
-    files: []
   }
 ];
 

@@ -2,9 +2,12 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ARCHITECTURES, COUNTRIES_AND_SCHOOLS, KNOWLEDGE_BASE_CATEGORIES, SAMPLE_BAD_DRAFT,
-  type Architecture, type KnowledgeCategory,
+  ARCHITECTURES, COUNTRIES_AND_SCHOOLS, SAMPLE_BAD_DRAFT,
+  type Architecture,
 } from "@/data/preview-data";
+import { FileSpreadsheet, FileText, Search, RefreshCw, Upload, Download } from "lucide-react";
+import { FileApproval, labels, expired } from "./materials-view";
+import { submitKbFile, downloadKbFile, triggerBlobDownload } from "@/lib/api-client";
 import { analyzeScriptRedlines } from "@/lib/redline-checker";
 import { fetchKbDocument, syncKb, uploadKbFile, type KBCategorySummary, type KBDocumentPreview,
   type KBFileItem, type KBOverview } from "@/lib/api-client";
@@ -12,6 +15,8 @@ import { ArchitectureDrawer } from "./create-studio";
 import "@/styles/workbench.css";
 
 interface KnowledgeBaseViewProps {
+  accountId: string;
+  onChanged: () => void;
   initialCategoryId?: string | null;
   initialFile?: string;
   apiConnected?: boolean;
@@ -92,78 +97,114 @@ function ImportDialog({ overview, active, onClose, onChange, onNotify }: {
   </KnowledgeDialog>;
 }
 
-function DocumentDrawer({ file, onClose }: { file: KBFileItem; onClose: () => void }) {
-  const [preview, setPreview] = useState<KBDocumentPreview | null>(null);
+function statusOf(file: KBFileItem) {
+  return !file.approval ? "未送审" : expired(file.approval) ? "已过期" : labels[file.approval.status];
+}
+
+function DocumentDrawer({ file, onClose, onReview, changed }: {
+  file: KBFileItem; onClose: () => void; onReview: (id: string) => void; changed: () => void;
+}) {
+  const [preview, setPreview] = useState<KBDocumentPreview>();
+  const [unreadable, setUnreadable] = useState(!file.readable);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!file.readable) return;
     let active = true;
     fetchKbDocument(file.category_id, file.relative_path).then(result => {
       if (active) setPreview(result);
     }).catch(reason => {
-      if (active) setError(reason instanceof Error ? reason.message : "读取正文失败");
+      if (active) { setUnreadable(true); setError(reason instanceof Error ? reason.message : "读取正文失败"); }
     });
     return () => { active = false; };
-  }, [file.category_id, file.relative_path]);
-  return <KnowledgeDialog title={file.name} drawer onClose={onClose}>
-    {preview ? <>{preview.truncated && <p>仅显示部分正文 · 全文 {preview.char_count} 字</p>}
-      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.8 }}>{preview.excerpt || "正文为空"}</div>
-    </> : <p role="status">{error || "正在读取正文…"}</p>}
+  }, [file.category_id, file.relative_path, file.readable]);
+  const resubmit = file.approval?.status === "rejected";
+  const manual = unreadable || preview?.truncated;
+  async function run(action: "submit" | "download") {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      if (action === "download") triggerBlobDownload(await downloadKbFile(file), file.name);
+      else {
+        const item = await submitKbFile(file, text.trim());
+        changed(); onReview(item.id);
+      }
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <KnowledgeDialog title={file.name} drawer onClose={() => { if (!busy) onClose(); }}>
+    <div className="library-tools">
+      <button className="wb-chip" disabled={busy} onClick={() => void run("download")}><Download size={14} />下载原件</button>
+      {file.approval && !resubmit ? <button className="wb-primary" onClick={() => onReview(file.approval!.id)}>
+        {file.approval.status === "pending" ? "审批资料" : "查看审批"}</button> :
+        <button className="wb-primary" disabled={busy || (manual ? !text.trim() : !preview?.excerpt.trim())}
+          onClick={() => void run("submit")}>{resubmit ? "重新送审" : "提交审批"}</button>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    {(!file.approval || resubmit) && manual && <label className="ws-field">
+      {unreadable ? "待审摘录（请下载核对原件）" : "待审摘录（从原文复制连续片段，最多 32000 字）"}
+      <textarea rows={5} maxLength={32000} value={text} onChange={e => setText(e.target.value)} />
+    </label>}
+    {preview ? <>{preview.truncated && <small>预览前 32000 字 · 全文 {preview.char_count} 字</small>}
+      <article className="ws-text">{preview.excerpt || "正文为空"}</article>
+    </> : <p role="status">{unreadable ? "此格式请下载查看" : "正在读取正文…"}</p>}
   </KnowledgeDialog>;
 }
 
-function LocalFiles({ category, initialFile }: { category: KBCategorySummary; initialFile?: string }) {
+function LocalFiles({ category, initialFile, accountId, onChanged, onNotify }: {
+  category: KBCategorySummary; initialFile?: string;
+} & Pick<KnowledgeBaseViewProps, "accountId" | "onChanged" | "onNotify">) {
   const selected = category.files.find(file => file.relative_path === initialFile);
   const [folder, setFolder] = useState(selected?.subfolder ?? "");
   const [search, setSearch] = useState(selected?.name ?? "");
+  const [status, setStatus] = useState("");
   const [limit, setLimit] = useState(30);
-  const [preview, setPreview] = useState<KBFileItem | null>(selected?.readable ? selected : null);
+  const [preview, setPreview] = useState<KBFileItem | null>(selected ?? null);
+  const [review, setReview] = useState("");
   const query = search.trim().toLowerCase();
-  const files = category.files.filter(file => (!folder || file.subfolder === folder || file.subfolder.startsWith(folder + "/")) && file.name.toLowerCase().includes(query));
-  function selectFolder(value: string) { setFolder(value); setLimit(30); }
-  return <section>
-    <div className="wb-subfolders" role="group" aria-label="子目录筛选">
-      <button aria-pressed={!folder} onClick={() => selectFolder("")}>全部子目录</button>
-      {category.subfolders.map(name => <button key={name} aria-pressed={folder === name} onClick={() => selectFolder(name)}>{name}</button>)}
+  const files = category.files.filter(file => (!folder || file.subfolder === folder || file.subfolder.startsWith(folder + "/"))
+    && (!status || statusOf(file) === status) && file.name.toLowerCase().includes(query));
+  const openReview = (id: string) => { setPreview(null); setReview(id); };
+  return <section className="library-files">
+    <div className="library-filters">
+      <label><Search size={16} /><input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={search}
+        onChange={e => { setSearch(e.target.value); setLimit(30); }} /></label>
+      <select aria-label="子目录筛选" value={folder} onChange={e => { setFolder(e.target.value); setLimit(30); }}>
+        <option value="">全部子目录</option>
+        {category.subfolders.map(name => <option key={name} value={name}>{name}</option>)}
+      </select>
+      <select aria-label="审批状态" value={status} onChange={e => { setStatus(e.target.value); setLimit(30); }}>
+        <option value="">全部状态</option>
+        {["未送审", ...Object.values(labels), "已过期"].map(value => <option key={value}>{value}</option>)}
+      </select>
     </div>
-    <div className="wb-filter"><input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={search}
-      onChange={event => { setSearch(event.target.value); setLimit(30); }} /></div>
-    <div className="wb-table-wrap"><table className="wb-table" aria-label="资料列表">
-      <thead><tr>{["文件名", "子目录", "更新时间"].map(label => <th key={label} scope="col">{label}</th>)}<th scope="col" aria-label="操作" /></tr></thead>
-      <tbody>{files.slice(0, limit).map(file => <tr key={file.file_id}><td>{file.name}</td><td>{file.subfolder || "根目录"}</td>
-        <td>{new Date(file.updated_at).toLocaleDateString("zh-CN")}</td>
-        <td><button className="wb-rewrite" disabled={!file.readable} onClick={() => setPreview(file)}>预览正文</button></td></tr>)}</tbody>
-    </table>{!files.length && <p className="wb-empty">{category.file_count ? "没有匹配的文档" : "等待导入资料"}</p>}</div>
-    {files.length > limit && <button className="wb-chip" onClick={() => setLimit(limit + 30)}>显示更多</button>}
-    {preview && <DocumentDrawer key={preview.file_id} file={preview} onClose={() => setPreview(null)} />}
-  </section>;
-}
-
-function CategoryFiles({ category }: { category: KnowledgeCategory }) {
-  const [folder, setFolder] = useState("");
-  const [search, setSearch] = useState("");
-  const query = search.trim().toLowerCase();
-  const ready = category.status === "ready_for_sync";
-  const files = category.files.map(path => {
-    const slash = path.lastIndexOf("/");
-    return { path, folderName: path.slice(0, slash), filename: path.slice(slash + 1) };
-  }).filter(file => (!folder || folder === file.folderName) && file.filename.toLowerCase().includes(query));
-
-  return <section>
-    <div className="wb-subfolders" role="group" aria-label="子目录筛选">
-      <button aria-pressed={!folder} onClick={() => setFolder("")}>全部子目录</button>
-      {category.subfolders.map(name => <button key={name} aria-pressed={folder === name} onClick={() => setFolder(name)}>{name}</button>)}
+    <div className="ws-list" aria-label="文件列表">
+      {files.slice(0, limit).map(file => {
+        const state = statusOf(file);
+        const Icon = file.extension === ".xlsx" ? FileSpreadsheet : FileText;
+        return <div key={file.file_id} className="library-row">
+          <button type="button" className="library-name" onClick={() => setPreview(file)} title={file.name}>
+            <Icon size={19} /><span className="ws-title"><strong>{file.name}</strong>
+            <small>{file.subfolder && file.subfolder + " · "}{new Date(file.updated_at).toLocaleDateString("zh-CN")}</small></span>
+          </button>
+          <span className="ws-tag" data-tone={state === "已授权" ? "ok" : state === "待审批" ? "wait" : ""}>{state}</span>
+          <button className="wb-chip" aria-label={(state === "已退回" ? "重新送审" : file.approval ? "查看审批" : "预览并送审") + " · " + file.name}
+            onClick={() => file.approval && state !== "已退回" ? openReview(file.approval.id) : setPreview(file)}>
+            {file.approval ? state === "已退回" ? "重新送审" : state === "待审批" ? "审批" : "管理授权" : "预览送审"}
+          </button>
+        </div>;
+      })}
+      {!files.length && <p className="wb-empty">{category.file_count ? "没有匹配的文件" : "此分类暂无文件"}</p>}
     </div>
-    <div className="wb-filter"><input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={search} onChange={event => setSearch(event.target.value)} /></div>
-    {ready ? <>
-      <div className="wb-table-wrap"><table className="wb-table" aria-label="资料列表">
-        <thead><tr><th scope="col">文件名</th><th scope="col">子目录</th></tr></thead>
-        <tbody>{files.map(file => <tr key={file.path}><td>{file.filename}</td><td>{file.folderName}</td></tr>)}</tbody>
-      </table>{files.length === 0 && <p className="wb-empty">没有匹配的文档</p>}</div>
-    </> : <>
-      <div className="wb-openings">{category.subfolders.filter(name => !folder || name === folder).map(name =>
-        <div className="wb-panel" key={name}><strong>{name}</strong></div>)}</div>
-      <p className="wb-empty">{query ? "没有匹配的文档" : "等待导入资料"}</p>
-    </>}
+    {files.length > limit && <button className="wb-chip" onClick={() => setLimit(limit + 30)}>显示更多 · 剩余 {files.length - limit} 份</button>}
+    {preview && <DocumentDrawer key={preview.file_id} file={preview} changed={onChanged}
+      onClose={() => setPreview(null)} onReview={id => {
+        if (!preview.approval || preview.approval.status === "rejected") onNotify?.("已提交审批");
+        openReview(id);
+      }} />}
+    {review && <FileApproval id={review} accountId={accountId} close={() => setReview("")}
+      done={message => { setReview(""); onChanged(); onNotify?.(message); }} />}
   </section>;
 }
 
@@ -193,29 +234,32 @@ export function KnowledgeBaseView(props: KnowledgeBaseViewProps) {
   return <KnowledgeTabs key={props.initialCategoryId} {...props} />;
 }
 
-function KnowledgeTabs({ initialCategoryId, initialFile, apiConnected, kbOverview, onKbOverviewChange, onNotify }: KnowledgeBaseViewProps) {
+function KnowledgeTabs({ accountId, onChanged, initialCategoryId, initialFile, apiConnected, kbOverview, onKbOverviewChange, onNotify }: KnowledgeBaseViewProps) {
   const [localOverview, setLocalOverview] = useState(kbOverview);
   const overview = apiConnected ? kbOverview ?? localOverview : null;
   const tabs = [
-    ...(overview ? overview.categories.map(c => ({ id: c.id, label: c.name + " (" + c.file_count + ")" })) : KNOWLEDGE_BASE_CATEGORIES.map(c => ({
-      id: c.id, label: c.name + " (" + (c.status === "ready_for_sync" ? c.fileCount : "待导入") + ")",
-    }))),
-    { id: methodId, label: "方法论与示例库" },
+    ...(overview?.categories.map(c => ({ id: c.id, label: c.name + " · " + c.file_count })) ?? []),
+    { id: methodId, label: "方法论与示例" },
   ];
-  const [active, setActive] = useState(tabs.find(tab => tab.id === initialCategoryId)?.id || tabs[0].id);
+  const [chosen, setActive] = useState(initialCategoryId);
+  const active = tabs.find(t => t.id === chosen)?.id ?? tabs[0].id;
   const [importOpen, setImportOpen] = useState(false);
-  const category = KNOWLEDGE_BASE_CATEGORIES.find(c => c.id === active);
   const local = overview?.categories.find(c => c.id === active);
-  return <section className="wb-content">
-    <header className="wb-chips" style={{ justifyContent: "space-between", marginBottom: 20 }}>
-      <div><h1>知识库</h1>{overview && <p>共 {overview.total_files} 份资料</p>}</div>
-      <button className="wb-primary" onClick={() => setImportOpen(true)}>导入资料</button>
+  if (!overview) return <section className="ws-page"><p className="wb-empty" role="status">正在连接团队文件库…</p>
+    <button className="wb-chip" onClick={onChanged}>重新加载</button></section>;
+  return <section className="ws-page library-page">
+    <header>
+      <h1>文件库 <small>{overview.total_files} 份</small></h1>
+      <div className="ws-actions">
+        <button className="wb-icon-btn" aria-label="刷新文件库" onClick={onChanged}><RefreshCw size={16} /></button>
+        <button className="wb-primary" onClick={() => setImportOpen(true)}><Upload size={15} />导入文件</button>
+      </div>
     </header>
     <div className="wb-categories" role="tablist" aria-label="知识库目录">{tabs.map(tab =>
       <button key={tab.id} role="tab" aria-selected={tab.id === active} onClick={() => setActive(tab.id)}>{tab.label}</button>)}</div>
     <div role="tabpanel" aria-label={tabs.find(tab => tab.id === active)?.label}>
-      {local ? <LocalFiles category={local} key={local.id} initialFile={active === initialCategoryId ? initialFile : undefined} /> :
-        category ? <CategoryFiles category={category} key={category.id} /> : <MethodLibrary />}
+      {local ? <LocalFiles accountId={accountId} onChanged={onChanged} onNotify={onNotify} category={local} key={local.id} initialFile={active === initialCategoryId ? initialFile : undefined} /> :
+        <MethodLibrary />}
     </div>
     {importOpen && <ImportDialog overview={overview ?? null} active={active} onNotify={onNotify} onClose={() => setImportOpen(false)}
       onChange={updated => { setLocalOverview(updated); onKbOverviewChange?.(updated); }} />}

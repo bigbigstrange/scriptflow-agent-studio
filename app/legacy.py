@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -13,6 +14,15 @@ from app.disassembly_studio import DisassemblyJobRecord, write_style_pack_to_dir
 from app.history_store import StoredScriptRecord
 from app.style_packs import PUBLIC_PACKS, REQUIRED_PACK_FILES, StylePack, load_style_pack_from_dir
 from app.workspace import digest
+
+
+COMPANY = ":company"
+
+
+class CompanyClaim(BaseModel):
+    keys: list[str] = Field(min_length=1, max_length=200)
+    source: str = Field(min_length=1, max_length=240)
+    confirmed: bool = False
 
 
 class Claim(BaseModel):
@@ -199,14 +209,57 @@ class LegacyRegistry:
             write_json(self.ledger, ledger)
             return entry
 
+    def share_company(self, space, team: str, reviewer: str, claim: CompanyClaim):
+        """仅将明确选中的旧稿和成套风格放入当前团队。失败后可重跑，已认领资产不改派。"""
+        with self.lock:
+            policy = self.policy()
+            if team != policy.get("team_id") or not claim.confirmed or not claim.source.strip():
+                raise HTTPException(400, "请确认公司范围与共享依据")
+            rows = [self._source(key) for key in dict.fromkeys(claim.keys)]
+            ledger = self._assignments()
+            for row in rows:
+                if row["kind"] not in {"script", "pack"}:
+                    raise HTTPException(400, "只支持共享旧稿和风格手册")
+                prior = ledger.get(row["id"])
+                if prior and (prior["owner_id"] != COMPANY or prior["team_id"] != team):
+                    raise HTTPException(409, "已有个人归属，不可改为公司共享")
+            company = SimpleNamespace(id=COMPANY, team_id=team, display_name="公司共享")
+            added = 0
+            for row in sorted(rows, key=lambda r: r["kind"]):
+                key, payload = row["id"], row["payload"]
+                prior = ledger.get(key)
+                if prior and prior["done"]:
+                    continue
+                entry = ledger[key] = prior or dict(
+                    team_id=team, owner_id=COMPANY, kind=row["kind"], reviewer=reviewer,
+                    source=claim.source.strip(), ip_id="", pack_id="", done=False,
+                    at=datetime.now(timezone.utc).isoformat())
+                write_json(self.ledger, ledger)
+                if row["kind"] == "pack":
+                    self._install_pack(space, key, payload, company)
+                else:
+                    record = StoredScriptRecord.model_validate(payload).model_copy(update={
+                        "id": "legacy-" + key, "ownerKey": COMPANY, "ownerName": company.display_name,
+                        "tenantId": team, "canEdit": False, "canExport": False,
+                        "ipAccessVersion": 0, "evidenceVersion": "",
+                    })
+                    space.history.import_legacy(record)
+                entry["done"] = True
+                write_json(self.ledger, ledger)
+                added += 1
+            return {"added": added, "total": len(rows)}
+
     @staticmethod
     def _install_pack(space, key, payload, owner):
         pack = StylePack.model_validate(payload["pack"])
-        target = "legacy_" + key[:24]
+        company = owner.id == COMPANY
+        target = pack.pack_id if company else "legacy_" + key[:24]
+        if target in PUBLIC_PACKS or not re.fullmatch(r"[a-z0-9_-]{1,96}", target):
+            raise ValueError("无效的风格编号")
         rel = "legacy/" + key[:24] + ".md"
         pack.manifest = pack.manifest.model_copy(update={
             "pack_id": target, "tenant_id": owner.team_id, "owner_key": owner.id,
-            "visibility": "personal", "kb_doc_relative_path": rel,
+            "visibility": "shared" if company else "personal", "kb_doc_relative_path": rel,
         })
         existing = space.packs.find_pack(target)
         if existing and existing != pack:

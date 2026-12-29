@@ -1,6 +1,7 @@
 """口播文稿引擎的本地 HTTP 接口（Antigravity 官方 CLI + Gemini 4 Neon 主力架构）。"""
 
 import concurrent.futures
+import hashlib
 import logging
 import os
 import re
@@ -32,19 +33,19 @@ from app.audit_store import (
     extract_actor, SessionStore, extract_api_key_from_headers, verify_mcp_api_key,
 )
 from app.task_store import TaskStore
-from app.legacy import Claim, LegacyRegistry
+from app.legacy import COMPANY, Claim, CompanyClaim, LegacyRegistry
 from app.workspace import AccessJournal, MaterialStore, MaterialInput, Review, digest
 from app.disassembly_studio import (
     DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
 )
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
-from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
+from app.history_store import HistoryStore, KnowledgeSource, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.ip_profile_store import (
     INDUSTRY_PRESETS, GENERAL_IP_PROFILE_ID,
     IPProfileCreatePayload, IPProfileStore, IPProfileUpdatePayload,
 )
-from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
+from app.kb_repository import KBSubmission, MAX_UPLOAD_BYTES, LocalKBRepository, file_revision
 from app.mcp_guard import McpCostGuard
 from app.mcp_server import build_mcp_server
 from app.pipeline.cost_tracker import UsageTracker
@@ -724,6 +725,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     asr_service=FunASRQueueService(path(asr_cache_dir, "asr")),
                     collector_factory=socialdatax_collector_factory,
                 )
+                repo = LocalKBRepository(path(kb_dir, "kb"))
                 spaces[team] = SimpleNamespace(
                     base=base, packs=packs, studio=studio, tasks=TaskStore(base / "tasks.sqlite3"),
                     rules=DynamicRuleStore(path(rules_path, "rules.json")),
@@ -731,8 +733,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     audit=AuditStore(path(audit_path, "audit.json")),
                     journal=AccessJournal(base / "access"),
                     profiles=IPProfileStore(path(ip_profiles_path, "profiles.json")),
-                    repo=LocalKBRepository(path(kb_dir, "kb")),
-                    materials=MaterialStore(base / "materials.json"),
+                    repo=repo,
+                    materials=MaterialStore(base / "materials.json", repo),
                     history=HistoryStore(path(history_path, "history.json"), seed_if_empty=False),
                 )
             return spaces[team]
@@ -834,7 +836,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 raise HTTPException(403, "成员资格已变更")
         profile = resolve_ip(actor, scope[3])
         resolve_pack(actor, pack_id)
-        if scope != scope_of(actor, profile, space_for(actor).materials.evidence(actor, profile.profile_id)):
+        evidence = space_for(actor).materials.evidence(actor, profile.profile_id)
+        if scope[:5] != scope_of(actor, profile, evidence)[:5] or not evidence.permits(scope[5]):
             raise HTTPException(403, "授权已变更，请重新生成")
 
     def resolve_arch_name(architecture_id: str, pack: StylePack | None = None) -> str:
@@ -863,17 +866,60 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(403, "仅管理员可访问或管理知识库")
         return actor
 
+    def library_overview(request):
+        space = request.state.space
+        overview = space.repo.list_overview()
+        linked = {(m["file_id"], m["revision"]): m for m in space.materials.originals(request.state.actor)
+                  if m.get("file_id")}
+        for category in overview.categories:
+            for file in category.files:
+                file.revision = file_revision(space.repo.resolve_file(file.file_id))
+                material = linked.get((file.file_id, file.revision))
+                if material:
+                    file.approval = {k: material.get(k) for k in ("id", "status", "expires", "version")}
+        return overview
+
+    @api.post("/api/kb/submit")
+    def submit_file(inputs: KBSubmission, request: Request):
+        actor = require_kb_admin(request)
+        space = request.state.space
+        key = digest(inputs.file_id + "\0" + inputs.revision)
+        request.state.resource = key
+        try:
+            title, text, manual = space.repo.submission(inputs)
+            return space.materials.create(actor, text, title, key=key, file_id=inputs.file_id,
+                                          revision=inputs.revision, manual=manual, rejected_version=inputs.rejected_version)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "找不到文件") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.get("/api/kb/download")
+    def download_file(file_id: str, revision: str, request: Request):
+        require_kb_admin(request)
+        try:
+            path = request.state.space.repo.resolve_file(file_id)
+            data = path.read_bytes()
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(404, "未找到文件") from exc
+        if hashlib.sha256(data).hexdigest() != revision:
+            raise HTTPException(409, "原件已变更，请刷新")
+        return Response(data, media_type="application/octet-stream", headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(path.name),
+            "X-Content-Type-Options": "nosniff",
+        })
+
     @api.get("/api/kb/categories")
     @api.post("/api/kb/sync")
     def kb_overview(request: Request):
         require_kb_admin(request)
-        return request.state.space.repo.list_overview()
+        return library_overview(request)
 
     @api.get("/api/kb/document")
     def kb_document(request: Request, category_id: str, relative_path: str):
         require_kb_admin(request)
         try:
-            return request.state.space.repo.read_document_preview(category_id, relative_path)
+            return request.state.space.repo.read_document_preview(category_id, relative_path, max_chars=32000)
         except FileNotFoundError as exc:
             raise HTTPException(404, "找不到知识库文件") from exc
         except ValueError as exc:
@@ -891,7 +937,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(400, str(exc)) from exc
         log_action(actor, "upload_kb", started, title=item.name,
                    detail=f"{item.category_id}/{item.relative_path}")
-        return {"uploaded": item, "overview": request.state.space.repo.list_overview()}
+        return {"uploaded": item, "overview": library_overview(request)}
 
     @api.get("/api/kb/search")
     def kb_search(request: Request, q: str = "", category_id: str | None = None, limit: int = 30):
@@ -1014,6 +1060,17 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def list_legacy(request: Request):
         return legacy.listing(request.state.actor)
 
+    @api.post("/api/legacy/company")
+    def share_legacy(inputs: CompanyClaim, request: Request):
+        actor = request.state.actor
+        if not legacy.permitted(actor):
+            raise HTTPException(403, "仅指定迁移负责人可共享旧资料")
+        request.state.resource = ",".join(inputs.keys)
+        try:
+            return legacy.share_company(request.state.space, actor.team_id, actor.account_id, inputs)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "部分资料未写入，请刷新后核对并继续") from exc
+
     @api.get("/api/legacy/{key}")
     def preview_legacy(key: str, request: Request):
         return legacy.preview(request.state.actor, key)
@@ -1040,6 +1097,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def materials(request: Request):
         return request.state.space.materials.originals(request.state.actor)
 
+    @api.get("/api/materials/counts")
+    def material_counts(request: Request):
+        actor = require_kb_admin(request)
+        inbox = legacy.listing(actor)
+        return {"pending": sum(row["status"] == "pending" for row in request.state.space.materials.originals(actor)),
+                "unclaimed": sum(not (row["assignment"] or {}).get("done") for row in inbox["entries"])
+                if inbox["manager"] else 0}
+
     @api.get("/api/materials/policy")
     def review_policy(request: Request):
         return {"allow_self": allow_self_review}
@@ -1048,9 +1113,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def review_material(material_id: str, inputs: Review, request: Request):
         actor = require_kb_admin(request)
         if inputs.status == "approved":
-            if not inputs.snippet.strip() or not inputs.account_ids or not inputs.ip_ids:
+            if not inputs.snippet.strip() or (not inputs.company_wide and (not inputs.account_ids or not inputs.ip_ids)):
                 raise HTTPException(400, "请提供经脱敏的片段、使用人和授权 IP")
-            check_recipients(actor, inputs.account_ids)
+            if inputs.company_wide and (inputs.account_ids or inputs.ip_ids):
+                raise HTTPException(400, "全公司引用不能同时指定个人或 IP")
+            if not inputs.company_wide:
+                check_recipients(actor, inputs.account_ids)
             for ip_id in inputs.ip_ids:
                 profile = request.state.space.profiles.get_profile(ip_id)
                 if not profile:
@@ -1071,7 +1139,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def search_materials(ip_id: str, q: str, request: Request):
         actor = request.state.actor
         profile = resolve_ip(actor, ip_id)
-        return request.state.space.materials.evidence(actor, profile.profile_id).retrieve_fact_snippets(q, [], [])
+        return request.state.space.materials.evidence(actor, profile.profile_id).retrieve_fact_snippets(q, [], [], browsing=True)
 
     def require_member_admin(request: Request):
         if not extract_actor(request, accounts).is_admin:
@@ -2004,6 +2072,26 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             BatchItemState(architecture_id=aid, architecture_name=resolve_arch_name(aid, pack))
             for aid in unique_archs
         ]
+        base_req = TopicRequest(
+            topic=topic,
+            target_countries=effective_countries,
+            target_schools=effective_schools,
+            target_audience=effective_audience,
+            preferred_architecture=unique_archs[0],
+            style_profile_id=style_profile_id,
+            style_pack_id=pack.pack_id,
+            traffic_mode=traffic_mode,
+            hot_news_context=hot_news_context,
+            ip_profile_id=profile.profile_id,
+            industry=profile.industry,
+            ip_context=ip_ctx,
+        )
+        if repo.files and not retry:
+            finder = LiveOfficialResearcher(kb, local_kb_repo=repo)
+            targets = finder.detect_countries_and_schools(base_req) if profile.industry == "study_abroad" else ([], [])
+            refs = finder.local_references(base_req, *targets)
+            scope = (*scope[:5], repo.version_for(r.relative_path for r in refs))
+            repo = repo.restrict(scope[5])
         job = BatchJobState(
             scope=scope, ip_profile_id=profile.profile_id,
             parameters=parameters.model_dump(mode="json", exclude={"request_id"}),
@@ -2022,8 +2110,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             if retry:
                 previous_id, arch_id, attempt = retry
                 previous = load_job(actor, previous_id)
-                if not previous or previous.scope != scope:
+                if not previous or previous.scope[:5] != scope[:5] or not repo.permits(previous.scope[5]):
                     raise HTTPException(403, "任务授权已变化")
+                scope = previous.scope
+                repo = repo.restrict(scope[5])
                 item = next((i for i in previous.items if i.architecture_id == arch_id), None)
                 if not item:
                     raise HTTPException(404, "任务中没有此篇稿件")
@@ -2061,20 +2151,6 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         style_profile_id=style_profile_id,
                         operator_key=op_key,
                         style_pack=pack,
-                    )
-                    base_req = TopicRequest(
-                        topic=topic,
-                        target_countries=effective_countries,
-                        target_schools=effective_schools,
-                        target_audience=effective_audience,
-                        preferred_architecture=unique_archs[0],
-                        style_profile_id=style_profile_id,
-                        style_pack_id=pack.pack_id,
-                        traffic_mode=traffic_mode,
-                        hot_news_context=hot_news_context,
-                        ip_profile_id=profile.profile_id,
-                        industry=profile.industry,
-                        ip_context=ip_ctx,
                     )
                     shared_research_box["bundle"] = base_engine.researcher.research(base_req)
                 return shared_research_box["bundle"]
@@ -2154,6 +2230,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     "mode_used": resolved_mode,
                     "active_model": active_model,
                     "paragraphs": [p.model_dump() for p in paragraphs],
+                    "knowledge_sources": repo.cited_sources(result.research, result.final_draft),
                     "official_findings": [f.model_dump() for f in findings],
                     "critic_report": result.critic_report.model_dump(),
                 }
@@ -2268,6 +2345,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 _CURRENT_IP_CONTEXT.reset(ip_token)
                 _CURRENT_RULE_CONTEXT.reset(token)
         validate_scope(actor, scope, pack.pack_id)
+        check_source(request, inputs)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(
             ScriptDraftInput(title=new_title, body=new_body),
@@ -2314,6 +2392,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             engine = _engine(kb, mode, repo, usage_tracker=tracker, style_pack=pack,
                              operator_key=rule_key(actor, profile), rule_bundle=writing_rules(actor, profile))
             research, router = engine.prepare_hooks(topic_req)
+        scope = (*scope[:5], repo.version_for(r.relative_path for r in research.local_kb_references))
         if topic_req.preferred_hook_id or topic_req.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
                 int(h.hook_type_id == topic_req.preferred_hook_id) + int(h.bridge_type_id == topic_req.preferred_bridge_id)
@@ -2333,15 +2412,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "research": research.model_dump(mode="json"), "router": router.model_dump(mode="json"),
         }, _MAX_RETAINED_SESSIONS)
         request.state.resource = sid
-        kb_refs = (
-            repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools)
-            if profile.industry == "study_abroad" else []
-        )
         return dict(session_id=sid, mode_used=mode, recommended_arch_id=router.architecture_id,
                     style_pack_id=pack.pack_id, style_pack_name=pack.display_name,
                     ip_profile_id=profile.profile_id, industry=profile.industry,
                     cost_usage=tracker.summary().model_dump(),
-                    kb_references=kb_refs,
+                    kb_references=[],
                     recommended_arch_name=router.architecture_name, routing_rationale=router.routing_rationale,
                     official_findings=_findings(session), conflicts_found=[
                         c.model_dump(include={"field_name", "local_value", "official_live_value", "resolution_rule"})
@@ -2366,7 +2441,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         profile = resolve_ip(actor, inputs.ip_profile_id or (session.request.ip_profile_id if session else None))
         repo = space_for(actor).materials.evidence(actor, profile.profile_id)
         scope = scope_of(actor, profile, repo)
-        if session and (session.scope != scope or session.request.style_pack_id != pack.pack_id):
+        if session and (session.scope[:5] != scope[:5] or not repo.permits(session.scope[5])
+                        or session.request.style_pack_id != pack.pack_id):
             raise HTTPException(403, "会话授权已变更，请重新选择开头")
         if session and not session.request.ip_context:
             session.request = session.request.model_copy(update={"ip_context": profile.to_prompt_context()})
@@ -2401,7 +2477,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
             result = engine.generate_from_hook(session.request, session.research, session.router,
                                                inputs.selected_hook_option_id)
-        validate_scope(actor, scope, pack.pack_id)
+        used_scope = (*scope[:5], repo.version_for(r.relative_path for r in session.research.local_kb_references))
+        validate_scope(actor, used_scope, pack.pack_id)
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         cost_usage = tracker.summary().model_dump()
@@ -2415,6 +2492,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     cost_usage=cost_usage,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
+                    knowledge_sources=repo.cited_sources(session.research, final),
                     official_findings=_findings(session),
                     critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(
                         final, style_pack=pack, traffic_mode=session.request.traffic_mode,
@@ -2501,7 +2579,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         profile = resolve_ip(actor, record.ipProfileId)
         resolve_pack(actor, record.stylePackId)
         evidence = space_for(actor).materials.evidence(actor, profile.profile_id)
-        if record.ipAccessVersion != profile.access_version or record.evidenceVersion != evidence.version:
+        if record.ipAccessVersion != profile.access_version or not evidence.permits(record.evidenceVersion):
             raise HTTPException(403, "授权已变更，请复核来源后重新生成")
 
     def require_owned_script(request, script_id):
@@ -2527,13 +2605,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         records = []
         for record in request.state.space.history.list_scripts():
             owned = record.ownerKey == actor.account_id
-            if record.ownerKey and record.tenantId == actor.team_id and (owned or actor.is_admin):
+            if record.ownerKey and record.tenantId == actor.team_id and (owned or actor.is_admin or record.ownerKey == COMPANY):
                 if owned:
                     try:
                         validate_record(actor, record)
                     except HTTPException:
                         owned = False
-                summary = {} if owned else {"paragraphs": [], "versions": [], "officialFindings": []}
+                summary = {} if owned else {"paragraphs": [], "versions": [], "officialFindings": [], "knowledgeSources": []}
                 records.append(record.model_copy(update={**summary, "canEdit": owned, "canExport": owned}))
         return records
 
@@ -2542,7 +2620,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = request.state.actor
         record = request.state.space.history.get_script(script_id)
         if (not record or not record.ownerKey or record.tenantId != actor.team_id
-                or not (actor.is_admin or record.ownerKey == actor.account_id)):
+                or not (actor.is_admin or record.ownerKey in {COMPANY, actor.account_id})):
             raise HTTPException(404, "文稿不存在")
         return record.model_copy(update={"canEdit": False, "canExport": False})
 
@@ -2561,15 +2639,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         profile = resolve_ip(actor, record.ipProfileId)
         resolve_pack(actor, record.stylePackId)
         evidence = request.state.space.materials.evidence(actor, profile.profile_id)
+        links = [s.model_dump() for s in existing.knowledgeSources] if existing and existing.ownerKey == actor.account_id else []
         if job_id:
             job = check_job_source(request, job_id, record.architectureId, record.stylePackId, profile.profile_id)
-            if scope_of(actor, profile, evidence) != job.scope:
+            if scope_of(actor, profile, evidence)[:5] != job.scope[:5] or not evidence.permits(job.scope[5]):
                 raise HTTPException(403, "原任务授权已变化")
+            result = next(item.script for item in job.items if item.architecture_id == record.architectureId)
+            links = result.get("knowledge_sources", [])
+        original_version = job.scope[5] if job_id else existing.evidenceVersion if existing else evidence.version
+        record.knowledgeSources = [KnowledgeSource(**link) for link in links
+                                   if any(link["sentence"] in p.text for p in record.paragraphs)]
         request.state.resource = record.id
         try:
             saved = request.state.space.history.save_owned(
                 record.model_copy(update={"ipProfileId": profile.profile_id, "ipAccessVersion": profile.access_version,
-                                          "evidenceVersion": evidence.version}),
+                                          "evidenceVersion": evidence.saved_version(original_version, record.knowledgeSources)}),
                 actor.account_id, actor.operator_name, actor.team_id,
             )
         except PermissionError:

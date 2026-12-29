@@ -24,11 +24,18 @@ class FactCitation(_CriticModel):
     school_id: str | None = None
 
 
+class KnowledgeCitation(_CriticModel):
+    source: int
+    excerpt: str
+    sentence: str
+
+
 class ScriptDraftInput(_CriticModel):
     title: str
     body: str
     referenced_case_ids: list[str] = Field(default_factory=list)
     referenced_magnet_ids: list[str] = Field(default_factory=list)
+    kb_citations: list[KnowledgeCitation] = Field(default_factory=list)
     fact_citations: list[FactCitation] = Field(default_factory=list)
     resolved_facts: list[ResolvedFactResult] = Field(default_factory=list)
 

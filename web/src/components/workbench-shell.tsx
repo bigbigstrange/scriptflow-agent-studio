@@ -7,7 +7,7 @@ import {
   Search, Settings, SlidersHorizontal, Sparkles, Users, X,
 } from "lucide-react";
 import {
-  ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type HistoryScript,
+  ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, type HistoryScript,
 } from "@/data/preview-data";
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
@@ -20,6 +20,7 @@ export type WorkbenchDestination =
   | { kind: "category"; id: string; file?: string };
 
 export interface WorkbenchShellProps {
+  pendingCount?: number;
   onOpenAccountSwitch?: () => void;
   onSwitchToMember?: () => void | Promise<void>;
   onOpenMyRules?: () => void;
@@ -94,13 +95,13 @@ function SearchModal({ history, kbCategories, isAdmin, onNavigate, onClose }: {
     node?.showModal();
     return () => node?.close();
   }, []);
-  const categories = isAdmin ? (kbCategories ?? KNOWLEDGE_BASE_CATEGORIES) : [];
+  const categories = isAdmin ? (kbCategories ?? []) : [];
   const documents: SearchEntry[] = [];
   if (isAdmin) {
     for (const category of categories) {
       for (const file of category.files) {
         if (kbCategories && documents.length >= 120) break;
-        const path = typeof file === "string" ? file : file.relative_path;
+        const path = file.relative_path;
         documents.push({ label: path, group: category.name, page: "knowledge",
           destination: { kind: "category", id: category.id, file: path } });
       }
@@ -164,7 +165,7 @@ function SearchModal({ history, kbCategories, isAdmin, onNavigate, onClose }: {
   );
 }
 
-export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
+export function WorkbenchShell({ pendingCount = 0, page, onNavigate, history = INITIAL_HISTORY_SCRIPTS, children, isHomeAtmosphere,
   apiConnected, hasGeminiKey, apiMode = "auto", onChangeApiMode, kbCategories,
   isAdmin = false, operatorName = "", clientIp, onChangeOperatorName, onOpenAccountSwitch, onSwitchToMember, onOpenMyRules }: WorkbenchShellProps) {
   const pages = isAdmin === true ? adminPages : memberPages;
@@ -243,8 +244,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
 
   function renderPage({ id, name, icon: Icon }: typeof adminPages[number]) {
     return <button key={id} className="wb-nav-btn" aria-current={page === id ? "page" : undefined}
-      aria-label={name} title={name} onClick={() => navigate(id)}>
+      aria-label={name} title={id === "materials" && pendingCount ? name + " · " + pendingCount + " 项待处理" : name} onClick={() => navigate(id)}>
       <Icon size={17} /><span className="wb-label">{name}</span>
+      {id === "materials" && pendingCount > 0 && <span className="wb-label ws-count">{pendingCount}</span>}
     </button>;
   }
   const pageName = pages.find(item => item.id === page)?.name;

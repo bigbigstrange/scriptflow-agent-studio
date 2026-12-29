@@ -13,12 +13,12 @@ import { MemberAccountsView } from "@/components/member-accounts-view";
 import { MyRulesDrawer } from "@/components/my-rules-drawer";
 import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
-import { deleteHistory, fetchHealth, fetchHistory, fetchHistoryDetail, fetchKbCategories, fetchMeta, bindAccount,
+import { deleteHistory, fetchPendingCounts, fetchHealth, fetchHistory, fetchHistoryDetail, fetchKbCategories, fetchMeta, bindAccount,
   loginMember, saveHistory, switchToMember, type ApiMode, type BatchJobResponse, type HealthResponse, type KBOverview,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta } from "@/lib/api-client";
 import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
-  ARCHITECTURES, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
+  ARCHITECTURES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
 
 function identity(health: Pick<HealthResponse, "team_id" | "account_id" | "membership_version">) {
@@ -65,6 +65,7 @@ export default function WorkbenchPage() {
   const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
   const [activeKnowledgeFile, setActiveKnowledgeFile] = useState<string>();
+  const [pendingCount, setPendingCount] = useState(0);
   const [kbOverview, setKbOverview] = useState<KBOverview | null>(null);
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
   const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>([]);
@@ -85,6 +86,7 @@ export default function WorkbenchPage() {
     const initial = accountRef.current === null;
     bindAccount(key.split("/")[1] || "");
     setPreview(null);
+    setPendingCount(0);
     accountRef.current = key;
     setAccountKey(key);
     if (initial) return;
@@ -123,6 +125,14 @@ export default function WorkbenchPage() {
     } catch { /* 下次同步时重试，保留当前文稿。 */ }
   }, []);
 
+  const refreshCounts = useCallback(async () => {
+    const generation = epoch.current;
+    try {
+      const { pending, unclaimed } = await fetchPendingCounts();
+      if (generation === epoch.current) setPendingCount(pending + unclaimed);
+    } catch { /* 重连时再同步 */ }
+  }, []);
+
   const refreshKnowledge = useCallback(async () => {
     const request = ++knowledgeRequest.current;
     try {
@@ -130,6 +140,10 @@ export default function WorkbenchPage() {
       if (request === knowledgeRequest.current) setKbOverview(overview);
     } catch { /* 下次同步时重试，保留当前知识库。 */ }
   }, []);
+
+  useEffect(() => {
+    if (isAdmin && accountKey) void refreshCounts();
+  }, [isAdmin, accountKey, activePage, refreshCounts]);
 
   const refreshMeta = useCallback(async () => {
     try {
@@ -358,7 +372,7 @@ export default function WorkbenchPage() {
         return;
       }
       case "category": {
-        const category = (kbOverview?.categories ?? KNOWLEDGE_BASE_CATEGORIES).find(item => item.id === destination.id);
+        const category = (kbOverview?.categories ?? []).find(item => item.id === destination.id);
         if (category) {
           setActiveKnowledgeCategoryId(category.id);
           setActiveKnowledgeFile(destination.file);
@@ -417,7 +431,7 @@ export default function WorkbenchPage() {
     );
   }
 
-  return <WorkbenchShell key={accountKey} page={activePage} history={historyScripts} onNavigate={handleOpenPage}
+  return <WorkbenchShell pendingCount={isAdmin ? pendingCount : 0} key={accountKey} page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     isAdmin={isAdmin} operatorName={mounted ? operatorName : ""} clientIp={clientIp}
 
     onOpenAccountSwitch={openAccountSwitch} onSwitchToMember={handleLogout}
@@ -436,7 +450,9 @@ export default function WorkbenchPage() {
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
     {activePage === "materials" && <MaterialsView admin={isAdmin} accountId={accountKey.split("/")[1]}
-      onNotify={notify} onChanged={() => { void refreshHistory(); void refreshMeta(); }} />}
+      openFiles={() => handleOpenPage("knowledge")} onNotify={notify} onChanged={() => {
+        void refreshHistory(); void refreshMeta(); if (isAdmin) void refreshCounts();
+      }} />}
     {activePage === "jobs" && <JobsView admin={isAdmin} onResume={job => {
       if (!canLeaveStudio.current()) return;
       setLoadedScript(null);
@@ -460,6 +476,7 @@ export default function WorkbenchPage() {
       onNotify={notify} />}
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
+      accountId={accountKey.split("/")[1]} onChanged={() => { void refreshCounts(); void refreshKnowledge(); }}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
     <div hidden={activePage !== "history"}><HistoryView profiles={profileNames} key={accountKey} scripts={historyScripts} stylePacks={stylePacks}
       onEdit={openScript} onNew={newScript} onNotify={notify} onDelete={handleDeleteScript} /></div>
@@ -479,6 +496,10 @@ export default function WorkbenchPage() {
       <button type="button" className="wb-chip" style={{ float: "right" }} onClick={() => previewDialog.current?.close()}>关闭</button>
       <small>{preview.ownerName} · 只读</small>
       <h2>{preview.title}</h2>
+      {!!preview.knowledgeSources?.length && <details>
+        <summary>企业知识库来源</summary>
+        {preview.knowledgeSources.map((s, i) => <p key={i}><strong>{s.title}</strong><br />{s.sentence}</p>)}
+      </details>}
       {preview.paragraphs?.map(item => <p key={item.id} style={{ whiteSpace: "pre-wrap", lineHeight: 1.85 }}>{item.text}</p>)}
     </dialog>}
     {toast && <div className="wb-toast" role="status">{toast.message}</div>}

@@ -201,6 +201,27 @@ class LiveOfficialResearcher:
                     schools[school_id] = None
         return list(countries), list(schools)
 
+    def local_references(self, request, countries, schools):
+        if request.industry != "study_abroad" and not getattr(self.local_kb_repo, "approved_only", False):
+            return []
+        local_kb_refs: list[LocalKBFactReference] = []
+        if self.local_kb_repo is not None:
+            country_terms = [*countries]
+            for code in countries:
+                country = self.kb.get_country(code)
+                country_terms.append(country.name_zh)
+            school_terms = [*schools]
+            for sid in schools:
+                _, school = self.kb.get_university(sid)
+                school_terms.extend([school.name_zh, *school.aliases[:2]])
+            local_kb_refs = [
+                LocalKBFactReference.model_validate(item)
+                for item in self.local_kb_repo.retrieve_fact_snippets(
+                    request.topic, country_terms, school_terms, limit=4,
+                )
+            ]
+        return local_kb_refs
+
     def _research_universal_domain(
         self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
     ) -> MergedResearchBundle:
@@ -288,7 +309,7 @@ class LiveOfficialResearcher:
             recommended_magnet_id=None,
             live_search_succeeded=succeeded,
             domain_mode=request.industry or "general",
-            local_kb_references=[],
+            local_kb_references=self.local_references(request, [], []),
             research_notes=notes,
         )
 
@@ -359,22 +380,7 @@ class LiveOfficialResearcher:
             resolved.append(self.kb.resolve_fact_with_official_live(
                 key, local.get(key, value), value, url, timestamp,
             ))
-        local_kb_refs: list[LocalKBFactReference] = []
-        if self.local_kb_repo is not None:
-            country_terms = [*countries]
-            for code in countries:
-                country = self.kb.get_country(code)
-                country_terms.append(country.name_zh)
-            school_terms = [*schools]
-            for sid in schools:
-                _, school = self.kb.get_university(sid)
-                school_terms.extend([school.name_zh, *school.aliases[:2]])
-            local_kb_refs = [
-                LocalKBFactReference.model_validate(item)
-                for item in self.local_kb_repo.retrieve_fact_snippets(
-                    request.topic, country_terms, school_terms, limit=4,
-                )
-            ]
+        local_kb_refs = self.local_references(request, countries, schools)
         return MergedResearchBundle(
             topic=request.topic, country_codes=countries, school_ids=schools,
             official_targets=targets, live_evidences=evidence, resolved_facts=resolved,
