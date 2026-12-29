@@ -11,44 +11,39 @@ import { MemberAccountsView } from "@/components/member-accounts-view";
 import { MyRulesDrawer } from "@/components/my-rules-drawer";
 import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
-import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta, getStoredOperatorName,
-  hasDismissedOperatorPrompt, loginAdmin, loginMember, markDismissedOperatorPrompt, saveHistory, setStoredOperatorName, switchToMember, type ApiMode, type HealthResponse, type KBOverview,
+import { deleteHistory, fetchHealth, fetchHistory, fetchHistoryDetail, fetchKbCategories, fetchMeta, bindAccount,
+  loginMember, saveHistory, switchToMember, type ApiMode, type HealthResponse, type KBOverview,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta } from "@/lib/api-client";
 import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
   ARCHITECTURES, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
 
-function identity(health: Pick<HealthResponse, "username" | "is_admin">) {
-  if (health.username) return (health.is_admin ? "admin/" : "member/") + health.username;
-  return health.is_admin ? "local-admin" : "";
+function identity(health: Pick<HealthResponse, "team_id" | "account_id" | "membership_version">) {
+  return health.account_id ? [health.team_id, health.account_id, health.membership_version].join("/") : "";
 }
 
 export default function WorkbenchPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [clientIp, setClientIp] = useState("");
-  const [operatorName, setOperatorName] = useState(() => getStoredOperatorName());
+  const [operatorName, setOperatorName] = useState("");
   const [mounted, setMounted] = useState(false);
-  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
-  const [nicknameDraft, setNicknameDraft] = useState("");
-  const nicknameDialog = useRef<HTMLDialogElement>(null);
+
   const accountDialog = useRef<HTMLDialogElement>(null);
   const [accountSwitchOpen, setAccountSwitchOpen] = useState(false);
-  const [switchTab, setSwitchTab] = useState<"member" | "admin">("member");
-  const [memberNameInput, setMemberNameInput] = useState("");
-  const [memberLoginRequired, setMemberLoginRequired] = useState(false);
+
   const [authenticatedMember, setAuthenticatedMember] = useState(false);
   const [memberLoginUser, setMemberLoginUser] = useState("");
   const [memberLoginPass, setMemberLoginPass] = useState("");
   const [memberLoginError, setMemberLoginError] = useState("");
   const [authChecked, setAuthChecked] = useState(false);
+  const [currentIp, setCurrentIp] = useState("general_creator");
   const [accountKey, setAccountKey] = useState("");
   const accountRef = useRef<string | null>(null);
-  const mustLogIn = !isAdmin && memberLoginRequired && !authenticatedMember && !accountKey;
-  const [adminPasscodeInput, setAdminPasscodeInput] = useState("");
-  const [adminLoginError, setAdminLoginError] = useState("");
+  const mustLogIn = !authenticatedMember || !accountKey;
+
   const [switchingAccount, setSwitchingAccount] = useState(false);
-  const dismissedThisVisit = useRef(false);
+
   const [apiConnected, setApiConnected] = useState(false);
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
   const [activeModel, setActiveModel] = useState<string>("gemini-4-hydrogen-medium");
@@ -71,6 +66,8 @@ export default function WorkbenchPage() {
   const [kbOverview, setKbOverview] = useState<KBOverview | null>(null);
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
   const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>([]);
+  const previewDialog = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState<HistoryScript | null>(null);
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   // 跨页面联动信号：由拆解工坊「去写稿」触发，带递增 serial 以便重复选中同一风格包时仍能生效
@@ -83,6 +80,8 @@ export default function WorkbenchPage() {
 
   const changeIdentity = useCallback((key: string) => {
     const initial = accountRef.current === null;
+    bindAccount(key.split("/")[1] || "");
+    setPreview(null);
     accountRef.current = key;
     setAccountKey(key);
     if (initial) return;
@@ -94,8 +93,13 @@ export default function WorkbenchPage() {
     setRequestedStylePack(null);
     setHistoryScripts([]);
     setStylePacks([]);
+    setStyleProfiles(undefined);
+    setMemberLoginUser("");
+    setMemberLoginPass("");
+    setAccountSwitchOpen(false);
     setDynamicRedlineConfig(null);
     setKbOverview(null);
+    setCurrentIp("general_creator");
     setProfileNames({});
     setArchitecture(null);
     setActiveKnowledgeCategoryId(undefined);
@@ -139,18 +143,8 @@ export default function WorkbenchPage() {
   }, []);
 
   useEffect(() => {
-    if (nicknameModalOpen && nicknameDialog.current && !nicknameDialog.current.open) {
-      nicknameDialog.current.showModal();
-    }
-  }, [nicknameModalOpen]);
-
-  useEffect(() => {
-    if (mustLogIn) {
-      setSwitchTab("member");
-      setNicknameModalOpen(false);
-      setAccountSwitchOpen(true);
-    }
-  }, [mustLogIn]);
+    if (preview) previewDialog.current?.showModal();
+  }, [preview]);
 
   useEffect(() => {
     if (accountSwitchOpen && !mustLogIn && accountDialog.current && !accountDialog.current.open) {
@@ -178,7 +172,7 @@ export default function WorkbenchPage() {
         setApiConnected(true);
         const firstLoad = !connected;
         if (connected) {
-          if (health.is_admin || health.authenticated_member || !health.member_login_required) void refreshHistory();
+          if (health.authenticated_member) void refreshHistory();
           if (health.is_admin && currentPage.current === "knowledge") void refreshKnowledge();
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
@@ -190,19 +184,17 @@ export default function WorkbenchPage() {
         setHasGeminiKey(health.has_gemini_key);
         if (health.active_model) setActiveModel(health.active_model);
         setIsAdmin(Boolean(health.is_admin));
-        setMemberLoginRequired(Boolean(health.member_login_required));
+
         setAuthenticatedMember(Boolean(health.authenticated_member));
         if (health.authenticated_member && health.operator_name) {
           setOperatorName(health.operator_name);
         }
         setClientIp(health.client_ip || "");
-        setNicknameModalOpen(!health.member_login_required && !health.is_admin && !getStoredOperatorName()
-          && !dismissedThisVisit.current && !hasDismissedOperatorPrompt());
         if (!health.is_admin) {
           setKbOverview(null);
           setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
         }
-        if (firstLoad && (health.is_admin || health.authenticated_member || !health.member_login_required)) {
+        if (firstLoad && (health.authenticated_member)) {
           await Promise.all([refreshMeta(), refreshHistory()]);
         }
       } catch {
@@ -243,46 +235,24 @@ export default function WorkbenchPage() {
 
   function openAccountSwitch() {
     if (switchingAccount) return;
-    setSwitchTab("member");
-    setMemberNameInput(operatorName);
+
     setMemberLoginPass("");
     setMemberLoginError("");
-    setAdminPasscodeInput("");
-    setAdminLoginError("");
+
     setAccountSwitchOpen(true);
   }
 
-  async function handleSwitchToMember(nextName?: string) {
+  async function handleLogout() {
     if (switchingAccount || !canLeaveStudio.current()) return;
     setSwitchingAccount(true);
     try {
-      let requiresPassword = memberLoginRequired;
-      if (apiConnected) {
-        if (isAdmin) requiresPassword = Boolean((await fetchHealth()).member_login_required);
-        await switchToMember();
-      }
+      await switchToMember();
       changeIdentity("");
-      setMemberLoginRequired(requiresPassword);
-      setIsAdmin(false);
       setAuthenticatedMember(false);
-      setKbOverview(null);
-      if (requiresPassword) {
-        setOperatorName("");
-        openAccountSwitch();
-        return;
-      }
-      const name = nextName?.trim() || operatorName;
-      if (nextName?.trim()) {
-        setStoredOperatorName(name);
-        setOperatorName(name);
-      }
-      setAccountSwitchOpen(false);
-      setAdminPasscodeInput("");
-      void refreshMeta();
-      void refreshHistory();
-      notify("已切换为成员账号" + (name ? " · " + name : ""));
-    } catch (reason) {
-      notify(reason instanceof Error ? reason.message : "切换成员账号失败");
+      setIsAdmin(false);
+      setOperatorName("");
+    } catch {
+      notify("退出失败，请检查连接后重试");
     } finally {
       setSwitchingAccount(false);
     }
@@ -302,7 +272,7 @@ export default function WorkbenchPage() {
       setOperatorName(label);
       void refreshMeta();
       setMemberLoginPass("");
-      setAdminPasscodeInput("");
+
       setAccountSwitchOpen(false);
       void refreshHistory();
       if (nextIsAdmin) void refreshKnowledge();
@@ -311,53 +281,6 @@ export default function WorkbenchPage() {
       setMemberLoginError(reason instanceof Error ? reason.message : "成员账号登录失败");
     } finally {
       setSwitchingAccount(false);
-    }
-  }
-
-  async function handleAdminLogin() {
-    if (switchingAccount || !canLeaveStudio.current()) return;
-    setSwitchingAccount(true);
-    setAdminLoginError("");
-    try {
-      await loginAdmin(adminPasscodeInput.trim());
-      changeIdentity("local-admin");
-      setIsAdmin(true);
-      setAuthenticatedMember(false);
-      setOperatorName(getStoredOperatorName());
-      void refreshMeta();
-      setMemberLoginPass("");
-      setAdminPasscodeInput("");
-      setAccountSwitchOpen(false);
-      void refreshHistory();
-      void refreshKnowledge();
-      notify("已切换为管理员账号");
-    } catch (reason) {
-      setAdminLoginError(reason instanceof Error ? reason.message : "管理员口令错误");
-    } finally {
-      setSwitchingAccount(false);
-    }
-  }
-
-  function handleSaveOperatorName(name: string) {
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    try {
-      setStoredOperatorName(trimmed);
-      setOperatorName(getStoredOperatorName());
-      setNicknameModalOpen(false);
-      notify("昵称已保存");
-    } catch {
-      notify("浏览器未能保存昵称，请检查本地存储权限");
-    }
-  }
-
-  function dismissNicknamePrompt() {
-    dismissedThisVisit.current = true;
-    setNicknameModalOpen(false);
-    try {
-      markDismissedOperatorPrompt();
-    } catch {
-      notify("本次已跳过，浏览器未能记住此选择");
     }
   }
 
@@ -378,7 +301,17 @@ export default function WorkbenchPage() {
     }
   }
 
-  function openScript(script: HistoryScript) {
+  async function openScript(script: HistoryScript) {
+    if (script.canEdit === false) {
+      const generation = epoch.current;
+      try {
+        const detail = await fetchHistoryDetail(script.id);
+        if (generation === epoch.current) setPreview(detail);
+      } catch {
+        if (generation === epoch.current) notify("文稿不存在或无权查看");
+      }
+      return;
+    }
     if (!canLeaveStudio.current()) return;
     setRequestedStylePack(null);
     setCurrentCreateStep(2);
@@ -446,20 +379,7 @@ export default function WorkbenchPage() {
   }
 
   const authCardSharedProps = {
-    switchTab,
-    memberLoginRequired,
-    memberLoginUser,
-    memberLoginPass,
-    memberLoginError,
-    memberNameInput,
-    adminPasscodeInput,
-    adminLoginError,
-    switchingAccount,
-    onChangeTab: (tab: "member" | "admin") => {
-      setSwitchTab(tab);
-      setMemberLoginError("");
-      setAdminLoginError("");
-    },
+    memberLoginUser, memberLoginPass, memberLoginError, switchingAccount,
     onChangeMemberUser: (value: string) => {
       setMemberLoginUser(value);
       if (memberLoginError) setMemberLoginError("");
@@ -468,16 +388,7 @@ export default function WorkbenchPage() {
       setMemberLoginPass(value);
       if (memberLoginError) setMemberLoginError("");
     },
-    onChangeMemberName: setMemberNameInput,
-    onChangeAdminPasscode: (value: string) => {
-      setAdminPasscodeInput(value);
-      if (adminLoginError) setAdminLoginError("");
-    },
-    onSubmitMember: () => {
-      if (memberLoginRequired) void handleMemberPasswordLogin();
-      else void handleSwitchToMember(memberNameInput);
-    },
-    onSubmitAdmin: () => void handleAdminLogin(),
+    onSubmitMember: handleMemberPasswordLogin,
   };
 
   if (!authChecked) {
@@ -502,15 +413,15 @@ export default function WorkbenchPage() {
 
   return <WorkbenchShell key={accountKey} page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     isAdmin={isAdmin} operatorName={mounted ? operatorName : ""} clientIp={clientIp}
-    onChangeOperatorName={memberLoginRequired ? undefined : handleSaveOperatorName}
-    onOpenAccountSwitch={openAccountSwitch} onSwitchToMember={() => handleSwitchToMember()}
+
+    onOpenAccountSwitch={openAccountSwitch} onSwitchToMember={handleLogout}
     onOpenMyRules={() => setMyRulesOpen(true)}
     kbCategories={isAdmin ? kbOverview?.categories : undefined}
     apiConnected={apiConnected} hasGeminiKey={hasGeminiKey} apiMode={apiMode} activeModel={activeModel}
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio key={accountKey} accountKey={accountKey} canLeave={canLeaveStudio} onProfiles={setProfileNames} loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
+      <CreateStudio key={accountKey} accountKey={accountKey} canLeave={canLeaveStudio} onCurrentIp={setCurrentIp} onProfiles={setProfileNames} loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
         styleProfiles={styleProfiles} stylePacks={stylePacks} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
         operatorName={mounted ? operatorName : ""}
         apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
@@ -537,26 +448,20 @@ export default function WorkbenchPage() {
     {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}
-    <MyRulesDrawer open={myRulesOpen} onClose={() => setMyRulesOpen(false)} onNotify={notify} onRulesChanged={refreshMeta} />
+    <MyRulesDrawer key={currentIp} ipId={currentIp} ipName={profileNames[currentIp] || "当前 IP"} open={myRulesOpen} onClose={() => setMyRulesOpen(false)} onNotify={notify} onRulesChanged={refreshMeta} />
     {architecture && <ArchitectureDrawer architecture={architecture} onClose={() => setArchitecture(null)} />}
     {accountSwitchOpen && <dialog ref={accountDialog} className="wb-dialog wb-auth-dialog" aria-label="切换账号"
       onCancel={event => { event.preventDefault(); if (!switchingAccount) setAccountSwitchOpen(false); }}
       onClick={event => { if (event.target === event.currentTarget && !switchingAccount) setAccountSwitchOpen(false); }}>
       <AuthLoginCard mode="modal" canClose={true} onClose={() => setAccountSwitchOpen(false)} {...authCardSharedProps} />
     </dialog>}
-    {nicknameModalOpen && <dialog ref={nicknameDialog} className="wb-dialog wb-nickname-modal"
-      aria-labelledby="wb-nickname-title" aria-describedby="wb-nickname-description"
-      onCancel={event => { event.preventDefault(); dismissNicknamePrompt(); }}>
-      <h2 id="wb-nickname-title">欢迎使用 Link AI</h2>
-      <p id="wb-nickname-description">填一下你的名字，方便区分文稿记录</p>
-      <form onSubmit={event => { event.preventDefault(); handleSaveOperatorName(nicknameDraft); }}>
-        <input autoFocus aria-label="免密昵称" placeholder="你的名字" maxLength={32} required value={nicknameDraft}
-          onChange={event => setNicknameDraft(event.target.value)} />
-        <div className="wb-chips">
-          <button type="button" className="wb-chip" onClick={dismissNicknamePrompt}>暂不填写</button>
-          <button type="submit" className="wb-primary" disabled={!nicknameDraft.trim()}>开始使用</button>
-        </div>
-      </form>
+    {preview && <dialog ref={previewDialog} className="wb-dialog" aria-label="文稿只读预览"
+      style={{ width: "min(660px, 94vw)", maxHeight: "82dvh", padding: "28px" }}
+      onClose={() => setPreview(null)}>
+      <button type="button" className="wb-chip" style={{ float: "right" }} onClick={() => previewDialog.current?.close()}>关闭</button>
+      <small>{preview.ownerName} · 只读</small>
+      <h2>{preview.title}</h2>
+      {preview.paragraphs?.map(item => <p key={item.id} style={{ whiteSpace: "pre-wrap", lineHeight: 1.85 }}>{item.text}</p>)}
     </dialog>}
     {toast && <div className="wb-toast" role="status">{toast.message}</div>}
   </WorkbenchShell>;

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from team_client import login_headers
 
 from app.disassembly_studio import (
     CreatorInfo,
@@ -19,9 +20,7 @@ from app.server import create_app
 from app.socialdatax_collector import extract_profile_url_and_platform
 from app.style_packs import StylePackRegistry
 
-MEMBER_A_HEADERS = {"X-Real-Client-Ip": "192.168.1.91", "X-Operator-Name": "alice"}
-MEMBER_B_HEADERS = {"X-Real-Client-Ip": "192.168.1.92", "X-Operator-Name": "bob"}
-ADMIN_HEADERS = {"X-Real-Client-Ip": "127.0.0.1", "X-Operator-Name": "admin_test"}
+MEMBER_A_HEADERS, MEMBER_B_HEADERS, ADMIN_HEADERS = {}, {}, {}
 
 
 class _FakeSocialDataXCollector:
@@ -157,6 +156,9 @@ def _make_isolated_client(tmp_path: Path, scenario: str = "default") -> tuple[Te
         asr_cache_dir=asr_cache_dir,
         socialdatax_collector_factory=lambda: _FakeSocialDataXCollector(asr_cache_dir, scenario=scenario),
     )
+    MEMBER_A_HEADERS.update(login_headers(api, "alice"))
+    MEMBER_B_HEADERS.update(login_headers(api, "bob"))
+    ADMIN_HEADERS.update(login_headers(api, "testadmin", "admin"))
     return TestClient(api), packs_dir, asr_cache_dir, creator_kb_dir
 
 
@@ -208,7 +210,7 @@ def test_url_disassembly_member_isolation_and_dual_write_handbook(tmp_path: Path
     assert pub_resp.status_code == 200, pub_resp.text
     pub = pub_resp.json()
     assert pub["style_pack"]["visibility"] == "personal"
-    assert pub["style_pack"]["owner_key"] == "alice"
+    assert pub["style_pack"]["owner_key"] == client.get("/api/auth/me", headers=MEMBER_A_HEADERS).json()["account_id"]
     assert pub["style_pack"]["public_persona_label"] == "硬核工程嘴替"
     assert pub["handbook_path"]
     handbook_file = creator_kb_dir / pub["handbook_path"]
@@ -268,11 +270,14 @@ def test_admin_shared_pack_visible_to_all_members_and_video_caption_rejected(tmp
     packs_b = [p["pack_id"] for p in client.get("/api/style-packs", headers=MEMBER_B_HEADERS).json()["style_packs"]]
     assert "team_shared_demo" in packs_b
     assert client.delete("/api/style-packs/team_shared_demo", headers=MEMBER_B_HEADERS).status_code == 403
-    assert client.delete("/api/style-packs/xiaolin", headers=ADMIN_HEADERS).status_code == 400
+    assert client.delete("/api/style-packs/team_shared_demo", headers=ADMIN_HEADERS).status_code == 200
+    assert client.delete("/api/style-packs/xiaolin", headers=ADMIN_HEADERS).status_code == 403
 
 
 def test_url_disassembly_uses_funasr_cache_and_skill_files_exist(tmp_path: Path):
     client, _, asr_cache_dir, _ = _make_isolated_client(tmp_path, scenario="cache_hit")
+    from app.workspace import digest
+    asr_cache_dir /= digest(client.get("/api/auth/me", headers=MEMBER_A_HEADERS).json()["account_id"])
     asr_cache_dir.mkdir(parents=True, exist_ok=True)
     cached_transcript = (
         "前几天有位候选人条件很好，拿着大厂经历急着问我能不能直接去谈薪？"

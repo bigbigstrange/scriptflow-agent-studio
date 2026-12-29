@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app.hot_news import (
     HotNewsContext,

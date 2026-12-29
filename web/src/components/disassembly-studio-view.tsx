@@ -25,6 +25,7 @@ import {
 interface DisassemblyStudioViewProps {
   stylePacks: StylePackMeta[];
   apiMode: ApiMode;
+  accountId?: string;
   isAdmin?: boolean;
   embedded?: boolean;
   onStylePacksChanged: () => void | Promise<void>;
@@ -87,6 +88,7 @@ function resolvePipelineSteps(job: DisassemblyJobRecord) {
 export function DisassemblyStudioView({
   stylePacks,
   apiMode,
+  accountId,
   isAdmin = false,
   embedded = false,
   onStylePacksChanged,
@@ -431,7 +433,7 @@ export function DisassemblyStudioView({
                 <div className="wb-chips">
                   <button type="button" className="wb-chip" aria-pressed={saveVisibility === "personal"}
                     onClick={() => setSaveVisibility("personal")}>
-                    仅自己可见
+                    个人使用
                   </button>
                   <button type="button" className="wb-chip" aria-pressed={saveVisibility === "shared"}
                     onClick={() => setSaveVisibility("shared")}>
@@ -463,14 +465,14 @@ export function DisassemblyStudioView({
                 <span className="wb-disassembly-task-dot" data-status={dotStatus} />
                 <span>{job.creator_nickname || "拆解任务"}</span>
                 <span style={{ fontSize: 11.5, color: "var(--text-muted)", fontWeight: 400 }}>{STATUS_LABELS[job.status]}</span>
-                <button
+                {accountId === job.owner_key && <button
                   type="button"
                   aria-label="删除记录"
                   style={{ border: 0, background: "transparent", padding: 0, marginLeft: 2, display: "inline-flex", color: "var(--text-muted)", cursor: "pointer" }}
                   onClick={e => { e.stopPropagation(); void handleDeleteJob(job.job_id); }}
                 >
                   <X size={12} />
-                </button>
+                </button>}
               </div>
             );
           })}
@@ -517,7 +519,7 @@ export function DisassemblyStudioView({
                   onClick={() => void handleOpenHandbook(selectedJob.published_pack_id!)}>
                   <BookOpen size={13} /> 查看手册
                 </button>
-                {onUseStylePack && (
+                {onUseStylePack && (accountId === selectedJob.owner_key || selectedJob.visibility === "shared") && (
                   <button type="button" className="wb-primary" style={{ minHeight: 32, padding: "5px 14px" }}
                     onClick={() => onUseStylePack(selectedJob.published_pack_id!)}>
                     立即写稿 →
@@ -560,6 +562,7 @@ export function DisassemblyStudioView({
                         type="button"
                         className="wb-style-pack-option"
                         aria-pressed={checked}
+                        disabled={accountId !== selectedJob.owner_key}
                         onClick={() => setEditArchIds(prev => prev.includes(arch.id) ? prev.filter(id => id !== arch.id) : [...prev, arch.id])}
                       >
                         <div className="wb-style-pack-option-top">
@@ -574,7 +577,7 @@ export function DisassemblyStudioView({
               </div>
 
               {/* 简洁保存栏：只需风格名称 + 一键保存 */}
-              <div className="wb-disassembly-save-bar">
+              {accountId === selectedJob.owner_key && <div className="wb-disassembly-save-bar">
                 <label className="wb-disassembly-field" style={{ flex: "1 1 220px" }}>
                   <span>风格名称</span>
                   <input className="wb-field" value={editDisplayName} onChange={e => setEditDisplayName(e.target.value)} />
@@ -600,7 +603,7 @@ export function DisassemblyStudioView({
                     ? "保存修改"
                     : (isAdmin && editVisibility === "shared" ? "保存到团队共享库" : "保存到我的知识库")}
                 </button>
-              </div>
+              </div>}
 
               {/* 折叠详情区：默认全部收起，按需查看 */}
               <div style={{ display: "grid", gap: 8 }}>
@@ -769,7 +772,7 @@ export function DisassemblyStudioView({
             <div className="wb-style-pack-grid">
               {stylePacks.map(pack => {
                 const isPersonal = pack.visibility === "personal";
-                const canDelete = !pack.is_default && (isAdmin || isPersonal);
+                const canDelete = !pack.is_default && !!accountId && pack.owner_key === accountId && (isAdmin || isPersonal);
                 return (
                   <div key={pack.pack_id} className="wb-style-pack-option" style={{ cursor: "default" }}>
                     <div className="wb-style-pack-option-top">

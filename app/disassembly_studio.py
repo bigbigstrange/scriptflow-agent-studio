@@ -1678,12 +1678,21 @@ class DisassemblyStudioManager:
         self._jobs: dict[str, DisassemblyJobRecord] = {}
         self._load_persisted()
 
-    def _get_collector(self) -> Any:
+    def _job_asr(self, job_id: str):
+        from app.workspace import digest
+
+        job = self.get_job(job_id)
+        if job is None:
+            raise ValueError("拆解任务已取消")
+        return FunASRQueueService(self.asr_service.cache_dir / digest(job.owner_key))
+
+    def _get_collector(self, job_id: str) -> Any:
         if self._collector_factory is not None:
             return self._collector_factory()
         from app.socialdatax_collector import SocialDataXCreatorCollector
 
-        return SocialDataXCreatorCollector(asr_cache_dir=self.asr_service.cache_dir)
+        cache_dir = self._job_asr(job_id).cache_dir
+        return SocialDataXCreatorCollector(cache_dir=cache_dir / "details", asr_cache_dir=cache_dir)
 
     def _load_persisted(self) -> None:
         if not self.jobs_path.is_file():
@@ -1811,7 +1820,7 @@ class DisassemblyStudioManager:
         on_done: Callable[[DisassemblyJobRecord], None] | None,
     ) -> None:
         try:
-            collector = self._get_collector()
+            collector = self._get_collector(job_id)
 
             def on_collect_stage(stage_text: str) -> None:
                 self._update_job(job_id, status="collecting", stage=stage_text, progress_percent=16)
@@ -1871,7 +1880,7 @@ class DisassemblyStudioManager:
                         progress_percent=pct,
                     )
 
-                transcribed_count, cache_hits, asr_errors = self.asr_service.transcribe_batch(
+                transcribed_count, cache_hits, asr_errors = self._job_asr(job_id).transcribe_batch(
                     video_need_asr,
                     diarize=False,
                     progress_callback=on_asr_progress,
@@ -2029,7 +2038,7 @@ class DisassemblyStudioManager:
         elif is_admin and overrides.visibility is None and job.visibility == "shared":
             resolved_visibility = "shared"
         pack.manifest.visibility = resolved_visibility
-        pack.manifest.owner_key = "system" if resolved_visibility == "shared" else (operator_key.strip() or job.owner_key or "default")
+        pack.manifest.owner_key = job.owner_key or operator_key.strip()
         pack.manifest.format_type = "solo_teleprompter"
         pack.manifest.industry_agnostic = True
 
@@ -2062,7 +2071,11 @@ class DisassemblyStudioManager:
 
         # 权限检查：若非管理员尝试覆盖他人或共享风格包则阻止
         existing = self.registry.find_pack(pack.manifest.pack_id)
-        if existing is not None and not is_admin:
+        if self.registry.include_public:
+            from app.style_packs import PUBLIC_PACKS
+            if pack.manifest.pack_id in PUBLIC_PACKS:
+                raise PermissionError("不能覆盖公共模板")
+        if existing is not None and (not is_admin or existing.manifest.owner_key != operator_key):
             if existing.manifest.visibility == "shared" or existing.manifest.owner_key != pack.manifest.owner_key:
                 raise PermissionError(f"风格包 ID「{pack.manifest.pack_id}」已被占用，请更换一个新的 ID")
 

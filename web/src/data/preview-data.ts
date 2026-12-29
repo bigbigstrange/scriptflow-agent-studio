@@ -49,6 +49,11 @@ export interface KnowledgeCategory {
   files: string[];
 }
 export interface HistoryScript {
+  criticScore?: number;
+  criticPassed?: boolean;
+  canEdit?: boolean;
+  canExport?: boolean;
+  ownerName?: string;
   id: string;
   ipProfileId?: string;
   title: string;

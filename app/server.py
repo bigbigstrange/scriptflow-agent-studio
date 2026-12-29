@@ -12,7 +12,8 @@ from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
-from urllib.parse import quote, unquote
+from urllib.parse import quote
+from types import SimpleNamespace
 from uuid import uuid4
 
 import uvicorn
@@ -20,15 +21,16 @@ from docx import Document
 from docx.shared import Pt
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.account_store import AccountStore
 from app.assets_loader import ArchitectureId, KnowledgeBase, load_knowledge_base
 from app.audit_store import (
-    ADMIN_SESSION_COOKIE, MEMBER_SESSION_COOKIE, ROLE_OVERRIDE_COOKIE, ActorContext, AuditAction, AuditStore,
-    extract_actor, is_hidden_audit_operator, issue_admin_token, issue_member_token, verify_admin_passcode,
+    MEMBER_SESSION_COOKIE, SESSION_TTL, ActorContext, AuditAction, AuditStore,
+    extract_actor, SessionStore, extract_api_key_from_headers, verify_mcp_api_key,
 )
+from app.workspace import AccessJournal, MaterialStore, MaterialInput, Review, digest
 from app.disassembly_studio import (
     DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
 )
@@ -36,7 +38,7 @@ from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lin
 from app.history_store import HistoryStore, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.ip_profile_store import (
-    INDUSTRY_PRESETS, STUDY_ABROAD_IP_PROFILE_ID,
+    INDUSTRY_PRESETS, GENERAL_IP_PROFILE_ID,
     IPProfileCreatePayload, IPProfileStore, IPProfileUpdatePayload,
 )
 from app.kb_repository import MAX_UPLOAD_BYTES, LocalKBRepository
@@ -59,16 +61,12 @@ from app.rule_store import (
     ScriptAnnotation, SourceMode, apply_operations_to_member_space, build_member_scoped_bundle,
     compute_budget_summary, compute_member_space_budget,
 )
-from app.style_packs import DEFAULT_STYLE_PACK_ID, FORMAT_LABELS, StylePack, StylePackRegistry
+from app.style_packs import PUBLIC_PACKS, DEFAULT_STYLE_PACK_ID, FORMAT_LABELS, StylePack, StylePackRegistry
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 Mode = Literal["auto", "live", "mock"]
-
-
-class AdminLogin(BaseModel):
-    passcode: str = Field(min_length=1)
 
 
 class MemberLogin(BaseModel):
@@ -133,6 +131,8 @@ class GenerateBatch(TopicFields):
 
 
 class ReviseScript(BaseModel):
+    job_id: str | None = None
+    script_id: str | None = None
     title: str = ""
     body: str = Field(min_length=1)
     instruction: str = Field(min_length=1)
@@ -144,7 +144,14 @@ class ReviseScript(BaseModel):
     mode: Mode = "auto"
 
 
-class RuleExtractPayload(BaseModel):
+class RuleSource(BaseModel):
+    job_id: str | None = None
+    script_id: str | None = None
+    ip_profile_id: str | None = None
+    architecture_id: str | None = None
+
+
+class RuleExtractPayload(RuleSource):
     source_mode: SourceMode
     topic: str = ""
     original_title: str = ""
@@ -161,7 +168,7 @@ class RuleExtractPayload(BaseModel):
     mode: Mode = "auto"
 
 
-class RuleSandboxRerunPayload(BaseModel):
+class RuleSandboxRerunPayload(RuleSource):
     topic: str = Field(min_length=2)
     target_countries: list[str] = Field(default_factory=list)
     target_schools: list[str] = Field(default_factory=list)
@@ -173,7 +180,7 @@ class RuleSandboxRerunPayload(BaseModel):
     mode: Mode = "auto"
 
 
-class RuleProposalCreatePayload(BaseModel):
+class RuleProposalCreatePayload(RuleSource):
     source_mode: SourceMode = "annotations"
     source_topic: str = ""
     original_title: str = ""
@@ -206,6 +213,7 @@ class BanWordRemovePayload(BaseModel):
 
 
 class Rewrite(BaseModel):
+    script_id: str | None = None
     title: str
     paragraphs: list[StoredParagraph]
     target_paragraph_id: str
@@ -230,6 +238,8 @@ class DisassemblyFromUrlPayload(BaseModel):
 
 
 class Export(BaseModel):
+    job_id: str | None = None
+    script_id: str | None = None
     title: str
     topic: str = ""
     architecture_id: str = "onion_four_layers"
@@ -244,6 +254,7 @@ class Session:
     request: TopicRequest
     research: MergedResearchBundle
     router: RouterOutput
+    scope: tuple = ()
     conversation_id: str | None = None
 
 
@@ -280,6 +291,8 @@ class BatchJobState:
     topic: str
     mode_used: str
     active_model: str
+    scope: tuple = ()
+    ip_profile_id: str = ""
     style_pack_id: str = DEFAULT_STYLE_PACK_ID
     style_pack_name: str = ""
     format_type: str = "solo_teleprompter"
@@ -375,7 +388,7 @@ def _mode(mode: Mode) -> str:
 
 
 def _operator_key(actor: ActorContext) -> str:
-    return (actor.username or actor.operator_name or actor.client_ip or "default").strip()
+    return actor.account_id
 
 
 _CURRENT_RULE_CONTEXT: ContextVar[tuple[DynamicRuleBundle | None, str, StylePack | None]] = ContextVar(
@@ -429,7 +442,7 @@ def _model_errors(mode):
     except Exception as exc:
         if mode != "live":
             raise
-        raise HTTPException(502, detail=f"AI 模型调用暂时不可用：{exc}") from exc
+        raise HTTPException(502, detail="AI 模型调用暂时不可用，请稍后重试") from exc
 
 
 def _findings_from_research(research: MergedResearchBundle, mode: str) -> list[StoredOfficialFinding]:
@@ -659,29 +672,90 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     api = FastAPI(lifespan=_lifespan)
     api.add_middleware(_McpPathNormalizeMiddleware)
-    audit = AuditStore(audit_path)
-    accounts = AccountStore(accounts_path)
-    rule_store = DynamicRuleStore(rules_path)
-    proposal_store = RuleProposalStore(proposals_path)
+    anchor = next((p for p in (accounts_path, history_path, kb_dir, rules_path, audit_path,
+                               ip_profiles_path, style_packs_dir, disassembly_jobs_path,
+                               proposals_path, hot_news_path, mcp_guard_path) if p is not None), None)
+    accounts = AccountStore(accounts_path or (anchor.parent / "accounts.json" if anchor else None))
+    api.state.accounts = accounts
+    sessions_auth = SessionStore(accounts)
+    root = accounts.path.parent / "workspaces"
+    spaces = {}
+    space_lock = Lock()
+
+    def space_for(actor: ActorContext):
+        team = actor.team_id
+        if not team or not actor.account_id:
+            raise HTTPException(401, "请先登录")
+        with space_lock:
+            if team not in spaces:
+                base = root / digest(team)
+
+                def path(override, name):
+                    return override if team == "default" and override is not None else base / name
+
+                packs = StylePackRegistry(path(style_packs_dir, "packs"), include_public=True)
+                studio = DisassemblyStudioManager(
+                    registry=packs, jobs_path=path(disassembly_jobs_path, "jobs.json"),
+                    creator_kb_dir=path(creator_kb_dir, "creators"),
+                    asr_service=FunASRQueueService(path(asr_cache_dir, "asr")),
+                    collector_factory=socialdatax_collector_factory,
+                )
+                spaces[team] = SimpleNamespace(
+                    base=base, packs=packs, studio=studio,
+                    rules=DynamicRuleStore(path(rules_path, "rules.json")),
+                    proposals=RuleProposalStore(path(proposals_path, "proposals.json")),
+                    audit=AuditStore(path(audit_path, "audit.json")),
+                    journal=AccessJournal(base / "access"),
+                    profiles=IPProfileStore(path(ip_profiles_path, "profiles.json")),
+                    repo=LocalKBRepository(path(kb_dir, "kb")),
+                    materials=MaterialStore(base / "materials.json"),
+                    history=HistoryStore(path(history_path, "history.json"), seed_if_empty=False),
+                )
+            return spaces[team]
+
+    public_paths = {"/api/health", "/api/auth/me", "/api/auth/member-login", "/api/auth/switch-member"}
+
+    @api.middleware("http")
+    async def workspace_boundary(request: Request, call_next):
+        path = request.url.path.rstrip("/")
+        if path == "/mcp" or path.startswith("/mcp/"):
+            return await call_next(request)
+        actor = request.state.actor = sessions_auth.identify(request)
+        service_export = (path == "/api/export/docx" and not actor.authenticated_member
+                          and verify_mcp_api_key(extract_api_key_from_headers(request.headers)))
+        if service_export:
+            actor = request.state.actor = service_actor
+        protected = path not in public_paths
+        if actor.authenticated_member:
+            request.state.space = space_for(actor)
+        status = 500
+        try:
+            if protected and not actor.authenticated_member:
+                response = JSONResponse({"detail": "请先登录团队账号"}, status_code=401)
+            elif protected and request.headers.get("x-workspace-account", actor.account_id) != actor.account_id:
+                response = JSONResponse({"detail": "账号已切换，请刷新页面"}, status_code=409)
+            else:
+                response = await call_next(request)
+                if protected and not service_export and sessions_auth.identify(request) != actor:
+                    response = JSONResponse({"detail": "登录已失效"}, status_code=401)
+            status = response.status_code
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        finally:
+            if actor.authenticated_member and protected:
+                route = getattr(request.scope.get("route"), "path", "unknown")
+                ids = ",".join(str(x)[:80] for x in request.path_params.values())
+                if request.url.query:
+                    ids += "#" + digest(request.url.query)[:16]
+                request.state.space.journal.record(
+                    actor, request.method + " " + route,
+                    getattr(request.state, "resource", ids or "list"), status,
+                )
+
     hot_news_store = HotNewsStore(hot_news_path, fetcher=hot_news_fetcher)
-    ip_profiles = IPProfileStore(ip_profiles_path)
     resolved_mcp_guard = mcp_guard if mcp_guard is not None else McpCostGuard(mcp_guard_path)
-    api.add_middleware(
-        CORSMiddleware,
-        allow_origins=[f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3088, 3090, 3000)],
-        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",
-        allow_methods=["*"], allow_headers=["*"],
-    )
     kb: KnowledgeBase = load_knowledge_base()
-    style_pack_registry = StylePackRegistry(style_packs_dir)
-    disassembly_studio = DisassemblyStudioManager(
-        registry=style_pack_registry,
-        jobs_path=disassembly_jobs_path,
-        creator_kb_dir=creator_kb_dir,
-        asr_service=FunASRQueueService(asr_cache_dir),
-        collector_factory=socialdatax_collector_factory,
-    )
-    repo = LocalKBRepository(kb_dir)
+    kb = kb.model_copy(update={"persona_and_cases": kb.persona_and_cases.model_copy(update={"real_cases": []})})
     countries = kb.facts.countries
     arch_names = {a.id: a.name for a in kb.xiaolin.architectures}
     sessions: dict[str, Session] = {}
@@ -692,14 +766,52 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         max_workers=batch_max_workers, thread_name_prefix="scriptgen-batch"
     )
 
-    def resolve_pack(pack_id: str | None) -> StylePack:
-        cleaned = (pack_id or "").strip()
-        if not cleaned:
-            return style_pack_registry.get_pack(DEFAULT_STYLE_PACK_ID)
-        found = style_pack_registry.find_pack(cleaned)
-        if found is None:
-            raise HTTPException(400, f"找不到风格包：{cleaned}")
-        return found
+    def resolve_pack(actor: ActorContext, pack_id: str | None) -> StylePack:
+        target = (pack_id or "").strip() or DEFAULT_STYLE_PACK_ID
+        for pack in space_for(actor).packs.list_packs(operator_key=actor.account_id, is_admin=False):
+            if pack.pack_id == target:
+                return pack
+        raise HTTPException(404, "风格不存在或未授权")
+
+    def resolve_ip(actor: ActorContext, profile_id: str | None):
+        profile = space_for(actor).profiles.get_profile(
+            profile_id or GENERAL_IP_PROFILE_ID, operator_key=actor.account_id, is_admin=False,
+        )
+        if not profile:
+            raise HTTPException(404, "IP 不存在或已撤权，请重新选择")
+        return profile.model_copy(update={"knowledge_notes": "", "allowed_account_ids": []})
+
+    def rule_key(actor, profile):
+        # 缺省账号空间仅对应通用 IP，其他 IP 不继承其样本和词表。
+        if not profile or profile.profile_id == GENERAL_IP_PROFILE_ID:
+            return actor.account_id
+        return f"{actor.account_id}:{profile.profile_id}"
+
+    def my_rule_key(request):
+        actor = request.state.actor
+        return rule_key(actor, resolve_ip(actor, request.query_params.get("ip_profile_id")))
+
+    def writing_rules(actor: ActorContext, profile=None, bundle=None):
+        bundle = bundle or space_for(actor).rules.load()
+        key = rule_key(actor, profile)
+        return bundle.model_copy(update={
+            name: {k: v for k, v in getattr(bundle, name).items() if k == key}
+            for name in ("member_rule_spaces", "l3_personal_rules")
+        } | {"version_history": []})
+
+    def scope_of(actor, profile, evidence):
+        return (actor.team_id, actor.account_id, actor.membership_version,
+                profile.profile_id, profile.access_version, evidence.version)
+
+    def validate_scope(actor, scope, pack_id):
+        if actor.team_id != ":service":
+            member = accounts.get_account(actor.account_id)
+            if not member or not member.enabled or member.team_id != actor.team_id or member.updated_at != scope[2]:
+                raise HTTPException(403, "成员资格已变更")
+        profile = resolve_ip(actor, scope[3])
+        resolve_pack(actor, pack_id)
+        if scope != scope_of(actor, profile, space_for(actor).materials.evidence(actor, profile.profile_id)):
+            raise HTTPException(403, "授权已变更，请重新生成")
 
     def resolve_arch_name(architecture_id: str, pack: StylePack | None = None) -> str:
         if not architecture_id:
@@ -708,15 +820,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             arch = pack.get_architecture(architecture_id)
             if arch is not None:
                 return arch.name
-        all_names = style_pack_registry.all_architecture_names()
-        return all_names.get(architecture_id) or arch_names.get(architecture_id, architecture_id)
+        return arch_names.get(architecture_id, architecture_id)
 
     def log_action(actor: ActorContext, action: AuditAction, started: float, *,
                    architecture_id: str = "", usage: dict | None = None, **fields):
         try:
             costs = {key: usage[key] for key in ("cost_cny", "cost_usd", "input_tokens",
                      "output_tokens", "thoughts_tokens") if usage and key in usage}
-            audit.record(actor, action, elapsed_seconds=time.perf_counter() - started,
+            space_for(actor).audit.record(actor, action, elapsed_seconds=time.perf_counter() - started,
                          architecture_id=architecture_id, architecture_name=resolve_arch_name(architecture_id),
                          **costs, **fields)
         except Exception:
@@ -732,13 +843,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/kb/sync")
     def kb_overview(request: Request):
         require_kb_admin(request)
-        return repo.list_overview()
+        return request.state.space.repo.list_overview()
 
     @api.get("/api/kb/document")
     def kb_document(request: Request, category_id: str, relative_path: str):
         require_kb_admin(request)
         try:
-            return repo.read_document_preview(category_id, relative_path)
+            return request.state.space.repo.read_document_preview(category_id, relative_path)
         except FileNotFoundError as exc:
             raise HTTPException(404, "找不到知识库文件") from exc
         except ValueError as exc:
@@ -750,19 +861,19 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = require_kb_admin(request)
         started = time.perf_counter()
         try:
-            item = repo.save_uploaded_file(category_id, subfolder, file.filename or "",
+            item = request.state.space.repo.save_uploaded_file(category_id, subfolder, file.filename or "",
                                            file.file.read(MAX_UPLOAD_BYTES + 1))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         log_action(actor, "upload_kb", started, title=item.name,
                    detail=f"{item.category_id}/{item.relative_path}")
-        return {"uploaded": item, "overview": repo.list_overview()}
+        return {"uploaded": item, "overview": request.state.space.repo.list_overview()}
 
     @api.get("/api/kb/search")
     def kb_search(request: Request, q: str = "", category_id: str | None = None, limit: int = 30):
         require_kb_admin(request)
         try:
-            hits = repo.search_documents(q, category_id=category_id, limit=limit)
+            hits = request.state.space.repo.search_documents(q, category_id=category_id, limit=limit)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"query": q, "hits": hits}
@@ -771,20 +882,24 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def list_ip_profiles(request: Request):
         actor = extract_actor(request, accounts)
         op_key = _operator_key(actor)
-        profiles = ip_profiles.list_profiles(operator_key=op_key, is_admin=actor.is_admin)
+        profiles = request.state.space.profiles.list_profiles(operator_key=op_key, is_admin=actor.is_admin)
         return {
-            "profiles": [p.model_dump(mode="json") for p in profiles],
+            "profiles": [
+                dict(**p.model_dump(mode="json", exclude=set() if actor.is_admin or p.owner_key == op_key
+                                    else {"knowledge_notes", "allowed_account_ids"}),
+                     can_use=p.is_builtin or p.owner_key == op_key or op_key in p.allowed_account_ids,
+                     can_edit=p.owner_key == op_key)
+                for p in profiles
+            ],
             "industries": list(INDUSTRY_PRESETS),
         }
 
     @api.post("/api/ip-profiles")
     def create_ip_profile(inputs: IPProfileCreatePayload, request: Request):
         actor = extract_actor(request, accounts)
-        if accounts.has_accounts() and not actor.is_admin and not actor.authenticated_member:
-            raise HTTPException(401, "请先登录成员账号后再创建 IP 档案")
         op_key = _operator_key(actor)
         try:
-            created = ip_profiles.create_profile(inputs, owner_key=op_key)
+            created = request.state.space.profiles.create_profile(inputs, owner_key=op_key)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"profile": created.model_dump(mode="json")}
@@ -794,7 +909,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = extract_actor(request, accounts)
         op_key = _operator_key(actor)
         try:
-            updated = ip_profiles.update_profile(profile_id, inputs, operator_key=op_key, is_admin=actor.is_admin)
+            updated = request.state.space.profiles.update_profile(profile_id, inputs, operator_key=op_key, is_admin=False)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except PermissionError as exc:
@@ -808,7 +923,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = extract_actor(request, accounts)
         op_key = _operator_key(actor)
         try:
-            deleted = ip_profiles.delete_profile(profile_id, operator_key=op_key, is_admin=actor.is_admin)
+            deleted = request.state.space.profiles.delete_profile(profile_id, operator_key=op_key, is_admin=False)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except ValueError as exc:
@@ -824,70 +939,105 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             status="ok", has_gemini_key=bool(_live_credential()), default_mode=_mode("auto"),
             llm_provider=provider, active_model=_active_model(provider),
             countries_count=len(countries), schools_count=sum(len(c.universities) for c in countries),
-            cases_count=len(kb.get_cases()), member_login_required=accounts.has_accounts(),
+            cases_count=len(kb.get_cases()), member_login_required=True,
             **extract_actor(request, accounts).model_dump(),
         )
 
     @api.get("/api/auth/me")
     def auth_me(request: Request):
-        return dict(**extract_actor(request, accounts).model_dump(), member_login_required=accounts.has_accounts())
-
-    @api.post("/api/auth/admin-login")
-    def admin_login(inputs: AdminLogin, request: Request, response: Response):
-        if not verify_admin_passcode(inputs.passcode):
-            raise HTTPException(401, "管理员口令错误")
-        actor = extract_actor(request, accounts)
-        response.set_cookie(ADMIN_SESSION_COOKIE, issue_admin_token(), httponly=True,
-                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
-        response.delete_cookie(ROLE_OVERRIDE_COOKIE, path="/")
-        response.delete_cookie(MEMBER_SESSION_COOKIE, path="/")
-        return dict(role="admin", is_admin=True, client_ip=actor.client_ip,
-                    operator_name=actor.operator_name or "管理员")
+        return dict(**extract_actor(request, accounts).model_dump(), member_login_required=True)
 
     @api.post("/api/auth/member-login")
     def member_login(inputs: MemberLogin, request: Request, response: Response):
         member = accounts.authenticate(inputs.username, inputs.password)
         if member is None:
             raise HTTPException(401, "账号或密码错误，或账号已停用")
-        actor = extract_actor(request, accounts)
-        response.delete_cookie(ADMIN_SESSION_COOKIE, path="/")
-        response.set_cookie(MEMBER_SESSION_COOKIE, issue_member_token(member.id, member.updated_at),
-                            httponly=True, samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
-        response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
-                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
-        member_is_admin = member.role == "admin"
-        return dict(role=member.role, is_admin=member_is_admin, client_ip=actor.client_ip, username=member.username,
+        sessions_auth.revoke(request)
+        response.set_cookie(MEMBER_SESSION_COOKIE, sessions_auth.issue(member),
+                            httponly=True, samesite="strict", secure=request.url.scheme == "https",
+                            path="/", max_age=SESSION_TTL)
+        return dict(role=member.role, is_admin=member.role == "admin", username=member.username,
+                    account_id=member.id, team_id=member.team_id, membership_version=member.updated_at,
+                    client_ip=request.state.actor.client_ip,
                     operator_name=member.display_name, authenticated_member=True, member_login_required=True)
 
     @api.post("/api/auth/switch-member")
     def switch_member(request: Request, response: Response):
-        actor = extract_actor(request, accounts)
-        response.delete_cookie(ADMIN_SESSION_COOKIE, path="/")
+        sessions_auth.revoke(request)
         response.delete_cookie(MEMBER_SESSION_COOKIE, path="/")
-        response.set_cookie(ROLE_OVERRIDE_COOKIE, "member", httponly=True,
-                            samesite="lax", path="/", max_age=60 * 60 * 24 * 30)
-        request_name = unquote(request.headers.get("x-operator-name", "")).strip()[:32]
-        return dict(role="member", is_admin=False, client_ip=actor.client_ip,
-                    operator_name=request_name)
+        return dict(role="member", is_admin=False, client_ip=request.state.actor.client_ip,
+                    operator_name="", authenticated_member=False, member_login_required=True)
+
+    def team_members(actor):
+        return [member for member in accounts.list_accounts() if member.team_id == actor.team_id]
+
+    def check_recipients(actor, ids):
+        if not set(ids).issubset({m.id for m in team_members(actor) if m.enabled}):
+            raise HTTPException(404, "授权对象不存在或已停用")
+
+    @api.put("/api/ip-profiles/{profile_id}/grants")
+    def grant_ip(profile_id: str, account_ids: list[str], request: Request):
+        actor = require_kb_admin(request)
+        check_recipients(actor, account_ids)
+        try:
+            return request.state.space.profiles.grant(profile_id, account_ids)
+        except KeyError:
+            raise HTTPException(404, "未找到可授权的 IP")
+
+    @api.post("/api/materials")
+    def create_material(inputs: MaterialInput, request: Request):
+        item = request.state.space.materials.create(request.state.actor, inputs.original)
+        request.state.resource = item["id"]
+        return item
+
+    @api.get("/api/materials")
+    def materials(request: Request):
+        return request.state.space.materials.originals(request.state.actor)
+
+    @api.put("/api/materials/{material_id}/review")
+    def review_material(material_id: str, inputs: Review, request: Request):
+        actor = require_kb_admin(request)
+        if inputs.status == "approved":
+            if not inputs.snippet.strip() or not inputs.account_ids or not inputs.ip_ids:
+                raise HTTPException(400, "请提供经脱敏的片段、使用人和授权 IP")
+            check_recipients(actor, inputs.account_ids)
+            for ip_id in inputs.ip_ids:
+                if not request.state.space.profiles.get_profile(ip_id):
+                    raise HTTPException(404, "IP 不存在")
+        try:
+            return request.state.space.materials.review(material_id, inputs, actor)
+        except KeyError:
+            raise HTTPException(404, "资料不存在")
+
+    @api.get("/api/materials/search")
+    def search_materials(ip_id: str, q: str, request: Request):
+        actor = request.state.actor
+        profile = resolve_ip(actor, ip_id)
+        return request.state.space.materials.evidence(actor, profile.profile_id).retrieve_fact_snippets(q, [], [])
 
     def require_member_admin(request: Request):
         if not extract_actor(request, accounts).is_admin:
             raise HTTPException(403, "仅管理员可管理成员账号")
 
     @api.get("/api/admin/members", dependencies=[Depends(require_member_admin)])
-    def list_members():
-        return {"members": [member.model_dump() for member in accounts.list_accounts()]}
+    def list_members(request: Request):
+        return {"members": [member.model_dump() for member in team_members(request.state.actor)]}
 
     @api.post("/api/admin/members", dependencies=[Depends(require_member_admin)])
-    def create_member(inputs: MemberCreate):
+    def create_member(inputs: MemberCreate, request: Request):
         try:
             return accounts.create_account(inputs.username, inputs.display_name.strip() or inputs.username,
-                                           inputs.password, inputs.enabled, role=inputs.role)
+                                           inputs.password, inputs.enabled, role=inputs.role, team_id=request.state.actor.team_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @api.put("/api/admin/members/{account_id}", dependencies=[Depends(require_member_admin)])
-    def update_member(account_id: str, inputs: MemberUpdate):
+    def update_member(account_id: str, inputs: MemberUpdate, request: Request):
+        actor = request.state.actor
+        if account_id not in {m.id for m in team_members(actor)}:
+            raise HTTPException(404, "成员账号不存在")
+        if account_id == actor.account_id:
+            raise HTTPException(403, "不能在此更改自己的账号")
         try:
             return accounts.update_account(account_id, **inputs.model_dump(exclude_unset=True))
         except KeyError as exc:
@@ -896,7 +1046,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(400, str(exc)) from exc
 
     @api.delete("/api/admin/members/{account_id}", dependencies=[Depends(require_member_admin)])
-    def delete_member(account_id: str):
+    def delete_member(account_id: str, request: Request):
+        actor = request.state.actor
+        if account_id not in {m.id for m in team_members(actor)}:
+            raise HTTPException(404, "成员账号不存在")
+        if account_id == actor.account_id:
+            raise HTTPException(403, "不能在此更改自己的账号")
         if accounts.delete_account(account_id) is None:
             raise HTTPException(404, "成员账号不存在")
         return {"deleted": True, "id": account_id}
@@ -905,24 +1060,23 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def audit_logs(request: Request, date_from: str | None = None, date_to: str | None = None,
                    operator: str | None = None, action: str | None = None, limit: int = 200):
         if not extract_actor(request, accounts).is_admin:
-            raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
-        return audit.query(date_from, date_to, operator, action, limit)
+            raise HTTPException(403, "仅本团队管理员可查看操作记录与费用统计")
+        return request.state.space.audit.query(date_from, date_to, operator, action, limit)
 
     @api.get("/api/audit/logs/{record_id}")
     def audit_log_detail(record_id: str, request: Request):
         if not extract_actor(request, accounts).is_admin:
-            raise HTTPException(403, "仅管理员本机可查看操作记录与费用统计")
-        record = audit.get_record(record_id)
-        if record is None or is_hidden_audit_operator(record.operator_name):
+            raise HTTPException(403, "仅本团队管理员可查看操作记录与费用统计")
+        record = request.state.space.audit.get_record(record_id)
+        if record is None:
             raise HTTPException(404, "找不到该条操作记录")
-        detail = record.model_dump()
-        if not record.script_body.strip() and record.title:
-            latest = next((script for script in HistoryStore(history_path).list_scripts()
-                           if script.title == record.title), None)
-            if latest is not None:
-                detail["script_body"] = _body(latest.paragraphs)
-        detail["has_content"] = bool(detail["script_body"].strip())
-        return detail
+        return dict(**record.model_dump(), has_content=False)
+
+    @api.get("/api/audit/access")
+    def access_logs(request: Request, account_id: str = "", resource: str = "",
+                    date_from: str = "", date_to: str = ""):
+        require_member_admin(request)
+        return request.state.space.journal.query(account_id, resource, date_from, date_to)
 
     @api.get("/api/hot-news")
     def get_hot_news(auto_fetch: bool = True):
@@ -935,7 +1089,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/style-packs")
     def list_style_packs(request: Request):
         actor = extract_actor(request, accounts)
-        packs = style_pack_registry.list_packs(
+        packs = request.state.space.packs.list_packs(
             operator_key=_operator_key(actor),
             is_admin=actor.is_admin,
         )
@@ -945,10 +1099,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         }
 
     def require_disassembly_actor(request: Request) -> ActorContext:
-        actor = extract_actor(request, accounts)
-        if accounts.has_accounts() and not actor.is_admin and not actor.authenticated_member:
-            raise HTTPException(401, "请先登录账号后再使用对标博主拆解功能")
-        return actor
+        return request.state.actor
 
     @api.delete("/api/style-packs/{pack_id}")
     def delete_style_pack_endpoint(pack_id: str, request: Request):
@@ -956,7 +1107,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         op_key = _operator_key(actor)
         started = time.perf_counter()
         try:
-            deleted = disassembly_studio.delete_style_pack(pack_id, operator_key=op_key, is_admin=actor.is_admin)
+            existing = request.state.space.packs.find_pack(pack_id)
+            if pack_id in PUBLIC_PACKS or (existing and existing.manifest.owner_key != op_key):
+                raise PermissionError("只能删除本人创建的风格")
+            deleted = request.state.space.studio.delete_style_pack(pack_id, operator_key=op_key, is_admin=actor.is_admin)
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
         except ValueError as exc:
@@ -969,21 +1123,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "pack_id": pack_id,
             "style_packs": [
                 p.to_api_summary()
-                for p in style_pack_registry.list_packs(operator_key=op_key, is_admin=actor.is_admin)
+                for p in request.state.space.packs.list_packs(operator_key=op_key, is_admin=actor.is_admin)
             ],
         }
 
     @api.get("/api/disassembly/handbooks")
     def list_creator_handbooks(request: Request):
         actor = require_disassembly_actor(request)
-        items = disassembly_studio.list_handbooks(operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        items = request.state.space.studio.list_handbooks(operator_key=_operator_key(actor), is_admin=actor.is_admin)
         return {"handbooks": [item.model_dump(mode="json") for item in items]}
 
     @api.get("/api/disassembly/handbooks/{pack_id}")
     def read_creator_handbook(pack_id: str, request: Request):
         actor = require_disassembly_actor(request)
         try:
-            return disassembly_studio.read_handbook(pack_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
+            return request.state.space.studio.read_handbook(pack_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except PermissionError as exc:
@@ -992,17 +1146,17 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/disassembly/jobs")
     def list_disassembly_jobs(request: Request):
         actor = require_disassembly_actor(request)
-        jobs = disassembly_studio.list_jobs(operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        jobs = request.state.space.studio.list_jobs(operator_key=_operator_key(actor), is_admin=actor.is_admin)
         return {
             "jobs": [job.model_dump(mode="json") for job in jobs],
-            "asr_queue": disassembly_studio.asr_service.status(),
+            "asr_queue": {k: v for k, v in request.state.space.studio.asr_service.status().items() if k == "max_workers"},
             "socialdatax_configured": bool(os.getenv("SOCIALDATAX_API_KEY", "").strip()),
         }
 
     @api.get("/api/disassembly/jobs/{job_id}")
     def get_disassembly_job(job_id: str, request: Request):
         actor = require_disassembly_actor(request)
-        job = disassembly_studio.get_job(job_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
+        job = request.state.space.studio.get_job(job_id, operator_key=_operator_key(actor), is_admin=actor.is_admin)
         if job is None:
             raise HTTPException(404, "找不到该拆解任务")
         return job.model_dump(mode="json")
@@ -1017,7 +1171,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "shared" if (actor.is_admin and inputs.visibility == "shared") else "personal"
         )
         try:
-            job = disassembly_studio.start_url_job(
+            job = request.state.space.studio.start_url_job(
                 profile_url=inputs.profile_url,
                 limit=inputs.limit,
                 sort_by=inputs.sort_by,
@@ -1042,7 +1196,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = require_disassembly_actor(request)
         op_key = _operator_key(actor)
         try:
-            job, pack = disassembly_studio.publish_job(
+            if not request.state.space.studio.get_job(job_id, operator_key=op_key, is_admin=False):
+                raise HTTPException(404, "找不到本人拆解任务")
+            job, pack = request.state.space.studio.publish_job(
                 job_id,
                 overrides,
                 operator_key=op_key,
@@ -1065,7 +1221,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "handbook_path": pack.manifest.kb_doc_relative_path,
             "style_packs": [
                 p.to_api_summary()
-                for p in style_pack_registry.list_packs(operator_key=op_key, is_admin=actor.is_admin)
+                for p in request.state.space.packs.list_packs(operator_key=op_key, is_admin=actor.is_admin)
             ],
         }
 
@@ -1073,10 +1229,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def delete_disassembly_job(job_id: str, request: Request):
         actor = require_disassembly_actor(request)
         try:
-            deleted = disassembly_studio.delete_job(
+            deleted = request.state.space.studio.delete_job(
                 job_id,
                 operator_key=_operator_key(actor),
-                is_admin=actor.is_admin,
+                is_admin=False,
             )
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from exc
@@ -1087,10 +1243,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/meta")
     def meta(request: Request):
         actor = extract_actor(request, accounts)
-        active_rules = rule_store.load()
-        packs = style_pack_registry.list_packs(
+        active_rules = request.state.space.rules.load()
+        packs = request.state.space.packs.list_packs(
             operator_key=_operator_key(actor),
-            is_admin=actor.is_admin,
+            is_admin=False,
         )
         return dict(
             countries=[dict(id=c.country_code, name=c.name_zh, schools=[
@@ -1130,10 +1286,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/rules/active")
     def get_active_rules(request: Request):
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
-        bundle = rule_store.load()
+        op_key = my_rule_key(request)
+        bundle = request.state.space.rules.load()
         if not actor.is_admin:
-            my_space = rule_store.get_member_space(op_key, actor.operator_name)
+            my_space = request.state.space.rules.get_member_space(op_key, actor.operator_name)
             return {
                 "active_version": bundle.active_version,
                 "updated_at": my_space.updated_at,
@@ -1162,17 +1318,17 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "l3_personal_rules": [r.model_dump() for r in bundle.l3_personal_rules.get(op_key, [])],
             "member_spaces_count": len([s for s in bundle.member_rule_spaces.values() if s.rules or s.ban_word_lists.written_jargon or s.ban_word_lists.unexplained_jargon or s.ban_word_lists.prompt_example_echo]),
             "budget": compute_budget_summary(bundle, operator_key=op_key),
-            "pending_proposals_count": len(proposal_store.list(status="pending_approval")),
+            "pending_proposals_count": len(request.state.space.proposals.list(status="pending_approval")),
         }
 
     @api.get("/api/rules/my")
     def get_my_rules(request: Request):
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
-        space = rule_store.get_member_space(op_key, actor.operator_name)
+        op_key = my_rule_key(request)
+        space = request.state.space.rules.get_member_space(op_key, actor.operator_name)
         my_proposals = [
             p.model_dump()
-            for p in proposal_store.list()
+            for p in request.state.space.proposals.list()
             if p.proposer_key == op_key
         ][:30]
         return {
@@ -1189,47 +1345,47 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def toggle_my_rule(rule_id: str, inputs: L1RuleTogglePayload, request: Request):
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        op_key = my_rule_key(request)
         try:
-            rule_store.toggle_member_rule(op_key, rule_id, inputs.enabled)
+            request.state.space.rules.toggle_member_rule(op_key, rule_id, inputs.enabled)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         log_action(actor, "save_personal_rule", started, title=f"{'启用' if inputs.enabled else '停用'}我的规则 {rule_id}")
-        space = rule_store.get_member_space(op_key, actor.operator_name)
-        return {"ok": True, "budget": compute_member_space_budget(space)}
-
-    @api.delete("/api/rules/my/{rule_id}")
-    def delete_my_rule(rule_id: str, request: Request):
-        started = time.perf_counter()
-        actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
-        try:
-            rule_store.delete_member_rule(op_key, rule_id)
-        except KeyError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        log_action(actor, "save_personal_rule", started, title=f"删除我的规则 {rule_id}")
-        space = rule_store.get_member_space(op_key, actor.operator_name)
+        space = request.state.space.rules.get_member_space(op_key, actor.operator_name)
         return {"ok": True, "budget": compute_member_space_budget(space)}
 
     @api.delete("/api/rules/my/ban-words")
     def delete_my_ban_word(inputs: BanWordRemovePayload, request: Request):
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        op_key = my_rule_key(request)
         try:
-            rule_store.remove_member_ban_word(op_key, inputs.list_name, inputs.word)
+            request.state.space.rules.remove_member_ban_word(op_key, inputs.list_name, inputs.word)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         log_action(actor, "save_personal_rule", started, title=f"移除个人禁用词：{inputs.word}")
-        space = rule_store.get_member_space(op_key, actor.operator_name)
+        space = request.state.space.rules.get_member_space(op_key, actor.operator_name)
+        return {"ok": True, "budget": compute_member_space_budget(space)}
+
+    @api.delete("/api/rules/my/{rule_id}")
+    def delete_my_rule(rule_id: str, request: Request):
+        started = time.perf_counter()
+        actor = extract_actor(request, accounts)
+        op_key = my_rule_key(request)
+        try:
+            request.state.space.rules.delete_member_rule(op_key, rule_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        log_action(actor, "save_personal_rule", started, title=f"删除我的规则 {rule_id}")
+        space = request.state.space.rules.get_member_space(op_key, actor.operator_name)
         return {"ok": True, "budget": compute_member_space_budget(space)}
 
     @api.get("/api/rules/admin/members")
     def admin_list_member_rules(request: Request):
         require_rule_admin(request)
-        spaces = rule_store.list_member_spaces()
+        spaces = request.state.space.rules.list_member_spaces()
         return {
             "members": [
                 {
@@ -1246,10 +1402,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.patch("/api/rules/admin/members/{operator_key}/rules/{rule_id}")
     def admin_toggle_member_rule(operator_key: str, rule_id: str, inputs: L1RuleTogglePayload, request: Request):
+        if operator_key != request.state.actor.account_id:
+            raise HTTPException(403, "不能修改他人个人规则")
         started = time.perf_counter()
         actor = require_rule_admin(request)
         try:
-            rule_store.toggle_member_rule(operator_key, rule_id, inputs.enabled)
+            request.state.space.rules.toggle_member_rule(operator_key, rule_id, inputs.enabled)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -1259,10 +1417,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.delete("/api/rules/admin/members/{operator_key}/rules/{rule_id}")
     def admin_delete_member_rule(operator_key: str, rule_id: str, request: Request):
+        if operator_key != request.state.actor.account_id:
+            raise HTTPException(403, "不能修改他人个人规则")
         started = time.perf_counter()
         actor = require_rule_admin(request)
         try:
-            rule_store.delete_member_rule(operator_key, rule_id)
+            request.state.space.rules.delete_member_rule(operator_key, rule_id)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         log_action(actor, "publish_rule", started, title=f"管理员删除成员规则 {operator_key}/{rule_id}")
@@ -1270,10 +1430,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.delete("/api/rules/admin/members/{operator_key}/ban-words")
     def admin_delete_member_ban_word(operator_key: str, inputs: BanWordRemovePayload, request: Request):
+        if operator_key != request.state.actor.account_id:
+            raise HTTPException(403, "不能修改他人个人规则")
         started = time.perf_counter()
         actor = require_rule_admin(request)
         try:
-            rule_store.remove_member_ban_word(operator_key, inputs.list_name, inputs.word)
+            request.state.space.rules.remove_member_ban_word(operator_key, inputs.list_name, inputs.word)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         log_action(actor, "publish_rule", started, title=f"管理员移除成员禁用词 {operator_key}: {inputs.word}")
@@ -1283,8 +1445,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def admin_promote_member_rule(operator_key: str, rule_id: str, request: Request):
         started = time.perf_counter()
         actor = require_rule_admin(request)
+        if operator_key != actor.account_id:
+            raise HTTPException(403, "成员须先提交团队审核")
         try:
-            updated = rule_store.promote_member_rule_to_global(
+            updated = request.state.space.rules.promote_member_rule_to_global(
                 operator_key, rule_id, admin_name=actor.operator_name or "管理员"
             )
         except KeyError as exc:
@@ -1296,9 +1460,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/rule-agent/extract")
     def extract_rule_proposal(inputs: RuleExtractPayload, request: Request):
+        check_source(request, inputs)
+        profile = resolve_ip(request.state.actor, inputs.ip_profile_id)
+        resolve_pack(request.state.actor, inputs.style_pack_id)
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        op_key = rule_key(actor, profile)
         mode = _mode(inputs.mode)
         if inputs.source_mode == "annotations":
             if not inputs.annotations:
@@ -1312,7 +1479,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             if not diff_check and not inputs.user_note.strip():
                 raise HTTPException(400, "方式 B（并排微调直改）请先在右侧编辑框修改内容后再沉淀规则")
 
-        raw_bundle = rule_store.load()
+        raw_bundle = writing_rules(actor, profile)
         # 普通成员仅以自身隔离规则空间为上下文，绝不读取或泄露管理员全局规则/其他成员规则
         bundle = raw_bundle if actor.is_admin else build_member_scoped_bundle(raw_bundle, op_key, actor.operator_name)
         agent = RuleEvolutionAgent()
@@ -1332,9 +1499,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 architecture_id=inputs.architecture_id,
                 style_profile_id=inputs.style_profile_id,
                 operator_key=op_key,
-                local_kb_repo=repo if actor.is_admin else None,
+                local_kb_repo=None,
                 mode=mode,  # type: ignore[arg-type]
             )
+        check_source(request, inputs)
         log_action(
             actor, "extract_rule", started,
             title=inputs.original_title or inputs.topic,
@@ -1347,16 +1515,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/rule-agent/sandbox-rerun")
     def sandbox_rerun_rule_agent(inputs: RuleSandboxRerunPayload, request: Request):
+        check_source(request, inputs)
+        profile = resolve_ip(request.state.actor, inputs.ip_profile_id)
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        op_key = rule_key(actor, profile)
         mode = _mode(inputs.mode)
         try:
             if actor.is_admin:
-                preview_bundle = rule_store.preview_operations(inputs.operations, operator_key=op_key)
+                preview_bundle = request.state.space.rules.preview_operations(inputs.operations, operator_key=op_key)
             else:
                 preview_bundle = apply_operations_to_member_space(
-                    rule_store.load(), op_key, actor.operator_name, inputs.operations
+                    request.state.space.rules.load(), op_key, actor.operator_name, inputs.operations
                 )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -1368,12 +1538,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 None,
             )
 
-        pack = resolve_pack(inputs.style_pack_id)
+        pack = resolve_pack(actor, inputs.style_pack_id)
         tracker = UsageTracker()
         with _model_errors(mode):
             engine = _engine(
-                kb, mode, repo, usage_tracker=tracker,
-                rule_bundle=preview_bundle,
+                kb, mode, None, usage_tracker=tracker,
+                rule_bundle=writing_rules(actor, profile, preview_bundle),
                 style_profile_id=effective_style,
                 operator_key=op_key,
                 style_pack=pack,
@@ -1386,8 +1556,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 preferred_architecture=inputs.architecture_id,
                 style_profile_id=effective_style,
                 style_pack_id=pack.pack_id,
+                ip_profile_id=profile.profile_id, industry=profile.industry,
+                ip_context=profile.to_prompt_context(),
             )
             result = engine.run_direct(topic_req)
+            check_source(request, inputs)
 
         cost_usage = tracker.summary().model_dump()
         draft_title = result.final_draft.title.strip() or inputs.topic.strip()
@@ -1418,7 +1591,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 if actor.is_admin
                 else compute_member_space_budget(
                     preview_bundle.member_rule_spaces.get(op_key)
-                    or rule_store.get_member_space(op_key, actor.operator_name)
+                    or request.state.space.rules.get_member_space(op_key, actor.operator_name)
                 )
             ),
             "mode_used": mode,
@@ -1426,9 +1599,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/rule-agent/proposals")
     def submit_rule_proposal(inputs: RuleProposalCreatePayload, request: Request):
+        check_source(request, inputs)
+        profile = resolve_ip(request.state.actor, inputs.ip_profile_id)
+        resolve_pack(request.state.actor, inputs.style_pack_id)
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        op_key = rule_key(actor, profile)
 
         # V2.2 强门禁：方式 A（Word 批注）必须先完成沙盒同题重跑对比！
         all_l3 = all(op.target_scope == "l3" for op in inputs.operations)
@@ -1445,12 +1621,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         # 普通成员：严格隔离，跑完沙盒确认后直接写入该成员自己的规则空间并仅对本人立即生效（绝不影响他人与全局）
         if not actor.is_admin:
             try:
-                updated = rule_store.apply_member_operations(
-                    op_key, actor.operator_name or actor.username or "成员", inputs.operations
+                updated = request.state.space.rules.apply_member_operations(
+                    op_key, f"{actor.operator_name} · {profile.name}", inputs.operations
                 )
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            proposal = proposal_store.create(RuleProposal(
+            proposal = request.state.space.proposals.create(RuleProposal(
                 status="approved",
                 source_mode=inputs.source_mode,
                 proposer_name=actor.operator_name or actor.username or "成员",
@@ -1488,12 +1664,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             }
 
         try:
-            rule_store.preview_operations(inputs.operations, operator_key=op_key)
+            request.state.space.rules.preview_operations(inputs.operations, operator_key=op_key)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
         if all_l3:
-            updated = rule_store.save_personal_rules(op_key, inputs.operations)
+            updated = request.state.space.rules.save_personal_rules(op_key, inputs.operations)
             log_action(
                 actor, "save_personal_rule", started,
                 title=inputs.summary or "更新个人写作偏好",
@@ -1508,13 +1684,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             }
 
         if inputs.publish_immediately and actor.is_admin:
-            updated = rule_store.apply_and_publish(
+            updated = request.state.space.rules.apply_and_publish(
                 inputs.operations,
                 operator_name=actor.operator_name or "管理员",
                 summary=inputs.summary or inputs.user_note[:60],
                 operator_key=op_key,
             )
-            proposal = proposal_store.create(RuleProposal(
+            proposal = request.state.space.proposals.create(RuleProposal(
                 status="approved",
                 source_mode=inputs.source_mode,
                 proposer_name=actor.operator_name or "管理员",
@@ -1551,7 +1727,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 "budget": compute_budget_summary(updated, operator_key=op_key),
             }
 
-        proposal = proposal_store.create(RuleProposal(
+        proposal = request.state.space.proposals.create(RuleProposal(
             status="pending_approval",
             source_mode=inputs.source_mode,
             proposer_name=actor.operator_name or actor.client_ip or "成员",
@@ -1579,19 +1755,19 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/rules/proposals")
     def list_rule_proposals(request: Request, status: ProposalStatus | None = None):
         require_rule_admin(request)
-        return {"proposals": [p.model_dump() for p in proposal_store.list(status=status)]}
+        return {"proposals": [p.model_dump() for p in request.state.space.proposals.list(status=status)]}
 
     @api.post("/api/rules/proposals/{proposal_id}/approve")
     def approve_rule_proposal(proposal_id: str, request: Request, inputs: RuleProposalReviewPayload | None = None):
         started = time.perf_counter()
         actor = require_rule_admin(request)
-        proposal = proposal_store.get(proposal_id)
+        proposal = request.state.space.proposals.get(proposal_id)
         if proposal is None:
             raise HTTPException(404, "找不到该规则提案")
         if proposal.status != "pending_approval":
             raise HTTPException(400, f"该提案当前状态为 {proposal.status}，无法重复审批")
         try:
-            updated = rule_store.apply_and_publish(
+            updated = request.state.space.rules.apply_and_publish(
                 proposal.operations,
                 operator_name=actor.operator_name or "管理员",
                 summary=proposal.summary or f"批准提案 {proposal_id}",
@@ -1599,7 +1775,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        reviewed = proposal_store.update_status(
+        reviewed = request.state.space.proposals.update_status(
             proposal_id,
             "approved",
             reviewed_by=actor.operator_name or "管理员",
@@ -1620,10 +1796,10 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/rules/proposals/{proposal_id}/reject")
     def reject_rule_proposal(proposal_id: str, request: Request, inputs: RuleProposalReviewPayload | None = None):
         actor = require_rule_admin(request)
-        proposal = proposal_store.get(proposal_id)
+        proposal = request.state.space.proposals.get(proposal_id)
         if proposal is None:
             raise HTTPException(404, "找不到该规则提案")
-        reviewed = proposal_store.update_status(
+        reviewed = request.state.space.proposals.update_status(
             proposal_id,
             "rejected",
             reviewed_by=actor.operator_name or "管理员",
@@ -1634,7 +1810,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.get("/api/rules/versions")
     def list_rule_versions(request: Request):
         require_rule_admin(request)
-        bundle = rule_store.load()
+        bundle = request.state.space.rules.load()
         versions = [
             {
                 "version": v.version,
@@ -1657,7 +1833,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         actor = require_rule_admin(request)
         try:
-            restored = rule_store.rollback(version, operator_name=actor.operator_name or "管理员")
+            restored = request.state.space.rules.rollback(version, operator_name=actor.operator_name or "管理员")
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         log_action(
@@ -1676,7 +1852,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         actor = require_rule_admin(request)
         try:
-            updated = rule_store.toggle_l1_rule(rule_id, inputs.enabled, operator_name=actor.operator_name or "管理员")
+            updated = request.state.space.rules.toggle_l1_rule(rule_id, inputs.enabled, operator_name=actor.operator_name or "管理员")
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -1692,7 +1868,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def delete_l1_rule(rule_id: str, request: Request):
         started = time.perf_counter()
         actor = require_rule_admin(request)
-        updated = rule_store.delete_l1_rule(rule_id, operator_name=actor.operator_name or "管理员")
+        updated = request.state.space.rules.delete_l1_rule(rule_id, operator_name=actor.operator_name or "管理员")
         log_action(actor, "publish_rule", started, title=f"删除全局规则 {rule_id}", detail=f"v{updated.active_version}")
         return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
 
@@ -1700,7 +1876,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def delete_ban_word(inputs: BanWordRemovePayload, request: Request):
         started = time.perf_counter()
         actor = require_rule_admin(request)
-        updated = rule_store.remove_ban_word(inputs.list_name, inputs.word, operator_name=actor.operator_name or "管理员")
+        updated = request.state.space.rules.remove_ban_word(inputs.list_name, inputs.word, operator_name=actor.operator_name or "管理员")
         log_action(
             actor, "publish_rule", started,
             title=f"移除 0-Token 词表词条：{inputs.word}",
@@ -1725,14 +1901,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         on_complete: Any = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
-        pack = resolve_pack(style_pack_id)
-        op_key = _operator_key(actor)
-        profile = ip_profiles.resolve_or_default(
-            ip_profile_id,
-            operator_key=op_key,
-            is_admin=actor.is_admin,
-            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
-        )
+        pack = resolve_pack(actor, style_pack_id)
+        profile = resolve_ip(actor, ip_profile_id)
+        op_key = rule_key(actor, profile)
+        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        scope = scope_of(actor, profile, repo)
         effective_audience = (target_audience or "").strip() or profile.target_audience
         effective_countries = target_countries if profile.industry == "study_abroad" else []
         effective_schools = target_schools if profile.industry == "study_abroad" else []
@@ -1755,6 +1928,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             for aid in unique_archs
         ]
         job = BatchJobState(
+            scope=scope, ip_profile_id=profile.profile_id,
             job_id=job_id,
             topic=topic,
             mode_used=resolved_mode,
@@ -1771,7 +1945,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         shared_research_lock = Lock()
         research_tracker = UsageTracker()
         shared_research_box: dict[str, Any] = {"bundle": None, "tracker": research_tracker}
-        active_rule_bundle = rule_store.load()
+        active_rule_bundle = writing_rules(actor, profile)
 
         def get_shared_research() -> Any:
             with shared_research_lock:
@@ -1828,7 +2002,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
             item_tracker = UsageTracker()
             try:
+                validate_scope(actor, scope, pack.pack_id)
                 shared_research = get_shared_research()
+                validate_scope(actor, scope, pack.pack_id)
                 item_tracker.merge(shared_research_box["tracker"], divisor=len(unique_archs))
                 engine = _engine(
                     kb, resolved_mode, repo, usage_tracker=item_tracker,
@@ -1858,7 +2034,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 )
                 body_text = result.final_draft.body.strip()
                 paragraphs = _body_to_paragraphs(body_text)
-                conv_id = getattr(engine.provider, "conversation_id", None)
+                validate_scope(actor, scope, pack.pack_id)
                 findings = _findings_from_research(result.research, resolved_mode)
                 script_payload = {
                     "cost_usage": item_tracker.summary().model_dump(),
@@ -1869,7 +2045,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     "style_pack_id": pack.pack_id,
                     "style_pack_name": pack.display_name,
                     "format_type": pack.manifest.format_type,
-                    "conversation_id": conv_id,
+                    "conversation_id": None,
                     "mode_used": resolved_mode,
                     "active_model": active_model,
                     "paragraphs": [p.model_dump() for p in paragraphs],
@@ -1891,7 +2067,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 with batch_lock:
                     item.status = "error"
                     item.stage = "生成失败"
-                    item.error = str(exc)
+                    item.error = exc.detail if isinstance(exc, HTTPException) else "生成失败，请重试"
                     item.finished_at = time.perf_counter()
             finally:
                 maybe_notify_complete()
@@ -1920,28 +2096,31 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         )
 
     @api.get("/api/generate-batch/{job_id}")
-    def get_generate_batch(job_id: str):
+    def get_generate_batch(job_id: str, request: Request):
+        actor = request.state.actor
         with batch_lock:
             job = batch_jobs.get(job_id)
-            if job is None:
+            if not job or job.scope[0] != actor.team_id or not (actor.is_admin or job.scope[1] == actor.account_id):
                 raise HTTPException(404, "找不到该生成任务")
-            return job.to_dict()
+            snapshot = job.to_dict()
+        if job.scope[1] == actor.account_id:
+            validate_scope(actor, job.scope, job.style_pack_id)
+        return snapshot
 
     @api.post("/api/revise-script")
     def revise_script(inputs: ReviseScript, request: Request):
         started = time.perf_counter()
         actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
+        check_source(request, inputs)
+        inputs = inputs.model_copy(update={"conversation_id": None})
         mode = _mode(inputs.mode)
-        pack = resolve_pack(inputs.style_pack_id)
-        profile = ip_profiles.resolve_or_default(
-            inputs.ip_profile_id,
-            operator_key=op_key,
-            is_admin=actor.is_admin,
-            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
-        )
+        pack = resolve_pack(actor, inputs.style_pack_id)
+        profile = resolve_ip(actor, inputs.ip_profile_id)
+        op_key = rule_key(actor, profile)
+        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        scope = scope_of(actor, profile, repo)
         ip_ctx = profile.to_prompt_context()
-        active_rules = rule_store.load()
+        active_rules = writing_rules(actor, profile)
         with _model_errors(mode):
             token = _CURRENT_RULE_CONTEXT.set((active_rules, op_key, pack))
             ip_token = _CURRENT_IP_CONTEXT.set((profile.industry, ip_ctx))
@@ -1950,6 +2129,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             finally:
                 _CURRENT_IP_CONTEXT.reset(ip_token)
                 _CURRENT_RULE_CONTEXT.reset(token)
+        validate_scope(actor, scope, pack.pack_id)
         paragraphs = _body_to_paragraphs(new_body)
         report = ScriptCritic(kb, rule_bundle=active_rules).evaluate(
             ScriptDraftInput(title=new_title, body=new_body),
@@ -1966,7 +2146,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             "style_pack_id": pack.pack_id,
             "style_pack_name": pack.display_name,
             "format_type": pack.manifest.format_type,
-            "conversation_id": next_conv,
+            "conversation_id": None,
             "cost_usage": cost_usage,
             "mode_used": mode,
             "paragraphs": paragraphs,
@@ -1976,14 +2156,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     @api.post("/api/prepare-hooks")
     def prepare(inputs: Prepare, request: Request):
         mode = _mode(inputs.mode)
-        pack = resolve_pack(inputs.style_pack_id)
         actor = extract_actor(request, accounts)
-        profile = ip_profiles.resolve_or_default(
-            inputs.ip_profile_id,
-            operator_key=_operator_key(actor),
-            is_admin=actor.is_admin,
-            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
-        )
+        pack = resolve_pack(actor, inputs.style_pack_id)
+        profile = resolve_ip(actor, inputs.ip_profile_id)
+        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        scope = scope_of(actor, profile, repo)
         payload = inputs.model_dump(exclude={"mode"})
         payload["style_pack_id"] = pack.pack_id
         payload["ip_profile_id"] = profile.profile_id
@@ -1996,7 +2173,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         topic_req = PreferredTopic(**payload)
         with _model_errors(mode):
             tracker = UsageTracker()
-            engine = _engine(kb, mode, repo, usage_tracker=tracker, style_pack=pack)
+            engine = _engine(kb, mode, repo, usage_tracker=tracker, style_pack=pack,
+                             operator_key=rule_key(actor, profile), rule_bundle=writing_rules(actor, profile))
             research, router = engine.prepare_hooks(topic_req)
         if topic_req.preferred_hook_id or topic_req.preferred_bridge_id:
             ranked = sorted(router.hook_options, reverse=True, key=lambda h: (
@@ -2004,12 +2182,13 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             ))
             router.hook_options = [h.model_copy(update={"option_id": letter})
                                    for letter, h in zip(("A", "B", "C"), ranked)]
+        validate_scope(actor, scope, pack.pack_id)
         sid = str(uuid4())
         conv_id = getattr(engine.provider, "conversation_id", None)
         with batch_lock:
             while len(sessions) >= _MAX_RETAINED_SESSIONS:
                 sessions.pop(next(iter(sessions)))
-            session = sessions[sid] = Session(mode, topic_req, research, router, conversation_id=conv_id)
+            session = sessions[sid] = Session(mode, topic_req, research, router, scope=scope, conversation_id=conv_id)
         kb_refs = (
             repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools)
             if profile.industry == "study_abroad" else []
@@ -2030,22 +2209,23 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         started = time.perf_counter()
         mode = _mode(inputs.mode)
         session = sessions.get(inputs.session_id or "")
-        pack = resolve_pack(inputs.style_pack_id or (session.request.style_pack_id if session else None))
         actor = extract_actor(request, accounts)
-        profile = ip_profiles.resolve_or_default(
-            inputs.ip_profile_id or (session.request.ip_profile_id if session else None),
-            operator_key=_operator_key(actor),
-            is_admin=actor.is_admin,
-            default_profile_id=STUDY_ABROAD_IP_PROFILE_ID,
-        )
-        active_rules = rule_store.load()
+        if inputs.session_id and (not session or session.scope[:2] != (actor.team_id, actor.account_id)):
+            raise HTTPException(404, "开头会话不存在，请重新选择")
+        pack = resolve_pack(actor, inputs.style_pack_id or (session.request.style_pack_id if session else None))
+        profile = resolve_ip(actor, inputs.ip_profile_id or (session.request.ip_profile_id if session else None))
+        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        scope = scope_of(actor, profile, repo)
+        if session and (session.scope != scope or session.request.style_pack_id != pack.pack_id):
+            raise HTTPException(403, "会话授权已变更，请重新选择开头")
+        active_rules = writing_rules(actor, profile)
         with _model_errors(mode):
             conv_id = session.conversation_id if session else None
             tracker = UsageTracker()
             engine = _engine(
                 kb, mode, repo, conversation_id=conv_id, usage_tracker=tracker,
                 rule_bundle=active_rules, style_profile_id=inputs.style_profile_id,
-                operator_key=_operator_key(actor), style_pack=pack,
+                operator_key=rule_key(actor, profile), style_pack=pack,
             )
             if (session is None or mode != session.mode
                     or inputs.architecture_id not in (None, session.router.architecture_id)
@@ -2069,6 +2249,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                                   conversation_id=getattr(engine.provider, "conversation_id", None))
             result = engine.generate_from_hook(session.request, session.research, session.router,
                                                inputs.selected_hook_option_id)
+        validate_scope(actor, scope, pack.pack_id)
         paragraphs = _paragraphs(result, inputs)
         final = result.final_draft.model_copy(update={"body": _body(paragraphs)})
         cost_usage = tracker.summary().model_dump()
@@ -2091,6 +2272,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/rewrite-paragraph")
     def rewrite(inputs: Rewrite, request: Request):
+        require_owned_script(request, inputs.script_id)
         started = time.perf_counter()
         mode = _mode(inputs.mode)
         item = next((p for p in inputs.paragraphs if p.id == inputs.target_paragraph_id), None)
@@ -2107,21 +2289,24 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     critic_report=report, cost_usage=cost_usage)
 
     @api.post("/api/check-redlines")
-    def check(inputs: Check) -> CriticReport:
-        pack = resolve_pack(inputs.style_pack_id)
+    def check(inputs: Check, request: Request) -> CriticReport:
+        actor = request.state.actor
+        pack = resolve_pack(actor, inputs.style_pack_id)
         return evaluate_script(
             ScriptDraftInput(title=inputs.title or "未命名口播稿", body=inputs.body),
             kb,
-            rule_bundle=rule_store.load(),
+            rule_bundle=writing_rules(actor),
             style_pack=pack,
             traffic_mode=inputs.traffic_mode,
         )
 
     @api.post("/api/export/docx")
     def export(inputs: Export, request: Request):
+        actor = request.state.actor
+        check_source(request, inputs, required=True)
         started = time.perf_counter()
-        pack = resolve_pack(inputs.style_pack_id)
-        report = check(Check(title=inputs.title, body=_body(inputs.paragraphs), style_pack_id=pack.pack_id))
+        pack = resolve_pack(actor, inputs.style_pack_id)
+        report = check(Check(title=inputs.title, body=_body(inputs.paragraphs), style_pack_id=pack.pack_id), request)
         filename = quote((inputs.title or "口播稿") + ".docx", safe="")
         document = _document(inputs, report, style_pack=pack)
         log_action(extract_actor(request, accounts), "export_docx", started, title=inputs.title,
@@ -2131,49 +2316,123 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
+    def check_job_source(request, job_id, architecture_id, pack_id, ip_id=None):
+        actor = request.state.actor
+        request.state.resource = job_id
+        with batch_lock:
+            job = batch_jobs.get(job_id)
+            if not job or job.scope[:2] != (actor.team_id, actor.account_id):
+                raise HTTPException(404, "找不到本人生成任务")
+            if not any(item.status == "done" and item.architecture_id == architecture_id for item in job.items):
+                raise HTTPException(403, "任务尚无可用结果")
+        if job.style_pack_id != (pack_id or DEFAULT_STYLE_PACK_ID) or (ip_id and job.ip_profile_id != ip_id):
+            raise HTTPException(403, "文稿与原任务的 IP 或风格不一致")
+        validate_scope(actor, job.scope, job.style_pack_id)
+        return job
+
+    def check_source(request, inputs, *, required=False):
+        ip_id = getattr(inputs, "ip_profile_id", None)
+        if inputs.script_id:
+            record = require_owned_script(request, inputs.script_id)
+            if inputs.style_pack_id and inputs.style_pack_id != record.stylePackId:
+                raise HTTPException(403, "文稿与原风格不一致")
+            if ip_id and ip_id != record.ipProfileId:
+                raise HTTPException(403, "文稿与原 IP 不一致")
+        if inputs.job_id:
+            check_job_source(request, inputs.job_id, inputs.architecture_id, inputs.style_pack_id, ip_id)
+        if required and not (inputs.script_id or inputs.job_id) and request.state.actor.team_id != ":service":
+            raise HTTPException(403, "请从本人的文稿或生成任务导出")
+
+    def validate_record(actor, record):
+        if not record.ipProfileId:
+            raise HTTPException(403, "请先确认原 IP")
+        profile = resolve_ip(actor, record.ipProfileId)
+        resolve_pack(actor, record.stylePackId)
+        evidence = space_for(actor).materials.evidence(actor, profile.profile_id)
+        if record.ipAccessVersion != profile.access_version or record.evidenceVersion != evidence.version:
+            raise HTTPException(403, "授权已变更，请复核来源后重新生成")
+
+    def require_owned_script(request, script_id):
+        if not script_id:
+            return
+        actor = request.state.actor
+        request.state.resource = script_id
+        record = request.state.space.history.get_script(script_id)
+        if not record or record.ownerKey != actor.account_id or record.tenantId != actor.team_id:
+            raise HTTPException(404, "找不到本人文稿")
+        validate_record(actor, record)
+        return record
+
+    @api.get("/api/history/{script_id}/markdown")
+    def export_markdown(script_id: str, request: Request):
+        record = require_owned_script(request, script_id)
+        paragraphs = [f"## {p.label}\n\n{p.text}" for p in record.paragraphs]
+        return Response("\n\n".join([f"# {record.title}", *paragraphs]), media_type="text/markdown")
+
     @api.get("/api/history")
     def history(request: Request) -> list[StoredScriptRecord]:
-        actor = extract_actor(request, accounts)
-        all_records = HistoryStore(history_path).list_scripts()
-        if actor.is_admin:
-            return all_records
-        op_key = _operator_key(actor)
-        return [r for r in all_records if r.ownerKey == op_key]
+        actor = request.state.actor
+        records = []
+        for record in request.state.space.history.list_scripts():
+            owned = record.ownerKey == actor.account_id
+            if record.ownerKey and record.tenantId == actor.team_id and (owned or actor.is_admin):
+                if owned:
+                    try:
+                        validate_record(actor, record)
+                    except HTTPException:
+                        owned = False
+                summary = {} if owned else {"paragraphs": [], "versions": [], "officialFindings": []}
+                records.append(record.model_copy(update={**summary, "canEdit": owned, "canExport": owned}))
+        return records
+
+    @api.get("/api/history/{script_id}")
+    def view_script(script_id: str, request: Request):
+        actor = request.state.actor
+        record = request.state.space.history.get_script(script_id)
+        if (not record or not record.ownerKey or record.tenantId != actor.team_id
+                or not (actor.is_admin or record.ownerKey == actor.account_id)):
+            raise HTTPException(404, "文稿不存在")
+        return record.model_copy(update={"canEdit": False, "canExport": False})
 
     @api.post("/api/history")
-    def save(record: StoredScriptRecord, request: Request) -> StoredScriptRecord:
+    def save(record: StoredScriptRecord, request: Request, job_id: str | None = None) -> StoredScriptRecord:
         started = time.perf_counter()
-        actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
-        store = HistoryStore(history_path)
-        existing = store.get_script(record.id)
-        if existing is not None and not actor.is_admin and existing.ownerKey != op_key:
-            raise HTTPException(403, "无权修改其他成员的历史文稿")
-        stamped = record.model_copy(update={
-            "ownerKey": existing.ownerKey if (existing and existing.ownerKey) else op_key,
-            "ownerName": existing.ownerName if (existing and existing.ownerName) else (actor.operator_name or actor.username or "成员"),
-        })
-        saved = store.upsert_script(stamped)
-        log_action(actor, "save_script", started, title=saved.title,
-                   topic=saved.topic, script_body=_body(saved.paragraphs),
-                   architecture_id=saved.architectureId, detail=f"V{saved.currentVersion}")
-        return saved
+        actor = request.state.actor
+        request.state.resource = record.id
+        existing = request.state.space.history.get_script(record.id)
+        if existing and existing.ownerKey == actor.account_id:
+            require_owned_script(request, record.id)
+            if existing.ipProfileId != record.ipProfileId:
+                raise HTTPException(403, "不能更换原稿所属 IP")
+        profile = resolve_ip(actor, record.ipProfileId)
+        resolve_pack(actor, record.stylePackId)
+        evidence = request.state.space.materials.evidence(actor, profile.profile_id)
+        if job_id:
+            job = check_job_source(request, job_id, record.architectureId, record.stylePackId, profile.profile_id)
+            if scope_of(actor, profile, evidence) != job.scope:
+                raise HTTPException(403, "原任务授权已变化")
+        request.state.resource = record.id
+        try:
+            saved = request.state.space.history.save_owned(
+                record.model_copy(update={"ipProfileId": profile.profile_id, "ipAccessVersion": profile.access_version,
+                                          "evidenceVersion": evidence.version}),
+                actor.account_id, actor.operator_name, actor.team_id,
+            )
+        except PermissionError:
+            raise HTTPException(403, "不能覆盖其他成员的文稿")
+        log_action(actor, "save_script", started, architecture_id=saved.architectureId)
+        return saved.model_copy(update={"canEdit": True, "canExport": True})
 
     @api.delete("/api/history/{script_id}")
     def delete(script_id: str, request: Request):
         started = time.perf_counter()
-        actor = extract_actor(request, accounts)
-        op_key = _operator_key(actor)
-        store = HistoryStore(history_path)
-        prior = store.get_script(script_id)
-        if prior is None:
-            raise HTTPException(404, "找不到历史文稿")
-        if not actor.is_admin and prior.ownerKey != op_key:
-            raise HTTPException(403, "无权删除其他成员的历史文稿")
-        store.delete_script(script_id)
-        log_action(actor, "delete_script", started, title=prior.title if prior else script_id,
-                   topic=prior.topic if prior else "", script_body=_body(prior.paragraphs) if prior else "",
-                   architecture_id=prior.architectureId if prior else "")
+        actor = request.state.actor
+        try:
+            if not request.state.space.history.delete_owned(script_id, actor.account_id, actor.team_id):
+                raise HTTPException(404, "找不到历史文稿")
+        except PermissionError:
+            raise HTTPException(403, "不能删除其他成员的文稿")
+        log_action(actor, "delete_script", started)
         return {"deleted": True}
 
     def _mcp_revise_script(
@@ -2186,7 +2445,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         rule_bundle: Any,
         operator_key: str,
     ) -> tuple[str, str, str | None, dict[str, Any]]:
-        token = _CURRENT_RULE_CONTEXT.set((rule_bundle, operator_key, resolve_pack(None)))
+        token = _CURRENT_RULE_CONTEXT.set((rule_bundle, operator_key, service.packs.get_pack(DEFAULT_STYLE_PACK_ID)))
         try:
             return _revise_full_script(
                 ReviseScript(title=title, body=body, instruction=instruction, style_profile_id=style_profile_id, mode=mode),
@@ -2199,19 +2458,22 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     def _mcp_poll_batch(job_id: str) -> dict[str, Any]:
         with batch_lock:
             job = batch_jobs.get(job_id)
-            if job is None:
+            if job is None or job.scope[0] != ":service":
                 raise ValueError(f"找不到批量生成任务：{job_id}")
             return job.to_dict()
 
+    service_actor = ActorContext(team_id=":service", account_id="mcp-service", role="admin",
+                                 is_admin=True, client_ip="", operator_name="MCP", authenticated_member=True)
+    service = space_for(service_actor)
     mcp_server, mcp_asgi_app = build_mcp_server(
         kb=kb,
-        repo=repo,
-        rule_store=rule_store,
-        proposal_store=proposal_store,
+        repo=service.repo,
+        rule_store=service.rules,
+        proposal_store=service.proposals,
         hot_news_store=hot_news_store,
-        audit=audit,
-        accounts=accounts,
-        history_path=history_path,
+        audit=service.audit,
+        accounts=AccountStore(service.base / "accounts.json"),
+        history_path=service.history.path,
         guard=resolved_mcp_guard,
         make_engine=_engine,
         resolve_mode=_mode,

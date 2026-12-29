@@ -11,6 +11,7 @@ import {
 } from "@/lib/api-client";
 
 export interface RuleProposalModalProps {
+  sourceRef?: { script_id?: string; job_id?: string; ip_profile_id?: string; style_pack_id: string };
   extraction: RuleExtractionResult;
   topic: string;
   originalTitle: string;
@@ -69,7 +70,7 @@ function formatCny(cny?: number): string {
 }
 
 export function RuleProposalModal({
-  extraction, topic, originalTitle, originalBody, annotations, revisedTitle, revisedBody, userNote,
+  sourceRef, extraction, topic, originalTitle, originalBody, annotations, revisedTitle, revisedBody, userNote,
   architectureId, styleProfileId, targetCountries, targetSchools, targetAudience,
   apiMode = "auto", isAdmin = false, onUpdateExtraction, onClose, onSubmitted, onNotify,
 }: RuleProposalModalProps) {
@@ -101,6 +102,7 @@ export function RuleProposalModal({
     setError("");
     try {
       const next = await extractRuleProposal({
+        ...sourceRef,
         source_mode: extraction.source_mode,
         topic: topic || originalTitle,
         original_title: originalTitle,
@@ -132,6 +134,7 @@ export function RuleProposalModal({
     setError("");
     try {
       const res = await sandboxRerunRuleAgent({
+        ...sourceRef,
         topic: topic || originalTitle || "留学口播选题",
         target_countries: targetCountries,
         target_schools: targetSchools,
@@ -157,6 +160,7 @@ export function RuleProposalModal({
     setError("");
     try {
       const res = await submitRuleProposal({
+        ...sourceRef,
         source_mode: extraction.source_mode,
         source_topic: topic || originalTitle,
         original_title: originalTitle,
@@ -171,12 +175,13 @@ export function RuleProposalModal({
         conflict_report: extraction.conflict_report,
         agent_trace: extraction.agent_trace,
         sandbox_result: sandboxResult,
+        architecture_id: architectureId,
         publish_immediately: publishImmediately,
       });
       if (res.applied_directly) {
         onNotify?.(
           res.scope === "member_isolated"
-            ? "已保存到「我的规则」，下一次起仅对你自己写稿生效"
+            ? "已保存到「我的规则」，仅对你使用当前 IP 生效"
             : res.scope === "l3"
               ? "已保存个人偏好"
               : "新规则已发布生效",
@@ -231,7 +236,7 @@ export function RuleProposalModal({
           <div className="wb-rule-proposal-head">
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <span className="wb-rule-scope-badge" data-tone={isAdmin ? scopeMeta.tone : "blue"}>
-                {isAdmin ? scopeMeta.label : "仅本人隔离生效"}
+                {isAdmin ? scopeMeta.label : "仅本人 · 当前 IP"}
               </span>
               {extraction.self_healed && (
                 <span className="wb-rule-scope-badge" data-tone="purple">已自动精简合并</span>
@@ -382,7 +387,7 @@ export function RuleProposalModal({
               disabled={!canSubmit || submitting || sandboxRunning}
               title={!sandboxSatisfied ? "请先点击试写对比" : undefined}
               onClick={() => void handleSubmit(true)}>
-              {submitting ? "保存中…" : (sandboxSatisfied ? "保存并仅对我生效" : "请先试写对比")}
+              {submitting ? "保存中…" : (sandboxSatisfied ? "保存到当前 IP" : "请先试写对比")}
             </button>
           )}
         </div>

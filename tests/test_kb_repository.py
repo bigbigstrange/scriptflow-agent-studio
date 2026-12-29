@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from docx import Document
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app.kb_repository import LocalKBRepository
 from app.server import create_app
@@ -124,21 +124,17 @@ def test_kb_api_categories_sync_preview_upload_search(repo):
         assert invalid.status_code == 400
 
 
-def test_prepare_hooks_includes_kb_references_without_breaking_existing_contract(repo):
+def test_prepare_hooks_excludes_unapproved_references_without_breaking_existing_contract(repo):
     repo.save_uploaded_file("liying_scripts", "", "Manchester.md", "旧稿正文".encode())
     topic = {"topic": "英国925镑留学生税", "target_countries": ["UK"],
-             "target_schools": ["manchester"], "mode": "mock"}
+             "target_schools": ["manchester"], "mode": "mock", "ip_profile_id": "study_abroad_liying"}
     with TestClient(create_app(kb_dir=repo.root_dir)) as client:
         response = client.post("/api/prepare-hooks", json=topic)
     assert response.status_code == 200
     data = response.json()
     assert data["mode_used"] == "mock" and data["session_id"] and data["recommended_arch_id"]
     assert data["official_findings"] and [h["option_id"] for h in data["hook_options"]] == ["A", "B", "C"]
-    assert data["kb_references"] == [{
-        "category_id": "liying_scripts", "category_name": "李颖留学稿件文档修改",
-        "name": "Manchester.md", "relative_path": "Manchester.md",
-        "rule_note": "仅参考客观事实，与官网冲突时以官网为准",
-    }]
+    assert data["kb_references"] == []
 
 
 def test_local_kb_fact_snippets_inject_into_researcher_and_writer_prompt(repo):

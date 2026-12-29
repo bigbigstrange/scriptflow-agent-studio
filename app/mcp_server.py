@@ -38,6 +38,7 @@ from app.rule_store import DynamicRuleStore, RuleProposal, RuleProposalStore, Sc
 _MCP_ACTOR: ContextVar[ActorContext] = ContextVar(
     "_mcp_actor",
     default=ActorContext(
+        team_id=":service", account_id="mcp-service",
         role="admin",
         is_admin=True,
         client_ip="127.0.0.1",
@@ -121,6 +122,7 @@ class McpAuthASGIApp:
         operator_name = unquote(headers.get("x-operator-name", "")).strip()[:32] or "AI员工(MCP)"
 
         actor = ActorContext(
+            team_id=":service", account_id="mcp-service",
             role="admin",
             is_admin=True,
             client_ip=client_ip,

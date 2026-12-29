@@ -1,11 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, ArrowUpRight, Check, History, RotateCcw, ShieldAlert, Trash2, Users, X } from "lucide-react";
+import { AlertTriangle, Check, History, RotateCcw, ShieldAlert, Trash2, Users, X } from "lucide-react";
 import {
-  approveRuleProposal, deleteAdminMemberRule, deleteL1Rule, fetchActiveRules, fetchAdminMemberRules,
-  fetchRuleProposals, fetchRuleVersions, promoteAdminMemberRule, rejectRuleProposal,
-  removeAdminMemberBanWord, removeBanWord, rollbackRuleVersion, toggleAdminMemberRule, toggleL1Rule,
+  approveRuleProposal, deleteL1Rule, fetchActiveRules, fetchAdminMemberRules,
+  fetchRuleProposals, fetchRuleVersions, rejectRuleProposal,
+  removeBanWord, rollbackRuleVersion, toggleL1Rule,
   type ActiveRulesResponse, type AdminMemberRuleSpace, type BanListName, type RuleOperation,
   type RuleProposalRecord, type RuleVersionItem,
 } from "@/lib/api-client";
@@ -142,7 +142,7 @@ export function RulesAdminView({
           待审批提案 {pendingCount > 0 ? `(${pendingCount})` : ""}
         </button>
         <button role="tab" aria-selected={tab === "active"} onClick={() => setTab("active")}>
-          全站全局规则
+          团队规则
         </button>
         <button role="tab" aria-selected={tab === "members"} onClick={() => setTab("members")}>
           成员独立规则 ({memberSpaces.length})
@@ -410,7 +410,7 @@ export function RulesAdminView({
                   <div className="wb-table-wrap">
                     <table className="wb-table">
                       <thead>
-                        <tr><th>编号</th><th>成员个人规则（仅本人可见生效）</th><th>状态</th><th>管理</th></tr>
+                        <tr><th>编号</th><th>成员个人规则（只读）</th><th>状态</th></tr>
                       </thead>
                       <tbody>
                         {space.rules.map(rule => (
@@ -418,51 +418,6 @@ export function RulesAdminView({
                             <td><strong>{rule.id}</strong></td>
                             <td style={{ whiteSpace: "normal", maxWidth: 460 }}>{rule.text}</td>
                             <td>{rule.enabled ? "已生效" : "已停用"}</td>
-                            <td style={{ whiteSpace: "nowrap" }}>
-                              <div className="wb-chips">
-                                <button
-                                  className="wb-chip"
-                                  disabled={busyId !== null}
-                                  onClick={() =>
-                                    void runAction(
-                                      `promote:${space.operator_key}:${rule.id}`,
-                                      () => promoteAdminMemberRule(space.operator_key, rule.id),
-                                      `已将「${space.display_name}」的规则提升为全站全局规则`,
-                                    )
-                                  }
-                                >
-                                  <ArrowUpRight size={13} />提升为全站规则
-                                </button>
-                                <button
-                                  className="wb-chip"
-                                  disabled={busyId !== null}
-                                  onClick={() =>
-                                    void runAction(
-                                      `mtog:${space.operator_key}:${rule.id}`,
-                                      () => toggleAdminMemberRule(space.operator_key, rule.id, !rule.enabled),
-                                      rule.enabled ? "已停用该成员规则" : "已启用该成员规则",
-                                    )
-                                  }
-                                >
-                                  {rule.enabled ? "停用" : "启用"}
-                                </button>
-                                <button
-                                  className="wb-chip"
-                                  disabled={busyId !== null}
-                                  onClick={() => {
-                                    if (window.confirm(`确认删除成员「${space.display_name}」的规则 ${rule.id}？`)) {
-                                      void runAction(
-                                        `mdel:${space.operator_key}:${rule.id}`,
-                                        () => deleteAdminMemberRule(space.operator_key, rule.id),
-                                        "已删除该成员规则",
-                                      );
-                                    }
-                                  }}
-                                >
-                                  <Trash2 size={13} />删除
-                                </button>
-                              </div>
-                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -483,20 +438,6 @@ export function RulesAdminView({
                           {words.map(word => (
                             <span key={word} className="wb-ban-tag">
                               {word}
-                              <button
-                                type="button"
-                                aria-label={`移除 ${word}`}
-                                disabled={busyId !== null}
-                                onClick={() =>
-                                  void runAction(
-                                    `mban:${space.operator_key}:${listName}:${word}`,
-                                    () => removeAdminMemberBanWord(space.operator_key, listName, word),
-                                    `已移除成员「${space.display_name}」禁用词「${word}」`,
-                                  )
-                                }
-                              >
-                                ×
-                              </button>
                             </span>
                           ))}
                         </div>
@@ -530,7 +471,7 @@ export function RulesAdminView({
                   <td>
                     <button className="wb-chip" disabled={busyId !== null || v.version === activeRules?.active_version}
                       onClick={() => {
-                        if (window.confirm(`确认一键回滚至历史版本 v${v.version}？全站下一篇写稿立即生效。`)) {
+                        if (window.confirm(`确认一键回滚至历史版本 v${v.version}？团队下一篇写稿立即生效。`)) {
                           void runAction(`rb-${v.version}`, () => rollbackRuleVersion(v.version), `已回滚至 v${v.version} 并热生效`);
                         }
                       }}>

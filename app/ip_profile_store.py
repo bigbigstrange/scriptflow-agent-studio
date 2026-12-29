@@ -142,6 +142,8 @@ class IPProfile(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     profile_id: str = Field(default_factory=lambda: f"ip_{uuid4().hex[:10]}")
+    allowed_account_ids: list[str] = Field(default_factory=list)
+    access_version: int = 1
     owner_key: str = "system"
     is_builtin: bool = False
     name: str = Field(min_length=1, max_length=60)
@@ -295,10 +297,10 @@ class IPProfileStore:
         op = (operator_key or "").strip()
         with self._lock:
             customs = sorted(self._custom_profiles.values(), key=lambda p: p.updated_at, reverse=True)
-        if is_admin or not op:
+        if is_admin:
             visible = customs
         else:
-            visible = [p for p in customs if p.owner_key == op]
+            visible = [p for p in customs if p.owner_key == op or op in p.allowed_account_ids]
         return [*builtins, *visible]
 
     def get_profile(
@@ -318,7 +320,7 @@ class IPProfileStore:
             found = self._custom_profiles.get(pid)
         if found is None:
             return None
-        if not is_admin and operator_key and found.owner_key != operator_key.strip():
+        if not is_admin and found.owner_key != operator_key.strip() and operator_key not in found.allowed_account_ids:
             return None
         return found
 
@@ -394,7 +396,22 @@ class IPProfileStore:
                 patch["trusted_domains"] = [d.strip().lower() for d in patch["trusted_domains"] if d and d.strip()]
             patch["updated_at"] = _now_iso()
             updated = existing.model_copy(update=patch)
+            updated.access_version += 1
             self._custom_profiles[pid] = updated
+            self._persist_locked()
+            return updated
+
+    def grant(self, profile_id: str, recipients: list[str]) -> IPProfile:
+        with self._lock:
+            profile = self._custom_profiles.get(profile_id)
+            if profile is None:
+                raise KeyError(profile_id)
+            updated = profile.model_copy(update={
+                "allowed_account_ids": sorted(set(recipients)),
+                "access_version": profile.access_version + 1,
+                "updated_at": _now_iso(),
+            })
+            self._custom_profiles[profile_id] = updated
             self._persist_locked()
             return updated
 

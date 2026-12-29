@@ -174,7 +174,7 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
         records = r_audit.json()["result"]["structuredContent"]["records"]
         assert any(rec["operator_name"] == "企微AI员工" and rec["action"] == "generate_script" for rec in records)
 
-        # 7. 验证普通 HTTP 接口带 X-API-Key 也具备管理员权限（来自局域网 IP）
+        # 7. MCP 密钥不能获得团队管理员权限
         r_http_admin = client.get(
             "/api/audit/logs",
             headers={
@@ -183,8 +183,7 @@ def test_mcp_auth_and_full_tool_lifecycle(tmp_path: Path, monkeypatch):
                 "X-Forwarded-Host": "192.168.61.213:3088",
             },
         )
-        assert r_http_admin.status_code == 200
-        assert len(r_http_admin.json()["records"]) >= 1
+        assert r_http_admin.status_code == 401
 
         # 8. 验证 5 分钟同题防抖去重：立刻用相同参数再次调 generate_script，0 扣费直接复用成稿且不增加调用次数
         status_before = _rpc(

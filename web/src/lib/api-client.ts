@@ -33,6 +33,9 @@ type EngineMode = Exclude<ApiMode, "auto">;
 type HookId = "A" | "B" | "C";
 
 export interface HealthResponse {
+  team_id?: string;
+  account_id?: string;
+  membership_version?: string;
   member_login_required?: boolean;
   username?: string;
   authenticated_member?: boolean;
@@ -50,6 +53,9 @@ export interface HealthResponse {
   cases_count: number;
 }
 export interface AuthMeResponse {
+  team_id?: string;
+  account_id?: string;
+  membership_version?: string;
   member_login_required?: boolean;
   username?: string;
   authenticated_member?: boolean;
@@ -398,6 +404,8 @@ export interface BatchJobResponse {
   items: BatchItemState[];
 }
 export interface ReviseScriptPayload {
+  script_id?: string;
+  job_id?: string;
   title: string;
   body: string;
   instruction: string;
@@ -481,6 +489,7 @@ export interface BackendCriticReport {
   rewrite_instructions: string[];
 }
 export interface StoredScriptRecordPayload extends HistoryScript {
+  sourceJobId?: string;
   costCny?: number | null;
   topic?: string;
   countries?: string[];
@@ -489,13 +498,12 @@ export interface StoredScriptRecordPayload extends HistoryScript {
   currentVersion?: number;
   versions?: { version: number; label: string; createdAt: string; paragraphs: ScriptParagraph[] }[];
   officialFindings?: OfficialFinding[];
-  criticScore?: number;
-  criticPassed?: boolean;
   modeUsed?: string;
   ownerKey?: string;
-  ownerName?: string;
 }
 interface ExportPayload {
+  script_id?: string;
+  job_id?: string;
   title: string;
   topic?: string;
   architecture_id?: string;
@@ -504,12 +512,19 @@ interface ExportPayload {
   official_findings?: OfficialFinding[];
 }
 
+let workspaceAccount = "";
+let pending = new AbortController();
+export function bindAccount(id: string) {
+  pending.abort();
+  pending = new AbortController();
+  workspaceAccount = id;
+}
 async function request(path: string, method = "GET", payload?: unknown) {
   let response: Response;
   try {
-    const operatorName = getStoredOperatorName();
+
     const headers = new Headers();
-    if (operatorName) headers.set("X-Operator-Name", encodeURIComponent(operatorName));
+    if (workspaceAccount) headers.set("X-Workspace-Account", workspaceAccount);
     let body: BodyInit | undefined;
     if (payload instanceof FormData) {
       body = payload;
@@ -518,7 +533,7 @@ async function request(path: string, method = "GET", payload?: unknown) {
       body = JSON.stringify(payload);
     }
     response = await fetch(API_BASE.replace(/\/$/, "") + path, {
-      method, cache: "no-store", credentials: 'same-origin', headers, body,
+      method, cache: "no-store", credentials: 'same-origin', headers, body, signal: pending.signal,
     });
   } catch {
     throw new Error("无法连接本地引擎，请检查后端是否已启动。");
@@ -580,8 +595,12 @@ export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<Rewri
 export const checkRedlinesApi = (title: string, body: string, style_pack_id?: string) =>
   json<BackendCriticReport>("/api/check-redlines", "POST", { title, body, style_pack_id });
 export const exportDocxBlob = async (payload: ExportPayload) => (await request("/api/export/docx", "POST", payload)).blob();
+export const fetchHistoryDetail = (id: string) => json<StoredScriptRecordPayload>("/api/history/" + encodeURIComponent(id));
 export const fetchHistory = () => json<StoredScriptRecordPayload[]>("/api/history");
-export const saveHistory = (record: StoredScriptRecordPayload) => json<StoredScriptRecordPayload>("/api/history", "POST", record);
+export const saveHistory = ({ sourceJobId, ...record }: StoredScriptRecordPayload) =>
+  json<StoredScriptRecordPayload>("/api/history" + (sourceJobId ? "?job_id=" + encodeURIComponent(sourceJobId) : ""), "POST", record);
+export const fetchMarkdown = async (id: string) =>
+  (await request("/api/history/" + encodeURIComponent(id) + "/markdown")).blob();
 export const deleteHistory = (id: string) => json<{ deleted: boolean }>("/api/history/" + encodeURIComponent(id), "DELETE");
 
 export function triggerBlobDownload(blob: Blob, filename: string) {
@@ -769,6 +788,9 @@ export interface SandboxComparisonResult {
   cost_usage?: CostUsage;
 }
 export interface RuleExtractPayload {
+  job_id?: string;
+  script_id?: string;
+  ip_profile_id?: string;
   source_mode: RuleSourceMode;
   topic: string;
   original_title: string;
@@ -804,6 +826,9 @@ export interface RuleExtractionResult {
   model_used: string;
 }
 export interface RuleSandboxRerunPayload {
+  job_id?: string;
+  script_id?: string;
+  ip_profile_id?: string;
   topic: string;
   target_countries?: string[];
   target_schools?: string[];
@@ -839,6 +864,11 @@ export interface RuleProposalRecord {
   sandbox_result?: SandboxComparisonResult | null;
 }
 export interface RuleProposalSubmitPayload {
+  architecture_id?: string;
+  style_pack_id?: string;
+  job_id?: string;
+  script_id?: string;
+  ip_profile_id?: string;
   source_mode: RuleSourceMode;
   source_topic: string;
   original_title: string;
@@ -864,7 +894,6 @@ export interface RuleVersionItem {
   ban_words_count: number;
 }
 
-export const loginAdmin = (passcode: string) => json<AuthMeResponse>('/api/auth/admin-login', 'POST', { passcode });
 export const switchToMember = () => json<AuthMeResponse>('/api/auth/switch-member', 'POST');
 export const loginMember = (username: string, password: string) =>
   json<AuthMeResponse>("/api/auth/member-login", "POST", { username, password });
@@ -939,13 +968,15 @@ export interface AdminMemberRuleSpace {
 export const removeBanWord = (list_name: BanListName, word: string) =>
   json<{ active_version: number; budget: RuleBudgetSummary }>("/api/rules/ban-words", "DELETE", { list_name, word });
 
-export const fetchMyRules = () => json<MyRulesResponse>("/api/rules/my");
-export const toggleMyRule = (ruleId: string, enabled: boolean) =>
-  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/" + encodeURIComponent(ruleId), "PATCH", { enabled });
-export const deleteMyRule = (ruleId: string) =>
-  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/" + encodeURIComponent(ruleId), "DELETE");
-export const removeMyBanWord = (list_name: BanListName, word: string) =>
-  json<{ ok: boolean; budget: MemberRuleBudget }>("/api/rules/my/ban-words", "DELETE", { list_name, word });
+const myRulesPath = (ip: string, suffix = "") =>
+  "/api/rules/my" + suffix + "?ip_profile_id=" + encodeURIComponent(ip);
+export const fetchMyRules = (ip = "general_creator") => json<MyRulesResponse>(myRulesPath(ip));
+export const toggleMyRule = (ruleId: string, enabled: boolean, ip: string) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>(myRulesPath(ip, "/" + encodeURIComponent(ruleId)), "PATCH", { enabled });
+export const deleteMyRule = (ruleId: string, ip: string) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>(myRulesPath(ip, "/" + encodeURIComponent(ruleId)), "DELETE");
+export const removeMyBanWord = (list_name: BanListName, word: string, ip: string) =>
+  json<{ ok: boolean; budget: MemberRuleBudget }>(myRulesPath(ip, "/ban-words"), "DELETE", { list_name, word });
 
 export const fetchAdminMemberRules = () => json<{ members: AdminMemberRuleSpace[] }>("/api/rules/admin/members");
 export const toggleAdminMemberRule = (operatorKey: string, ruleId: string, enabled: boolean) =>
@@ -1106,6 +1137,8 @@ export interface IndustryPreset {
   sample_topics: string[];
 }
 export interface IPProfile {
+  can_use?: boolean;
+  can_edit?: boolean;
   profile_id: string;
   owner_key: string;
   is_builtin: boolean;

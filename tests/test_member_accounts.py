@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from team_client import sign_in
 
 from app.server import create_app
 
@@ -20,6 +21,7 @@ def clients():
     try:
         app = create_app(root / "history.json", root / "kb", root / "audit.json", root / "accounts.json")
         with TestClient(app) as admin, TestClient(app, client=(MEMBER_IP, 41001)) as member:
+            sign_in(admin)
             yield admin, member
     finally:
         shutil.rmtree(root)
@@ -38,14 +40,14 @@ def test_admin_member_crud_and_member_403_guard(clients):
     assert created["username"] == created["display_name"] == "Writer"
     assert created["enabled"] is True
     path = f"{MEMBERS}/{created['id']}"
-    assert checked(admin.get(MEMBERS))["members"] == [created]
+    assert [x for x in checked(admin.get(MEMBERS))["members"] if x["username"] != "testadmin"] == [created]
     checked(admin.post(MEMBERS, json={**payload, "username": "writer"}), 400)
 
     checked(member.post(LOGIN, json=payload))
     for response in (member.get(MEMBERS), member.post(MEMBERS, json=payload),
                      member.put(path, json={"enabled": False}), member.delete(path)):
         assert checked(response, 403)["detail"] == "仅管理员可管理成员账号"
-    assert checked(admin.get(MEMBERS))["members"] == [created]
+    assert [x for x in checked(admin.get(MEMBERS))["members"] if x["username"] != "testadmin"] == [created]
 
     updated = checked(admin.put(path, json={"display_name": " 林老师 ", "password": "new-pass"}))
     assert updated["display_name"] == "林老师"
@@ -53,7 +55,7 @@ def test_admin_member_crud_and_member_403_guard(clients):
     for enabled in (False, True):
         assert checked(admin.put(path, json={"enabled": enabled}))["enabled"] is enabled
     assert checked(admin.delete(path)) == {"deleted": True, "id": created["id"]}
-    assert checked(admin.get(MEMBERS))["members"] == []
+    assert [x for x in checked(admin.get(MEMBERS))["members"] if x["username"] != "testadmin"] == []
     checked(admin.put(path, json={"enabled": True}), 404)
     checked(admin.delete(path), 404)
 
@@ -62,7 +64,7 @@ def test_member_login_audit_binding_and_invalidation_on_password_reset_or_disabl
     admin, member = clients
     credentials = {"username": "editor", "password": "first-password"}
     name = "林晓"
-    assert checked(member.get("/api/health"))["member_login_required"] is False
+    assert checked(member.get("/api/health"))["member_login_required"] is True
     created = checked(admin.post(MEMBERS, json={**credentials, "display_name": name}))
     path = f"{MEMBERS}/{created['id']}"
     assert checked(member.get("/api/health"))["member_login_required"] is True
@@ -70,8 +72,8 @@ def test_member_login_audit_binding_and_invalidation_on_password_reset_or_disabl
     assert denied["detail"] == "账号或密码错误，或账号已停用"
     login = member.post(LOGIN, json={**credentials, "username": " EDITOR "})
     assert checked(login)["authenticated_member"] is True
-    assert login.cookies.get("link_member_session")
-    assert any(header.startswith("link_member_session=") and "httponly" in header.lower()
+    assert login.cookies.get("link_workspace_session_v2")
+    assert any(header.startswith("link_workspace_session_v2=") and "httponly" in header.lower()
                for header in login.headers.get_list("set-cookie"))
 
     member.headers.update({"X-Operator-Name": "different-name"})
@@ -115,8 +117,8 @@ def test_promote_member_to_admin_and_demote_invalidates_session(clients):
 
     assert checked(admin.put(path, json={"role": "member"}))["role"] == "member"
     assert checked(member.get("/api/health"))["authenticated_member"] is False
-    checked(member.get("/api/audit/logs"), 403)
-    checked(member.get(MEMBERS), 403)
+    checked(member.get("/api/audit/logs"), 401)
+    checked(member.get(MEMBERS), 401)
     login = checked(member.post(LOGIN, json=credentials))
     assert login["role"] == "member" and login["is_admin"] is False
     checked(member.get("/api/audit/logs"), 403)

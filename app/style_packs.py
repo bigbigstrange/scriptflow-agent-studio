@@ -19,6 +19,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+PUBLIC_PACKS = frozenset({"xiaolin", "bubugao", "yuanzhongxiaoxu"})
 DEFAULT_STYLE_PACK_ID = "xiaolin"
 DEFAULT_STYLE_PACKS_DIR: Path = Path(__file__).resolve().parents[1] / "style_packs"
 REQUIRED_PACK_FILES = (
@@ -322,7 +323,8 @@ def load_style_pack_from_dir(pack_dir: Path) -> StylePack:
 class StylePackRegistry:
     """线程安全、基于文件 mtime 自动热加载的博主风格包注册表。"""
 
-    def __init__(self, packs_dir: Path | None = None):
+    def __init__(self, packs_dir: Path | None = None, *, include_public: bool = False):
+        self.include_public = include_public
         env_dir = os.getenv("SCRIPTGEN_STYLE_PACKS_DIR", "").strip()
         self.packs_dir = packs_dir or (Path(env_dir) if env_dir else DEFAULT_STYLE_PACKS_DIR)
         self._lock = RLock()
@@ -339,9 +341,11 @@ class StylePackRegistry:
 
     def _scan_locked(self) -> dict[str, StylePack]:
         loaded: dict[str, StylePack] = {}
-        if not self.packs_dir.is_dir():
-            return loaded
-        for sub in sorted(self.packs_dir.iterdir()):
+        dirs = sorted(self.packs_dir.iterdir()) if self.packs_dir.is_dir() else []
+        if self.include_public:
+            dirs = [p for p in dirs if p.name not in PUBLIC_PACKS]
+            dirs.extend(DEFAULT_STYLE_PACKS_DIR / name for name in PUBLIC_PACKS)
+        for sub in dirs:
             if not sub.is_dir() or sub.name.startswith("."):
                 continue
             sig = self._dir_signature(sub)

@@ -18,6 +18,8 @@ const BAN_LIST_LABELS: Record<BanListName, string> = {
 };
 
 export interface MyRulesDrawerProps {
+  ipId: string;
+  ipName: string;
   open: boolean;
   onClose: () => void;
   onNotify?: (message: string) => void;
@@ -25,7 +27,7 @@ export interface MyRulesDrawerProps {
 }
 
 export function MyRulesDrawer({
-  open,
+  ipId, ipName, open,
   onClose,
   onNotify,
   onRulesChanged,
@@ -40,14 +42,14 @@ export function MyRulesDrawer({
     setLoading(true);
     setError("");
     try {
-      const res = await fetchMyRules();
+      const res = await fetchMyRules(ipId);
       setData(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载我的规则失败");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [ipId]);
 
   useEffect(() => {
     const node = dialogRef.current;
@@ -116,7 +118,7 @@ export function MyRulesDrawer({
               </span>
             )}
           </div>
-          <p className="wb-rule-drawer-sub">仅对你自己写稿生效，其他成员不可见</p>
+          <p className="wb-rule-drawer-sub">仅对你使用「{ipName}」生效，团队管理员可查看</p>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
@@ -168,7 +170,7 @@ export function MyRulesDrawer({
                         onClick={() =>
                           void runAction(
                             `toggle:${rule.id}`,
-                            () => toggleMyRule(rule.id, !rule.enabled),
+                            () => toggleMyRule(rule.id, !rule.enabled, ipId),
                             rule.enabled ? "已停用该条规则" : "已重新启用该条规则",
                           )
                         }
@@ -181,7 +183,7 @@ export function MyRulesDrawer({
                         disabled={busyId !== null}
                         onClick={() => {
                           if (window.confirm("确认删除这条个人规则？")) {
-                            void runAction(`del:${rule.id}`, () => deleteMyRule(rule.id), "已删除该条规则");
+                            void runAction(`del:${rule.id}`, () => deleteMyRule(rule.id, ipId), "已删除该条规则");
                           }
                         }}
                       >
@@ -194,7 +196,7 @@ export function MyRulesDrawer({
             </div>
           ) : (
             <div className="wb-empty" style={{ padding: "18px 8px" }}>
-              还没有沉淀个人规则，成稿后可通过「批注」或「微调」自动沉淀。
+              还没有沉淀个人规则，成稿后可通过「批注」或「微调」确认保存。
             </div>
           )}
         </section>
@@ -221,7 +223,7 @@ export function MyRulesDrawer({
                           onClick={() =>
                             void runAction(
                               `ban:${listName}:${word}`,
-                              () => removeMyBanWord(listName, word),
+                              () => removeMyBanWord(listName, word, ipId),
                               `已移除「${word}」`,
                             )
                           }

@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app.assets_loader import load_knowledge_base
 from app.pipeline.cost_tracker import UsageTracker

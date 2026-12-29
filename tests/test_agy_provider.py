@@ -5,7 +5,7 @@ import subprocess
 import time
 
 import pytest
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app import server
 from app.assets_loader import load_knowledge_base
@@ -94,7 +94,7 @@ def test_agy_provider_reuses_conversation_across_outline_and_draft(example, monk
     assert DEFAULT_AGY_MODEL in recorded_cmds[0]
 
 
-def test_server_batch_multi_architecture_and_revise_script(example, monkeypatch):
+def test_server_batch_multi_architecture_and_revise_script(example, monkeypatch, tmp_path):
     _, request, _, router, outline, draft = example
     monkeypatch.setenv("LLM_PROVIDER", "agy")
     monkeypatch.setenv("AGY_MODEL", DEFAULT_AGY_MODEL)
@@ -128,7 +128,7 @@ def test_server_batch_multi_architecture_and_revise_script(example, monkeypatch)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    with TestClient(server.create_app()) as client:
+    with TestClient(server.create_app(accounts_path=tmp_path / "accounts.json")) as client:
         health = client.get("/api/health").json()
         assert health["llm_provider"] == "agy"
         assert health["active_model"] == DEFAULT_AGY_MODEL

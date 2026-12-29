@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from docx import Document
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app.assets_loader import load_knowledge_base
 from app.history_store import HistoryStore
@@ -158,7 +158,7 @@ def test_api_style_packs_and_multi_creator_batch_generation(tmp_path: Path):
         "/api/generate-batch",
         json={"topic": "英国留学", "style_pack_id": "does_not_exist", "architecture_ids": ["onion_four_layers"], "mode": "mock"},
     )
-    assert bad_pack.status_code == 400
+    assert bad_pack.status_code == 404
 
     bad_arch = client.post(
         "/api/generate-batch",
@@ -183,10 +183,12 @@ def test_api_check_redlines_and_export_docx_with_style_pack(tmp_path: Path):
     assert not report["passed"]
     assert any(v["code"] == "STYLE_PACK_IDENTITY_LEAK" for v in report["violations"])
 
+    assert client.post("/api/history", json={"id": "docx", "title": "双非逆袭UCL复盘",
+                                             "stylePackId": "bubugao"}).status_code == 200
     docx_resp = client.post(
         "/api/export/docx",
         json={
-            "title": "双非逆袭UCL复盘",
+            "script_id": "docx", "title": "双非逆袭UCL复盘",
             "topic": "低GPA如何冲英国G5",
             "architecture_id": "scene_freeze_reversal",
             "style_pack_id": "bubugao",

@@ -5,14 +5,14 @@ from uuid import UUID, uuid4
 import pytest
 from docx import Document
 from docx.shared import Pt
-from fastapi.testclient import TestClient
+from team_client import SignedClient as TestClient
 
 from app.pipeline.engine import ScriptPipelineEngine
 from app.server import create_app
 
 
 TOPIC = {"topic": "英国925镑留学生税", "target_countries": ["UK"],
-         "target_schools": ["manchester"], "mode": "mock"}
+         "target_schools": ["manchester"], "mode": "mock", "ip_profile_id": "study_abroad_liying"}
 PARAGRAPHS = [
     {"id": "p1", "label": "开头", "text": "  925镑，谁来付？\n先把这笔账算清。", "locked": True},
     {"id": "p2", "label": "拆解", "text": "综上所述，学校要核对账单。", "locked": False},
@@ -64,7 +64,7 @@ def test_health_and_meta_return_real_9_countries_and_61_schools(client):
     assert any(s["id"] == "manchester" for s in schools)
     assert len(meta["architectures"]) == 5
     assert len(meta["hooks"]) == 7 and len(meta["bridges"]) == 6
-    assert meta["cases_count"] == health["cases_count"] == 12
+    assert meta["cases_count"] == health["cases_count"] == 0
     assert meta["lead_magnets"] and "综上所述" in meta["redline_banned_words"]
 
 
@@ -130,7 +130,9 @@ def test_check_redlines_passes_clean_v1_and_vetoes_ai_and_xhs_banned_words(clien
 
 
 def test_export_docx_returns_valid_teleprompter_word_binary(client):
+    post(client, "/api/history", {"id": "word", "title": TOPIC["topic"], "paragraphs": PARAGRAPHS})
     response = client.post("/api/export/docx", json={
+        "script_id": "word",
         "title": TOPIC["topic"], "paragraphs": PARAGRAPHS,
         "official_findings": [{"domain": "gov.uk", "url": "https://www.gov.uk/", "summary": "核验样例"}],
     })
@@ -150,11 +152,7 @@ def test_export_docx_returns_valid_teleprompter_word_binary(client):
 
 def test_history_crud_and_version_increment_persistence(client, history_path):
     url = "/api/history"
-    seed, = client.get(url).json()
-    assert seed["id"] == "seed-uk-925-v1"
-    assert seed["versions"][0]["paragraphs"] == seed["paragraphs"]
-    assert seed["officialFindings"][0]["domain"] == "gov.uk"
-    assert seed["ipProfileId"] == ""
+    assert client.get(url).json() == []
     record = {"id": "sample", "title": "测试", "paragraphs": PARAGRAPHS, "ipProfileId": "general_creator"}
     saved = post(client, url, record)
     assert saved["ipProfileId"] == "general_creator"
@@ -171,7 +169,7 @@ def test_history_crud_and_version_increment_persistence(client, history_path):
     )) as reopened:
         assert reopened.get(url).json()[0] == updated
         assert reopened.delete(f"{url}/sample").status_code == 200
-    assert [s["id"] for s in client.get(url).json()] == [seed["id"]]
+    assert [s["id"] for s in client.get(url).json()] == []
 
 
 def test_live_mode_without_api_key_returns_400(client, monkeypatch):

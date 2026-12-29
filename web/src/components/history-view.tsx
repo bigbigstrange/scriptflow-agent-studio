@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchMarkdown } from "@/lib/api-client";
+
 import { Ellipsis, FileText, Download, Trash2, ArrowRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ARCHITECTURES, COUNTRIES_AND_SCHOOLS, type HistoryScript } from "@/data/preview-data";
@@ -52,7 +54,8 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
       || (script.stylePackName ? script.stylePackName.split("｜")[0].trim() : "")
       || (packId === "xiaolin" ? "小Lin说" : packId);
     return {
-      script, body, score: report.overallScore, statusLabel: report.passed ? "表达通过" : "待优化",
+      script, body, score: script.canEdit === false ? script.criticScore : report.overallScore,
+      statusLabel: (script.canEdit === false ? script.criticPassed : report.passed) ? "表达通过" : "待优化",
       stylePackId: packId,
       stylePackLabel,
       country: COUNTRIES_AND_SCHOOLS.find(c => c.id === script.country)?.name || script.country || "—",
@@ -68,9 +71,14 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
     [row.script.title, row.country, row.stylePackLabel, row.architecture, row.body].some(value => value.toLowerCase().includes(query))
   );
 
-  function exportMarkdown(script: HistoryScript) {
-    const markdown = ["# " + script.title, ...script.paragraphs.map(p => "## " + p.label + "\n\n" + p.text)].join("\n\n");
-    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+  async function exportMarkdown(script: HistoryScript) {
+    let url: string;
+    try {
+      url = URL.createObjectURL(await fetchMarkdown(script.id));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "导出失败");
+      return;
+    }
     const link = document.createElement("a");
     link.href = url;
     link.download = (script.title.trim() || "留学文稿").replace(/[<>:"/\\|?*]/g, "_") + ".md";
@@ -124,9 +132,9 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
             </span>
             <small data-passed={statusLabel === "表达通过"}>{statusLabel} · {score} 分</small>
             <time dateTime={script.updatedAt}>{script.updatedAt.includes("T") ? new Date(script.updatedAt).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : script.updatedAt}</time>
-            <span className="studio-continue">继续编辑 <ArrowRight size={15} /></span>
+            <span className="studio-continue">{script.canEdit === false ? "只读查看" : "继续编辑"} <ArrowRight size={15} /></span>
           </button>
-          <details className="studio-more" name="history-menu" onBlur={e => {
+          {script.canEdit === false || script.canExport === false ? <span /> : <details className="studio-more" name="history-menu" onBlur={e => {
             if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false;
           }}>
             <summary aria-label={"更多操作 · " + script.title}><Ellipsis size={18} /></summary>
@@ -136,7 +144,7 @@ export function HistoryView({ scripts, profiles, stylePacks = [], onNew, onEdit,
                 if (window.confirm("确定永久删除《" + script.title + "》？删除后无法恢复。")) void onDelete(script);
               }}><Trash2 size={15} />删除文稿</button>}
             </div>
-          </details>
+          </details>}
         </article>
       )}
       {!rows.length && <div className="wb-empty">

@@ -13,13 +13,14 @@ from threading import RLock
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 AccountRole = Literal["admin", "member"]
 
 
 class MemberAccountPublic(BaseModel):
     id: str
+    team_id: str = Field(default="", pattern=r"^[a-z0-9_-]{0,64}$")
     username: str
     display_name: str
     role: AccountRole = "member"
@@ -32,7 +33,11 @@ class MemberAccount(MemberAccountPublic):
     password_hash: str
 
     def public(self) -> MemberAccountPublic:
-        return MemberAccountPublic(**self.model_dump(exclude={"password_hash"}))
+        # 旧账号没有团队凭据，进入各自独立的待认领空间。不会自动获取任何旧资料。
+        result = MemberAccountPublic(**self.model_dump(exclude={"password_hash"}))
+        if not result.team_id:
+            result.team_id = "pending-" + self.id
+        return result
 
 
 def hash_password(password: str) -> str:
@@ -120,12 +125,12 @@ class AccountStore:
             return next((r.public() for r in self._read() if r.id == account_id), None)
 
     def create_account(self, username: str, display_name: str, password: str,
-                       enabled: bool = True, role: AccountRole = "member") -> MemberAccountPublic:
+                       enabled: bool = True, role: AccountRole = "member", *, team_id: str = "default") -> MemberAccountPublic:
         with self._lock:
             records = self._read()
             now = datetime.now(timezone.utc).isoformat()
             account = MemberAccount(
-                id=uuid4().hex, username=self._username(username, records),
+                id=uuid4().hex, team_id=team_id, username=self._username(username, records),
                 display_name=self._display_name(display_name), password_hash=self._password_hash(password),
                 enabled=enabled, role=role, created_at=now, updated_at=now,
             )

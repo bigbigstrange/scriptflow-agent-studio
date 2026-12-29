@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from team_client import login_headers
 
 from app.pipeline.writing_rules import check_python_writing_rules, select_prompt_rules
 from app.rule_store import (
@@ -20,8 +21,7 @@ from app.rule_store import (
 from app.server import create_app
 
 
-ADMIN = {"Host": "127.0.0.1:8000"}
-MEMBER = {"Host": "192.168.61.50:3088", "X-Real-Client-IP": "192.168.61.88", "X-Operator-Name": "%E5%B0%8F%E7%8E%8B"}
+ADMIN, MEMBER = {}, {}
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, Path]:
@@ -33,6 +33,8 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, Path]:
         rules_path=rules_path,
         proposals_path=tmp_path / "proposals.json",
     )
+    MEMBER.update(login_headers(app, "member", display="小王"))
+    ADMIN.update(login_headers(app, "testadmin", "admin", "管理员"))
     return TestClient(app), rules_path
 
 

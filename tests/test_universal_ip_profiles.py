@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from team_client import login_headers
 
 from app.assets_loader import load_knowledge_base
 from app.ip_profile_store import GENERAL_IP_PROFILE_ID, STUDY_ABROAD_IP_PROFILE_ID
@@ -16,9 +17,7 @@ from app.pipeline.researcher import LiveOfficialResearcher, MockLiveSearchBacken
 from app.server import create_app
 from app.style_packs import StylePackRegistry
 
-MEMBER_A_HEADERS = {"X-Real-Client-Ip": "192.168.1.91", "X-Operator-Name": "alice"}
-MEMBER_B_HEADERS = {"X-Real-Client-Ip": "192.168.1.92", "X-Operator-Name": "bob"}
-ADMIN_HEADERS = {"X-Real-Client-Ip": "127.0.0.1", "X-Operator-Name": "admin_test"}
+MEMBER_A_HEADERS, MEMBER_B_HEADERS, ADMIN_HEADERS = {}, {}, {}
 
 
 def _make_client(tmp_path: Path) -> TestClient:
@@ -40,6 +39,9 @@ def _make_client(tmp_path: Path) -> TestClient:
         asr_cache_dir=tmp_path / "asr_cache",
         ip_profiles_path=tmp_path / "ip_profiles.json",
     )
+    MEMBER_A_HEADERS.update(login_headers(api, "alice"))
+    MEMBER_B_HEADERS.update(login_headers(api, "bob"))
+    ADMIN_HEADERS.update(login_headers(api, "testadmin", "admin"))
     return TestClient(api)
 
 
@@ -174,7 +176,7 @@ def test_batch_generate_with_general_ip_avoids_study_abroad_content(tmp_path: Pa
     deadline = time.monotonic() + 10
     while job["status"] == "running" and time.monotonic() < deadline:
         time.sleep(0.05)
-        job = client.get(f"/api/generate-batch/{job['job_id']}").json()
+        job = client.get(f"/api/generate-batch/{job['job_id']}", headers=MEMBER_A_HEADERS).json()
 
     assert job["status"] == "done", job
     script = job["items"][0]["script"]

@@ -35,6 +35,7 @@ import "@/styles/workbench.css";
 
 interface CreateStudioProps {
   accountKey: string;
+  onCurrentIp: (id: string) => void;
   onProfiles: (names: Record<string, string>) => void;
   canLeave: { current: () => boolean };
   loadedScript?: StoredScriptRecordPayload | null;
@@ -59,6 +60,7 @@ interface CreateStudioProps {
 }
 
 interface EditableDoc {
+  jobId?: string;
   id: string;
   architectureId: string;
   architectureName: string;
@@ -229,22 +231,6 @@ function recommend(topic: string, audience: string[], preset?: PresetTopic) {
   return "onion_four_layers";
 }
 
-function downloadRtf(title: string, body: string) {
-  const rtfText = (value: string) => value.replace(/[\\{}]|[^\x20-\x7e]/g, char => {
-    if (char === "\n") return "\\line ";
-    if ("\\{}".includes(char)) return "\\" + char;
-    const code = char.charCodeAt(0);
-    return "\\u" + (code > 32767 ? code - 65536 : code) + "?";
-  });
-  const rtf = "{\\rtf1\\ansi\\uc1\\fs36 " + [title, body].map(rtfText).join("\\par\\par ") + "}";
-  const url = URL.createObjectURL(new Blob([rtf], { type: "application/rtf" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = (title.trim() || "留学口播稿").replace(/[<>:"/\\|?*]/g, "_") + ".rtf";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function CreateStudio(props: CreateStudioProps) {
   const { loadedScript, resetSignal } = props;
   const [session, setSession] = useState({ loadedScript, resetSignal, seed: loadedScript, serial: 0 });
@@ -375,7 +361,7 @@ const FALLBACK_INDUSTRIES: IndustryPreset[] = [
 ];
 
 function StudioSession({
-  accountKey, onProfiles, canLeave, resetSignal, loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+  accountKey, onCurrentIp, onProfiles, canLeave, resetSignal, loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
   countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
   dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
@@ -429,7 +415,7 @@ function StudioSession({
       .then(res => {
         if (!active) return;
         if (res.profiles?.length) {
-          setIpProfiles(res.profiles);
+          setIpProfiles(res.profiles.filter(ip => ip.can_use !== false));
           const mode = res.profiles.find(ip => ip.profile_id === ipProfileId)?.default_traffic_mode;
           if (mode && !trafficChosen.current) setTrafficMode(mode);
         }
@@ -626,6 +612,7 @@ function StudioSession({
             if (item.status === "done" && item.script && !next[item.architecture_id]) {
               next[item.architecture_id] = {
                 id: createClientId(),
+                jobId: job.job_id,
                 architectureId: item.script.architecture_id,
                 architectureName: item.script.architecture_name,
                 stylePackId: item.script.style_pack_id || job.style_pack_id || stylePackId,
@@ -870,6 +857,8 @@ function StudioSession({
   const docAudience = source?.target_audience ?? loadedScript?.audience ?? "";
   const docIpId = source?.ip_profile_id || loadedScript?.ipProfileId || legacyIp;
   const docIp = ipProfiles.find(ip => ip.profile_id === docIpId);
+  const rulesIp = step === 2 && docIpId ? docIpId : ipProfileId;
+  useEffect(() => { onCurrentIp(rulesIp); }, [rulesIp, onCurrentIp]);
   const saving = Boolean(savingId);
   const busy = submitting || Boolean(jobId) || saving || revising || extractingRule;
   const comparing = ruleWorkspaceMode === "direct_edit";
@@ -943,6 +932,9 @@ function StudioSession({
     setExtractingRule(true);
     try {
       const result = await extractRuleProposal({
+        script_id: loadedScript?.id === activeDoc.id ? activeDoc.id : undefined,
+        job_id: activeDoc.jobId,
+        ip_profile_id: docIpId || undefined,
         source_mode: modeType,
         topic: docTopic || activeDoc.title,
         original_title: activeDoc.title,
@@ -992,6 +984,8 @@ function StudioSession({
         return;
       }
       const res = await reviseScript({
+        script_id: loadedScript?.id === activeDoc.id ? activeDoc.id : undefined,
+        job_id: activeDoc.jobId,
         title: activeDoc.title,
         body: activeDoc.body,
         instruction,
@@ -1041,6 +1035,7 @@ function StudioSession({
       const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig);
       const record: StoredScriptRecordPayload = {
         id: activeDoc.id,
+        sourceJobId: activeDoc.jobId,
         title: activeDoc.title.trim() || docTopic || "未命名口播稿",
         topic: docTopic || activeDoc.title.trim(),
         ipProfileId: source?.ip_profile_id || loadedScript?.ipProfileId || confirmedIp,
@@ -1079,12 +1074,14 @@ function StudioSession({
   async function handleExportWord() {
     if (!activeDoc || exporting) return;
     if (!apiConnected) {
-      downloadRtf(activeDoc.title, activeDoc.body);
+      onNotify?.("请恢复连接后再导出");
       return;
     }
     setExporting(true);
     try {
       const blob = await exportDocxBlob({
+        script_id: loadedScript?.id === activeDoc.id ? activeDoc.id : undefined,
+        job_id: activeDoc.jobId,
         title: activeDoc.title.trim() || "口播稿",
         topic: docTopic,
         architecture_id: activeDoc.architectureId,
@@ -1134,6 +1131,7 @@ function StudioSession({
       </header>
       {homeMode === "disassemble" ? (
         <DisassemblyStudioView
+          accountId={accountKey.split("/")[1]}
           embedded
           stylePacks={availableStylePacks}
           apiMode={apiMode}
@@ -1158,7 +1156,7 @@ function StudioSession({
               {ipProfiles.map(ip => <option key={ip.profile_id} value={ip.profile_id}>{ip.name}</option>)}
             </select>
           </label>
-          {validIp && !activeIpProfile.is_builtin && <button aria-label="编辑 IP" onClick={() => { setEditingIp(activeIpProfile); setIpModalOpen(true); }}><Pencil size={14} /></button>}
+          {validIp && !activeIpProfile.is_builtin && activeIpProfile.can_edit !== false && <button aria-label="编辑 IP" onClick={() => { setEditingIp(activeIpProfile); setIpModalOpen(true); }}><Pencil size={14} /></button>}
           <button onClick={() => { setEditingIp(null); setIpModalOpen(true); }}><Plus size={15} />新建 IP</button>
           {undoTopic && <button className="studio-undo" onClick={() => restoreTopic(undoTopic)}><RotateCcw size={14} />撤销换题</button>}
         </div>
@@ -1641,6 +1639,8 @@ function StudioSession({
       }} />}
     {activeExtraction && activeDoc && (
       <RuleProposalModal
+        sourceRef={{ script_id: loadedScript?.id === activeDoc.id ? activeDoc.id : undefined,
+          job_id: activeDoc.jobId, ip_profile_id: docIpId || undefined, style_pack_id: activeDocPack.pack_id }}
         extraction={activeExtraction}
         topic={docTopic || activeDoc.title}
         originalTitle={activeDoc.title}

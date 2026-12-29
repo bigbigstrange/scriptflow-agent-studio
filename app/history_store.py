@@ -44,6 +44,10 @@ class StoredScriptRecord(BaseModel):
     stylePackId: str = "xiaolin"
     stylePackName: str = ""
     ipProfileId: str = ""
+    ipAccessVersion: int = 0
+    evidenceVersion: str = ""
+    canEdit: bool = False
+    canExport: bool = False
     tenantId: str = "default"
     industryId: str = "study_abroad"
     updatedAt: str = ""
@@ -124,6 +128,26 @@ class HistoryStore:
     def get_script(self, script_id: str) -> StoredScriptRecord | None:
         with self._lock:
             return next((r for r in self._read() if r.id == script_id), None)
+
+    def save_owned(self, record: StoredScriptRecord, owner: str, name: str, team: str) -> StoredScriptRecord:
+        # 归属校验和落盘在同一临界区，防止两个首次保存并发抢占相同 ID。
+        with self._lock:
+            existing = self.get_script(record.id)
+            if existing and (existing.ownerKey != owner or existing.tenantId != team):
+                raise PermissionError
+            return self.upsert_script(record.model_copy(update={
+                "ownerKey": owner, "ownerName": name, "tenantId": team,
+                "canEdit": False, "canExport": False,
+            }))
+
+    def delete_owned(self, script_id: str, owner: str, team: str) -> bool:
+        with self._lock:
+            existing = self.get_script(script_id)
+            if not existing:
+                return False
+            if existing.ownerKey != owner or existing.tenantId != team:
+                raise PermissionError
+            return self.delete_script(script_id)
 
     def upsert_script(self, record: StoredScriptRecord,
                       version_label: str | None = None) -> StoredScriptRecord:

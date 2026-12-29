@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from team_client import sign_in
 
 from app.hot_news import CompositeHotNewsFetcher, HotNewsItem, HotNewsStore
 from app.pipeline.writing_rules import select_prompt_rules
@@ -80,6 +81,7 @@ def test_rbac_kb_history_and_member_rule_isolation(tmp_path: Path):
     )
 
     with TestClient(app) as admin_client:
+        sign_in(admin_client)
         # 管理员创建两位普通成员 Alice 和 Bob
         r_a = admin_client.post(
             "/api/admin/members",
@@ -96,6 +98,8 @@ def test_rbac_kb_history_and_member_rule_isolation(tmp_path: Path):
         assert admin_client.get("/api/kb/categories").status_code == 200
 
     with TestClient(app) as alice, TestClient(app) as bob, TestClient(app) as admin:
+        sign_in(admin)
+        alice_id, bob_id = r_a.json()["id"], r_b.json()["id"]
         h_alice = _lan_headers("192.168.61.101")
         h_bob = _lan_headers("192.168.61.102")
 
@@ -118,7 +122,7 @@ def test_rbac_kb_history_and_member_rule_isolation(tmp_path: Path):
             },
         )
         assert s_alice.status_code == 200
-        assert s_alice.json()["ownerKey"] == "alice"
+        assert s_alice.json()["ownerKey"] == alice_id
 
         s_bob = bob.post(
             "/api/history",
@@ -189,22 +193,22 @@ def test_rbac_kb_history_and_member_rule_isolation(tmp_path: Path):
 
         # 写稿规则路由验证：仅爱丽丝生效，鲍勃完全不受影响
         bundle = DynamicRuleStore(tmp_path / "rules.json").load()
-        selected_alice = select_prompt_rules(bundle, country_codes=["UK"], operator_key="alice")
-        selected_bob = select_prompt_rules(bundle, country_codes=["UK"], operator_key="bob")
+        selected_alice = select_prompt_rules(bundle, country_codes=["UK"], operator_key=alice_id)
+        selected_bob = select_prompt_rules(bundle, country_codes=["UK"], operator_key=bob_id)
         assert any("爱丽丝专属铁律" in line for line in selected_alice["l3_lines"])
         assert not any("爱丽丝专属铁律" in line for line in selected_bob["l3_lines"])
 
-        # 4. 管理员能看见全部成员的规则，并可一键提升为全站全局规则
+        # 4. 管理员可以查看，未经提交不得提升成员规则
         admin_members = admin.get("/api/rules/admin/members").json()["members"]
         assert len(admin_members) == 1
-        assert admin_members[0]["operator_key"] == "alice"
+        assert admin_members[0]["operator_key"] == alice_id
         rule_id = admin_members[0]["rules"][0]["id"]
 
         before_global_count = len(admin.get("/api/rules/active").json()["l1_global_rules"])
-        prom = admin.post(f"/api/rules/admin/members/alice/rules/{rule_id}/promote")
-        assert prom.status_code == 200
+        prom = admin.post(f"/api/rules/admin/members/{alice_id}/rules/{rule_id}/promote")
+        assert prom.status_code == 403
         after_global_count = len(admin.get("/api/rules/active").json()["l1_global_rules"])
-        assert after_global_count == before_global_count + 1
+        assert after_global_count == before_global_count
 
         # 爱丽丝可以启停与删除自己的规则
         assert alice.patch(f"/api/rules/my/{rule_id}", headers=h_alice, json={"enabled": False}).status_code == 200

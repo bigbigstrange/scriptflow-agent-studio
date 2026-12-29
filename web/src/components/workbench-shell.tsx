@@ -337,10 +337,10 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
                 setAccount(false);
                 onOpenAccountSwitch();
               }}>切换账号</button>}
-              {isAdmin && onSwitchToMember && <button className="wb-nav-btn" onClick={() => {
+              {onSwitchToMember && <button className="wb-nav-btn" onClick={() => {
                 setAccount(false);
                 void onSwitchToMember();
-              }}>切回成员账号</button>}
+              }}>退出登录</button>}
               <button className="wb-nav-btn" onClick={() => { setAccount(false); accountButton.current?.focus(); }}>收起菜单<ArrowRight size={14} /></button>
             </div>}
           </div>
