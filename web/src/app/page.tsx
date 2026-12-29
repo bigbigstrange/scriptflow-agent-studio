@@ -16,8 +16,13 @@ import { deleteHistory, fetchHealth, fetchHistory, fetchKbCategories, fetchMeta,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta } from "@/lib/api-client";
 import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
-  ARCHITECTURES, INITIAL_HISTORY_SCRIPTS, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
+  ARCHITECTURES, KNOWLEDGE_BASE_CATEGORIES, type Architecture, type Country, type HistoryScript,
 } from "@/data/preview-data";
+
+function identity(health: Pick<HealthResponse, "username" | "is_admin">) {
+  if (health.username) return (health.is_admin ? "admin/" : "member/") + health.username;
+  return health.is_admin ? "local-admin" : "";
+}
 
 export default function WorkbenchPage() {
   const [isAdmin, setIsAdmin] = useState(false);
@@ -37,7 +42,9 @@ export default function WorkbenchPage() {
   const [memberLoginPass, setMemberLoginPass] = useState("");
   const [memberLoginError, setMemberLoginError] = useState("");
   const [authChecked, setAuthChecked] = useState(false);
-  const mustLogIn = !isAdmin && memberLoginRequired && !authenticatedMember;
+  const [accountKey, setAccountKey] = useState("");
+  const accountRef = useRef<string | null>(null);
+  const mustLogIn = !isAdmin && memberLoginRequired && !authenticatedMember && !accountKey;
   const [adminPasscodeInput, setAdminPasscodeInput] = useState("");
   const [adminLoginError, setAdminLoginError] = useState("");
   const [switchingAccount, setSwitchingAccount] = useState(false);
@@ -55,13 +62,15 @@ export default function WorkbenchPage() {
   const currentPage = useRef(activePage);
   const historyRequest = useRef(0);
   const knowledgeRequest = useRef(0);
+  const epoch = useRef(0);
+  const [profileNames, setProfileNames] = useState<Record<string, string>>({});
+  const canLeaveStudio = useRef<() => boolean>(() => true);
   const [currentCreateStep, setCurrentCreateStep] = useState(0);
   const [activeKnowledgeCategoryId, setActiveKnowledgeCategoryId] = useState<string>();
   const [activeKnowledgeFile, setActiveKnowledgeFile] = useState<string>();
   const [kbOverview, setKbOverview] = useState<KBOverview | null>(null);
   const [knowledgeVisit, setKnowledgeVisit] = useState(0);
-  const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>(() =>
-    [...INITIAL_HISTORY_SCRIPTS].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+  const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>([]);
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   // 跨页面联动信号：由拆解工坊「去写稿」触发，带递增 serial 以便重复选中同一风格包时仍能生效
@@ -71,6 +80,32 @@ export default function WorkbenchPage() {
   const [toast, setToast] = useState<{ message: string } | null>(null);
 
   useEffect(() => { currentPage.current = activePage; }, [activePage]);
+
+  const changeIdentity = useCallback((key: string) => {
+    const initial = accountRef.current === null;
+    accountRef.current = key;
+    setAccountKey(key);
+    if (initial) return;
+    canLeaveStudio.current = () => true;
+    epoch.current++;
+    historyRequest.current++;
+    knowledgeRequest.current++;
+    setLoadedScript(null);
+    setRequestedStylePack(null);
+    setHistoryScripts([]);
+    setStylePacks([]);
+    setDynamicRedlineConfig(null);
+    setKbOverview(null);
+    setProfileNames({});
+    setArchitecture(null);
+    setActiveKnowledgeCategoryId(undefined);
+    setActiveKnowledgeFile(undefined);
+    setMyRulesOpen(false);
+    setCurrentCreateStep(0);
+    setCreateResetSignal(value => value + 1);
+    setActivePage("create");
+    setToast(null);
+  }, []);
 
   const refreshHistory = useCallback(async () => {
     const request = ++historyRequest.current;
@@ -90,7 +125,9 @@ export default function WorkbenchPage() {
 
   const refreshMeta = useCallback(async () => {
     try {
+      const generation = epoch.current;
       const meta = await fetchMeta();
+      if (generation !== epoch.current) return;
       setCountries(meta.countries);
       if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
       if (meta.style_packs) setStylePacks(meta.style_packs);
@@ -129,37 +166,25 @@ export default function WorkbenchPage() {
     async function syncConnection() {
       if (syncing || document.visibilityState !== "visible") return;
       syncing = true;
+      const generation = epoch.current;
       try {
-        let health: HealthResponse;
+        const health = await fetchHealth();
+        if (!active || generation !== epoch.current) return;
+        const key = identity(health);
+        if (key !== accountRef.current) {
+          changeIdentity(key);
+          connected = false;
+        }
+        setApiConnected(true);
+        const firstLoad = !connected;
         if (connected) {
-          [health] = await Promise.all([
-            fetchHealth(), refreshHistory(),
-          ]);
-          if (!active) return;
+          if (health.is_admin || health.authenticated_member || !health.member_login_required) void refreshHistory();
           if (health.is_admin && currentPage.current === "knowledge") void refreshKnowledge();
           if (!health.has_gemini_key) setApiMode("mock");
         } else {
-          const [initialHealth, meta, history] = await Promise.all([
-            fetchHealth(), fetchMeta(), fetchHistory(),
-          ]);
-          if (!active) return;
-          health = initialHealth;
-          setCountries(meta.countries);
-          if (meta.style_profiles) setStyleProfiles(meta.style_profiles);
-          if (meta.style_packs) setStylePacks(meta.style_packs);
-          setDynamicRedlineConfig({
-            numeric_limits: meta.numeric_limits,
-            ban_word_lists: meta.dynamic_ban_words,
-          });
           setSchoolsCount(health.schools_count);
           setApiMode(health.default_mode);
-          setHistoryScripts(history);
-          if (health.is_admin) {
-            void refreshKnowledge();
-          } else {
-            setKbOverview(null);
-          }
-          setApiConnected(true);
+          if (health.is_admin) void refreshKnowledge();
           connected = true;
         }
         setHasGeminiKey(health.has_gemini_key);
@@ -177,8 +202,11 @@ export default function WorkbenchPage() {
           setKbOverview(null);
           setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
         }
+        if (firstLoad && (health.is_admin || health.authenticated_member || !health.member_login_required)) {
+          await Promise.all([refreshMeta(), refreshHistory()]);
+        }
       } catch {
-        if (!active) return;
+        if (!active || generation !== epoch.current) return;
         connected = false;
         historyRequest.current++;
         knowledgeRequest.current++;
@@ -201,7 +229,7 @@ export default function WorkbenchPage() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", syncConnection);
     };
-  }, [refreshHistory, refreshKnowledge]);
+  }, [changeIdentity, refreshMeta, refreshHistory, refreshKnowledge]);
 
   useEffect(() => {
     if (!toast) return;
@@ -209,9 +237,9 @@ export default function WorkbenchPage() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  function notify(message: string) {
+  const notify = useCallback((message: string) => {
     setToast({ message });
-  }
+  }, []);
 
   function openAccountSwitch() {
     if (switchingAccount) return;
@@ -225,7 +253,7 @@ export default function WorkbenchPage() {
   }
 
   async function handleSwitchToMember(nextName?: string) {
-    if (switchingAccount) return;
+    if (switchingAccount || !canLeaveStudio.current()) return;
     setSwitchingAccount(true);
     try {
       let requiresPassword = memberLoginRequired;
@@ -233,15 +261,11 @@ export default function WorkbenchPage() {
         if (isAdmin) requiresPassword = Boolean((await fetchHealth()).member_login_required);
         await switchToMember();
       }
+      changeIdentity("");
       setMemberLoginRequired(requiresPassword);
       setIsAdmin(false);
       setAuthenticatedMember(false);
       setKbOverview(null);
-      setLoadedScript(null);
-      setCurrentCreateStep(0);
-      setCreateResetSignal(value => value + 1);
-      setMyRulesOpen(false);
-      setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
       if (requiresPassword) {
         setOperatorName("");
         openAccountSwitch();
@@ -254,6 +278,7 @@ export default function WorkbenchPage() {
       }
       setAccountSwitchOpen(false);
       setAdminPasscodeInput("");
+      void refreshMeta();
       void refreshHistory();
       notify("已切换为成员账号" + (name ? " · " + name : ""));
     } catch (reason) {
@@ -264,24 +289,18 @@ export default function WorkbenchPage() {
   }
 
   async function handleMemberPasswordLogin() {
-    if (switchingAccount) return;
+    if (switchingAccount || !canLeaveStudio.current()) return;
     setSwitchingAccount(true);
     setMemberLoginError("");
     try {
       const res = await loginMember(memberLoginUser.trim(), memberLoginPass);
       const nextIsAdmin = Boolean(res.is_admin);
       const label = res.operator_name || res.username || "";
+      changeIdentity(identity(res));
       setIsAdmin(nextIsAdmin);
       setAuthenticatedMember(true);
       setOperatorName(label);
-      setLoadedScript(null);
-      setCurrentCreateStep(0);
-      setCreateResetSignal(value => value + 1);
-      setMyRulesOpen(false);
-      if (!nextIsAdmin) {
-        setKbOverview(null);
-        setActivePage(page => page === "knowledge" || page === "audit" || page === "members" || page === "rules" ? "create" : page);
-      }
+      void refreshMeta();
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
@@ -296,18 +315,16 @@ export default function WorkbenchPage() {
   }
 
   async function handleAdminLogin() {
-    if (switchingAccount) return;
+    if (switchingAccount || !canLeaveStudio.current()) return;
     setSwitchingAccount(true);
     setAdminLoginError("");
     try {
       await loginAdmin(adminPasscodeInput.trim());
+      changeIdentity("local-admin");
       setIsAdmin(true);
       setAuthenticatedMember(false);
       setOperatorName(getStoredOperatorName());
-      setLoadedScript(null);
-      setCurrentCreateStep(0);
-      setCreateResetSignal(value => value + 1);
-      setMyRulesOpen(false);
+      void refreshMeta();
       setMemberLoginPass("");
       setAdminPasscodeInput("");
       setAccountSwitchOpen(false);
@@ -346,7 +363,9 @@ export default function WorkbenchPage() {
 
   async function handleDeleteScript(script: HistoryScript) {
     try {
+      const generation = epoch.current;
       const result = await deleteHistory(script.id);
+      if (generation !== epoch.current) return;
       if (!result.deleted) {
         notify("删除失败，文稿记录未更新");
         return;
@@ -360,13 +379,16 @@ export default function WorkbenchPage() {
   }
 
   function openScript(script: HistoryScript) {
+    if (!canLeaveStudio.current()) return;
+    setRequestedStylePack(null);
     setCurrentCreateStep(2);
     setLoadedScript({ ...script });
     setActivePage("create");
-    notify("已打开《" + script.title + "》");
   }
 
   function newScript() {
+    if (!canLeaveStudio.current()) return;
+    setRequestedStylePack(null);
     setCurrentCreateStep(0);
     setLoadedScript(null);
     setCreateResetSignal(value => value + 1);
@@ -374,15 +396,20 @@ export default function WorkbenchPage() {
   }
 
   async function saveScript(script: StoredScriptRecordPayload) {
-    const saved = apiConnected ? await saveHistory(script) : script;
+    if (!apiConnected) throw new Error("连接中断，文稿尚未同步");
+    const generation = epoch.current;
+    const saved = await saveHistory(script);
+    if (generation !== epoch.current) return;
     historyRequest.current++;
     setHistoryScripts(previous => [saved, ...previous.filter(item => item.id !== saved.id)]);
-    if (apiConnected) notify("已保存到本地历史库");
+    notify("已同步到历史文稿");
   }
 
   function handleOpenPage(page: NavPageId, destination?: WorkbenchDestination) {
     switch (destination?.kind) {
       case "home":
+        setActivePage("create");
+        return;
       case "new":
         newScript();
         return;
@@ -473,7 +500,7 @@ export default function WorkbenchPage() {
     );
   }
 
-  return <WorkbenchShell page={activePage} history={historyScripts} onNavigate={handleOpenPage}
+  return <WorkbenchShell key={accountKey} page={activePage} history={historyScripts} onNavigate={handleOpenPage}
     isAdmin={isAdmin} operatorName={mounted ? operatorName : ""} clientIp={clientIp}
     onChangeOperatorName={memberLoginRequired ? undefined : handleSaveOperatorName}
     onOpenAccountSwitch={openAccountSwitch} onSwitchToMember={() => handleSwitchToMember()}
@@ -483,17 +510,18 @@ export default function WorkbenchPage() {
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
+      <CreateStudio key={accountKey} accountKey={accountKey} canLeave={canLeaveStudio} onProfiles={setProfileNames} loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
         styleProfiles={styleProfiles} stylePacks={stylePacks} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
         operatorName={mounted ? operatorName : ""}
         apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
-        recentScripts={historyScripts.slice(0, 3)} onOpenHistoryScript={openScript}
+        recentScripts={[...historyScripts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 3)} onOpenHistoryScript={openScript}
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
     {activePage === "disassembly" && <DisassemblyStudioView stylePacks={stylePacks}
       apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
       onUseStylePack={packId => {
+        if (!canLeaveStudio.current()) return;
         // 清空历史文稿上下文并切回创作首页，通知 CreateStudio 预选刚发布/点击的目标风格包
         setLoadedScript(null);
         setCurrentCreateStep(0);
@@ -504,8 +532,8 @@ export default function WorkbenchPage() {
     {activePage === "knowledge" && isAdmin && <KnowledgeBaseView key={knowledgeVisit}
       initialCategoryId={activeKnowledgeCategoryId} initialFile={activeKnowledgeFile} onNotify={notify}
       apiConnected={apiConnected} kbOverview={kbOverview} onKbOverviewChange={setKbOverview} />}
-    {activePage === "history" && <HistoryView scripts={historyScripts} stylePacks={stylePacks}
-      onEdit={openScript} onNew={newScript} onNotify={notify} onDelete={handleDeleteScript} />}
+    <div hidden={activePage !== "history"}><HistoryView profiles={profileNames} key={accountKey} scripts={historyScripts} stylePacks={stylePacks}
+      onEdit={openScript} onNew={newScript} onNotify={notify} onDelete={handleDeleteScript} /></div>
     {activePage === "rules" && isAdmin && <RulesAdminView onNotify={notify} onRulesChanged={refreshMeta} />}
     {activePage === "audit" && isAdmin && <AuditLogView onNotify={notify} />}
     {activePage === "members" && isAdmin && <MemberAccountsView onNotify={notify} />}

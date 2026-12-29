@@ -154,8 +154,10 @@ def test_history_crud_and_version_increment_persistence(client, history_path):
     assert seed["id"] == "seed-uk-925-v1"
     assert seed["versions"][0]["paragraphs"] == seed["paragraphs"]
     assert seed["officialFindings"][0]["domain"] == "gov.uk"
-    record = {"id": "sample", "title": "测试", "paragraphs": PARAGRAPHS}
+    assert seed["ipProfileId"] == ""
+    record = {"id": "sample", "title": "测试", "paragraphs": PARAGRAPHS, "ipProfileId": "general_creator"}
     saved = post(client, url, record)
+    assert saved["ipProfileId"] == "general_creator"
     assert saved["currentVersion"] == 1
     edited = [{**PARAGRAPHS[0], "text": "改过的开头"}, *PARAGRAPHS[1:]]
     updated = post(client, url, {**record, "paragraphs": edited})

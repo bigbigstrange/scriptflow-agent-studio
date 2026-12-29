@@ -61,7 +61,7 @@ export function IPProfileModal({
       setDefaultTrafficMode(editing.default_traffic_mode || "pure_organic");
     } else {
       setName("");
-      setIndustry("automotive");
+      setIndustry("general");
       setPersonaName("");
       setPersonaBio("");
       setTargetAudience("");
@@ -114,7 +114,7 @@ export function IPProfileModal({
 
   async function handleDelete() {
     if (!editing || editing.is_builtin) return;
-    if (!window.confirm(`确定删除「${editing.name}」吗？`)) return;
+    if (!window.confirm(`确定删除「${editing.name}」？档案删除后无法恢复，关联旧稿仍会保留。`)) return;
     setSaving(true);
     try {
       await deleteIpProfile(editing.profile_id);
@@ -131,11 +131,15 @@ export function IPProfileModal({
   return (
     <dialog
       ref={ref}
-      className="wb-dialog"
+      className="wb-dialog studio-profile"
       aria-label={editing ? "编辑我的 IP 档案" : "新建我的 IP 档案"}
       style={{ width: "min(560px, calc(100vw - 32px))", maxHeight: "90dvh", overflowY: "auto" }}
       onCancel={e => { e.preventDefault(); onClose(); }}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={e => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (e.target === e.currentTarget && !saving &&
+          (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)) onClose();
+      }}
     >
       <header className="wb-recent-head" style={{ marginBottom: 14 }}>
         <strong style={{ fontSize: 16 }}>{editing ? "编辑我的 IP 档案" : "新建我的 IP 档案"}</strong>
@@ -150,7 +154,7 @@ export function IPProfileModal({
             <span>IP 名称 *</span>
             <input
               className="wb-field"
-              placeholder="例如：张工聊电车 / 王律师讲合同"
+              required autoFocus placeholder="例如：张工聊电车"
               value={name}
               onChange={e => setName(e.target.value)}
             />
@@ -167,7 +171,7 @@ export function IPProfileModal({
 
         <div className="wb-disassembly-form-grid">
           <label className="wb-disassembly-field">
-            <span>出镜称谓（选填）</span>
+            <span>出镜称谓</span>
             <input
               className="wb-field"
               placeholder="不填则不绑定固定人设"
@@ -176,7 +180,7 @@ export function IPProfileModal({
             />
           </label>
           <label className="wb-disassembly-field">
-            <span>目标受众（选填）</span>
+            <span>目标受众</span>
             <input
               className="wb-field"
               placeholder="例如：预算15-30万准备买车的家庭"
@@ -187,7 +191,7 @@ export function IPProfileModal({
         </div>
 
         <label className="wb-disassembly-field">
-          <span>一句话身份定位（选填）</span>
+          <span>一句话身份定位</span>
           <input
             className="wb-field"
             placeholder="例如：10年新能源三电研发工程师，专讲电车真实参数与避坑"
@@ -196,12 +200,15 @@ export function IPProfileModal({
           />
         </label>
 
-        <label className="wb-disassembly-field">
-          <span>我的业务资料 / 真实案例（选填，写稿时优先引用）</span>
+        <details open={editing ? true : undefined}>
+          <summary>更多设置</summary>
+          <div className="studio-profile-extra">
+          <label className="wb-disassembly-field">
+            <span>业务资料与案例</span>
           <textarea
             className="wb-field"
             rows={4}
-            placeholder="可粘贴你的核心观点、常见报价/参数事实或脱敏客户案例，写稿时自动作为你的专属依据…"
+            placeholder="仅填写可用于写稿的脱敏信息"
             value={knowledgeNotes}
             onChange={e => setKnowledgeNotes(e.target.value)}
           />
@@ -209,7 +216,7 @@ export function IPProfileModal({
 
         <div className="wb-disassembly-form-grid">
           <label className="wb-disassembly-field">
-            <span>个人避讳词（选填，顿号或逗号分隔）</span>
+            <span>个人避讳词</span>
             <input
               className="wb-field"
               placeholder="例如：竞品名称、绝对化承诺词"
@@ -230,6 +237,14 @@ export function IPProfileModal({
           </label>
         </div>
 
+          <label className="wb-disassembly-field"><span>语气偏好</span>
+            <input className="wb-field" value={toneNotes} onChange={e => setToneNotes(e.target.value)} />
+          </label>
+          <label className="wb-disassembly-field"><span>业务范围</span>
+            <input className="wb-field" value={businessScope} onChange={e => setBusinessScope(e.target.value)} />
+          </label>
+          </div>
+        </details>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 6 }}>
           {editing && !editing.is_builtin ? (
             <button type="button" className="wb-chip" style={{ color: "var(--status-error)" }} disabled={saving} onClick={() => void handleDelete()}>

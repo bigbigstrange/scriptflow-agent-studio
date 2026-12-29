@@ -50,6 +50,7 @@ export interface KnowledgeCategory {
 }
 export interface HistoryScript {
   id: string;
+  ipProfileId?: string;
   title: string;
   country: string;
   updatedAt: string;

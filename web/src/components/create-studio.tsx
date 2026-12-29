@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  Check, ChevronDown, Copy, FileText, Flame, Loader2, Pencil, Plus, RotateCcw, Sparkles, UserCircle2, X,
+  ArrowRight, AudioLines, PenLine, ScanLine, SlidersHorizontal, Lightbulb, Check, ChevronDown, Copy, FileText, Flame, Loader2, Pencil, Plus, RotateCcw, Sparkles, UserCircle2, X,
 } from "lucide-react";
 import {
   ARCHITECTURES, COUNTRIES_AND_SCHOOLS, PRESET_TOPICS, TARGET_AUDIENCES,
@@ -24,6 +24,7 @@ import {
   type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type IndustryPreset, type IPProfile, type RuleExtractionResult, type ScriptAnnotation,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta, type TrafficMode,
 } from "@/lib/api-client";
+import { checkedChoices, retainsNews, retryRequest, updateBatch } from "@/lib/workbench-flow";
 import { HotNewsStrip } from "@/components/hot-news-strip";
 import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { IPProfileModal } from "@/components/ip-profile-modal";
@@ -33,6 +34,9 @@ import { ScriptDirectEditWorkspace } from "@/components/script-direct-edit-works
 import "@/styles/workbench.css";
 
 interface CreateStudioProps {
+  accountKey: string;
+  onProfiles: (names: Record<string, string>) => void;
+  canLeave: { current: () => boolean };
   loadedScript?: StoredScriptRecordPayload | null;
   countries?: Country[];
   styleProfiles?: StyleProfileMeta[];
@@ -72,9 +76,18 @@ interface EditableDoc {
   modeUsed?: string;
   activeModel?: string;
   saved: boolean;
+  syncFailed?: boolean;
 }
 
-const steps = ["输入选题", "多选文稿架构", "成稿编辑与保存"];
+const approaches: Record<string, [string, string]> = {
+  multi_entity_comparison: ["横向比较", "把几个选项放在同一把尺子上，讲清各自适合谁。"],
+  evolution_blocks: ["讲清来龙去脉", "从变化的起点讲起，串起关键转折和今天的影响。"],
+  detective_flashback: ["案例反转", "从意外的结果倒推，找到真正改变结局的细节。"],
+  ideal_model_plus_friction: ["算总账", "先算理想收益，再补上容易忽略的成本和限制。"],
+  onion_four_layers: ["拆解误区", "从常见看法切入，逐层解释背后的原因和例外。"],
+};
+
+const steps = ["输入选题", "选择讲法", "编辑文稿"];
 const QUICK_REVISE_PRESETS = [
   { label: "标题压短更抓人", instruction: "把标题严格压到 19 字以内，更抓眼球且和正文要点对齐" },
   { label: "中后段更有活人感", instruction: "让中后段更有面对面聊天的活人感与互动感，干掉平淡说教与说明文腔" },
@@ -362,7 +375,7 @@ const FALLBACK_INDUSTRIES: IndustryPreset[] = [
 ];
 
 function StudioSession({
-  loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+  accountKey, onProfiles, canLeave, resetSignal, loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
   countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
   dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
@@ -373,13 +386,23 @@ function StudioSession({
   const [homeMode, setHomeMode] = useState<"write" | "disassemble">("write");
   const [ipProfiles, setIpProfiles] = useState<IPProfile[]>(FALLBACK_IP_PROFILES);
   const [industryPresets, setIndustryPresets] = useState<IndustryPreset[]>(FALLBACK_INDUSTRIES);
-  const [ipProfileId, setIpProfileId] = useState<string>(() => {
-    if (loadedScript?.country) return "study_abroad_liying";
-    if (typeof window !== "undefined") {
-      return window.localStorage.getItem("wb.activeIpProfileId") || "general_creator";
-    }
-    return "general_creator";
+  const identityKey = "wb.ip/" + accountKey;
+  const [ipProfileId, setIpProfileId] = useState(() => {
+    if (loadedScript) return loadedScript.ipProfileId || "general_creator";
+    try {
+      return (accountKey && localStorage.getItem(identityKey)) || "general_creator";
+    } catch { return "general_creator"; }
   });
+  const [confirmedIp, setConfirmedIp] = useState("");
+  const [legacyIp, setLegacyIp] = useState("");
+  const [uncertain, setUncertain] = useState(false);
+  const [pollPaused, setPollPaused] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [showMore, setShowMore] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [previewConversation, setPreviewConversation] = useState<string | null>();
+  const [preview, setPreview] = useState(false);
+  const choiceKey = useRef("");
   const [ipModalOpen, setIpModalOpen] = useState(false);
   const [editingIp, setEditingIp] = useState<IPProfile | null>(null);
   const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
@@ -390,10 +413,12 @@ function StudioSession({
   const [stylePackId, setStylePackId] = useState<string>(initialPackId);
   const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
   const [trafficMode, setTrafficMode] = useState<TrafficMode>("pure_organic");
+  const trafficChosen = useRef(false);
   const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
   const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | "traffic" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
 
+  const validIp = ipProfiles.some(p => p.profile_id === ipProfileId);
   const activeIpProfile = ipProfiles.find(p => p.profile_id === ipProfileId) || ipProfiles[0] || FALLBACK_IP_PROFILES[0];
   const isStudyAbroad = activeIpProfile.industry === "study_abroad";
   const activeIndustryPreset = industryPresets.find(i => i.id === activeIpProfile.industry) || industryPresets[0] || FALLBACK_INDUSTRIES[0];
@@ -403,7 +428,11 @@ function StudioSession({
     fetchIpProfiles()
       .then(res => {
         if (!active) return;
-        if (res.profiles?.length) setIpProfiles(res.profiles);
+        if (res.profiles?.length) {
+          setIpProfiles(res.profiles);
+          const mode = res.profiles.find(ip => ip.profile_id === ipProfileId)?.default_traffic_mode;
+          if (mode && !trafficChosen.current) setTrafficMode(mode);
+        }
         if (res.industries?.length) setIndustryPresets(res.industries);
       })
       .catch(() => {
@@ -412,12 +441,19 @@ function StudioSession({
     return () => { active = false; };
   }, [operatorName]);
 
-  function handleSelectIpProfile(nextId: string) {
+  useEffect(() => {
+    onProfiles(Object.fromEntries(ipProfiles.map(ip => [ip.profile_id, ip.name])));
+  }, [ipProfiles, onProfiles]);
+
+  function handleSelectIpProfile(nextId: string, saved?: IPProfile) {
+    trafficChosen.current = true;
     setIpProfileId(nextId);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem("wb.activeIpProfileId", nextId);
-    }
-    const found = ipProfiles.find(p => p.profile_id === nextId);
+    try { if (accountKey) localStorage.setItem(identityKey, nextId); } catch { /* 禁用存储时仅本次有效 */ }
+    setUndoTopic(null);
+    setAudience([]);
+    setExtra("");
+    setFilter(null);
+    const found = saved ?? ipProfiles.find(p => p.profile_id === nextId);
     if (found?.default_traffic_mode) {
       setTrafficMode(found.default_traffic_mode);
     }
@@ -435,6 +471,7 @@ function StudioSession({
     lastRequestedPackSerial.current = requestedStylePack.serial;
     const matched = availableStylePacks.find(p => p.pack_id === requestedStylePack.packId);
     if (matched) {
+      choiceKey.current = "";
       setStylePackId(matched.pack_id);
       if (matched.is_default || matched.pack_id === "xiaolin") {
         setSelectedArchs([ARCHITECTURES[0].id]);
@@ -500,8 +537,32 @@ function StudioSession({
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseInput, setReviseInput] = useState("");
   const [revising, setRevising] = useState(false);
-  const [saving, setSaving] = useState(false);
+
   const [exporting, setExporting] = useState(false);
+  const [savingId, setSavingId] = useState("");
+  const [undoTopic, setUndoTopic] = useState<ReturnType<typeof currentTopic> | null>(null);
+  function currentTopic() {
+    return { topic, countries, schoolIds, audience, extra, selectedHotNews };
+  }
+  function restoreTopic(value: ReturnType<typeof currentTopic>) {
+    setTopic(value.topic);
+    setCountries(value.countries);
+    setSchools(value.schoolIds);
+    setAudience(value.audience);
+    setExtra(value.extra);
+    setSelectedHotNews(value.selectedHotNews);
+    setUndoTopic(null);
+  }
+  const titleInput = useRef<HTMLTextAreaElement>(null);
+  const bodyInput = useRef<HTMLTextAreaElement>(null);
+  function locateMatch(value: string) {
+    const input = [bodyInput.current, titleInput.current].find(field => field?.value.includes(value));
+    if (!input) return;
+    const start = input.value.indexOf(value);
+    input.focus();
+    input.setSelectionRange(start, start + value.length);
+    input.scrollIntoView({ block: "center" });
+  }
   const topicInput = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -512,9 +573,44 @@ function StudioSession({
 
   useEffect(() => { onStepChange?.(step); }, [step, onStepChange]);
 
+  // 仅在同一标签页刷新时恢复选题，匿名身份不缓存，正文和 IP 业务资料不落盘。
+  useEffect(() => {
+    if (!accountKey || loadedScript || resetSignal || requestedStylePack) return;
+    try {
+      const key = "wb.topic/" + accountKey;
+      const raw = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      if (!raw) return;
+      const draft = JSON.parse(raw);
+      if (draft.ip !== ipProfileId || Date.now() - draft.at > 60000) return;
+      restoreTopic(draft.input);
+      setStylePackId(draft.stylePackId);
+      trafficChosen.current = true;
+      setTrafficMode(draft.trafficMode);
+      setStyleProfileId(draft.styleProfileId);
+      setSelectedArchs(draft.selection);
+      choiceKey.current = draft.choiceKey;
+    } catch { /* 浏览器可能禁止存储 */ }
+  }, []);
+
+  useEffect(() => {
+    function rememberTopic() {
+      if (!accountKey || loadedScript || !topic.trim() || step === 2) return;
+      try {
+        sessionStorage.setItem("wb.topic/" + accountKey, JSON.stringify({
+          at: Date.now(), ip: ipProfileId, input: currentTopic(), stylePackId, trafficMode,
+          styleProfileId, selection: selectedArchs, choiceKey: choiceKey.current,
+        }));
+      } catch { /* 不阻断页面离开 */ }
+    }
+    window.addEventListener("pagehide", rememberTopic);
+    return () => window.removeEventListener("pagehide", rememberTopic);
+  });
+
   // Poll batch generation progress until all architectures finish
   useEffect(() => {
-    if (!jobId) return;
+    if (!jobId || pollPaused) return;
+    let failures = 0;
     let active = true;
     let timer: number;
 
@@ -522,7 +618,8 @@ function StudioSession({
       try {
         const job = await pollGenerateBatch(jobId!);
         if (!active) return;
-        setBatchItems(job.items);
+        failures = 0;
+        setBatchItems(previous => updateBatch(previous, job.items));
         setDocsByArch(prev => {
           const next = { ...prev };
           for (const item of job.items) {
@@ -553,7 +650,7 @@ function StudioSession({
         // Auto-focus the first completed script if current active tab isn't ready yet
         setActiveArchId(curr => {
           const currItem = job.items.find(i => i.architecture_id === curr);
-          if (currItem?.status === "done") return curr;
+          if (!currItem || currItem.status === "done") return curr;
           const firstDone = job.items.find(i => i.status === "done");
           return firstDone ? firstDone.architecture_id : curr;
         });
@@ -575,14 +672,16 @@ function StudioSession({
         }
       } catch (err) {
         if (!active) return;
-        setJobId(null);
-        onNotify?.(err instanceof Error ? err.message : "查询生成进度失败");
+        if (++failures >= 3) {
+          setPollPaused(true);
+          onNotify?.(err instanceof Error ? err.message : "查询生成进度失败");
+        } else timer = window.setTimeout(poll, 3000 * failures);
       }
     }
 
     timer = window.setTimeout(poll, 1200);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [jobId, onNotify]);
+  }, [jobId, pollPaused, onNotify]);
 
   const selectedCountries = catalog.filter(country => countries.includes(country.id));
   const countryLabel = selectedCountries.map(country => country.name).join("、");
@@ -592,68 +691,110 @@ function StudioSession({
   const readership = isStudyAbroad
     ? ([extra.trim(), ...TARGET_AUDIENCES.filter(a => audience.includes(a.id)).map(a => a.name)].filter(Boolean).join("、") || activeIpProfile.target_audience || "留学申请学生及家长")
     : (extra.trim() || activeIpProfile.target_audience || "关注该话题的普通观众");
-  const recommendedArchId = activeStylePack.is_default || activeStylePack.pack_id === "xiaolin"
-    ? recommend(topic + " " + extra, audience, preset)
-    : (packArchitectures[0]?.id || ARCHITECTURES[0].id);
+  const recommended = selectedHotNews?.recommended_architecture || recommend(topic + " " + extra, audience, preset);
+  const ranked = [...packArchitectures].sort((a, b) => Number(b.id === recommended) - Number(a.id === recommended));
+  const recommendedArchId = ranked[0]?.id;
+  const keyFor = (pack: string) => JSON.stringify([topic.trim(), pack]);
+  const chosen = checkedChoices(selectedArchs, ranked);
+  const visibleChoices = ranked.filter((a, i) => showMore || i < 3 || chosen.includes(a.id));
+  const policy = activeStylePack.length_policy;
 
   function handleSelectStylePack(nextPackId: string) {
-    const nextPack = availableStylePacks.find(p => p.pack_id === nextPackId) || availableStylePacks[0];
-    setStylePackId(nextPack.pack_id);
-    if (nextPack.is_default || nextPack.pack_id === "xiaolin") {
-      setSelectedArchs([recommend(topic + " " + extra, audience, preset)]);
-    } else {
-      const firstId = nextPack.architectures[0]?.id;
-      if (firstId) setSelectedArchs([firstId]);
+    if (nextPackId !== activeStylePack.pack_id) {
+      const pack = availableStylePacks.find(p => p.pack_id === nextPackId);
+      if (!pack) return;
+      const options = toDisplayArchitectures(pack);
+      const first = options.find(a => a.id === recommended) || options[0];
+      setStylePackId(nextPackId);
+      setSelectedArchs(first ? [first.id] : []);
+      choiceKey.current = keyFor(nextPackId);
+      setShowMore(false);
+      if (step === 1) onNotify?.("风格已切换，请确认新的讲法");
     }
     setFilter(null);
   }
 
   function goToArchStep() {
-    if (!topic.trim()) return;
-    const validIds = new Set(packArchitectures.map(a => a.id));
-    setSelectedArchs(prev => {
-      const kept = prev.filter(id => validIds.has(id));
-      return kept.length ? kept : [recommendedArchId];
-    });
+    if (!topic.trim() || !validIp) return;
+    const key = keyFor(activeStylePack.pack_id);
+    if (key !== choiceKey.current) {
+      setSelectedArchs(recommendedArchId ? [recommendedArchId] : []);
+      choiceKey.current = key;
+      setShowMore(false);
+    }
     setStep(1);
   }
 
-  function selectPreset(p: PresetTopic) {
+  function replaceTopic(next: string, news: HotNewsItem | null = null) {
+    setUndoTopic(currentTopic());
+    setTopic(next);
+    setSelectedHotNews(news);
     setFilter(null);
     setCustomAudienceOpen(false);
-    setSelectedHotNews(null);
-    setTopic(p.title);
+    topicInput.current?.focus();
+  }
+
+  function selectPreset(p: PresetTopic) {
+    replaceTopic(p.title);
     setCountries(p.defaultCountries);
     setSchools(p.defaultSchools);
     setAudience(p.defaultAudienceIds);
     setExtra("");
-    setSelectedArchs([p.recommendedArchId]);
+
   }
 
   function selectHotNews(item: HotNewsItem) {
-    setFilter(null);
-    setCustomAudienceOpen(false);
-    setSelectedHotNews(item);
-    setTopic(item.suggested_topic);
-    setCountries(item.target_countries.filter(code => catalog.some(c => c.id === code)));
-    setSchools([]);
-    if (ARCHITECTURES.some(a => a.id === item.recommended_architecture)) {
-      setSelectedArchs([item.recommended_architecture]);
+    replaceTopic(item.suggested_topic, item);
+    if (isStudyAbroad) {
+      setCountries(item.target_countries.filter(code => catalog.some(c => c.id === code)));
+      setSchools([]);
     }
-    topicInput.current?.focus();
-    onNotify?.("已带入热点选题：" + item.headline);
   }
 
-  async function startBatchGeneration() {
-    if (!topic.trim() || !selectedArchs.length) return;
-    setReviseOpen(false);
-    setReviseInput("");
-    setDocsByArch({});
-    setActiveArchId(selectedArchs[0]);
+  const lastRequest = useRef<Parameters<typeof startGenerateBatch>[0] | null>(null);
 
+  async function startBatchGeneration(retryId?: string) {
+    if ((retryId && !lastRequest.current) || submitting || jobId || (!retryId && (!validIp || !topic.trim()))) return;
+    const request = retryId && lastRequest.current
+      ? retryRequest(lastRequest.current, batchItems, retryId, apiMode)
+      : {
+        topic: topic.trim(),
+        target_countries: isStudyAbroad ? countries : [],
+        target_schools: isStudyAbroad ? schoolIds : [],
+        target_audience: readership,
+        architecture_ids: chosen,
+        style_profile_id: isStudyAbroad && activeStylePack.is_default ? styleProfileId : null,
+        style_pack_id: activeStylePack.pack_id,
+        traffic_mode: trafficMode,
+        ip_profile_id: activeIpProfile.profile_id,
+        mode: apiMode,
+        hot_news_context: selectedHotNews ? {
+          news_id: selectedHotNews.id,
+          platform: selectedHotNews.platform,
+          platform_label: selectedHotNews.platform_label,
+          category: selectedHotNews.category,
+          date: selectedHotNews.date,
+          headline: selectedHotNews.headline,
+          source: selectedHotNews.source,
+          summary: selectedHotNews.summary,
+          bridge_angle: selectedHotNews.bridge_angle,
+        } : null,
+      };
+    if (!request) {
+      onNotify?.("重试须使用原写作模式，请先确认当前模式");
+      return;
+    }
+    const ids = request.architecture_ids;
+    if (!ids.length) return;
+    if (!retryId && hasEdits && !window.confirm("重新生成会替换当前批次，未保存的修改将丢失。继续吗？")) return;
     if (!apiConnected) {
+      if (retryId || apiMode !== "mock") {
+        onNotify?.("连接中断，请恢复后重试");
+        return;
+      }
+      setActiveArchId(ids[0]);
       const localDocs: Record<string, EditableDoc> = {};
-      const localItems: BatchItemState[] = selectedArchs.map(aid => {
+      const localItems: BatchItemState[] = ids.map(aid => {
         const arch = packArchitectures.find(a => a.id === aid) || packArchitectures[0];
         const sampleBody = preset && activeStylePack.is_default
           ? paragraphsToBody(preset.paragraphs)
@@ -684,49 +825,75 @@ function StudioSession({
           elapsed_seconds: 0.2,
         };
       });
+      lastRequest.current = request;
+      setAnnotationsByArch({});
+      setReviseOpen(false);
+      setRuleWorkspaceMode("normal");
       setBatchItems(localItems);
       setDocsByArch(localDocs);
       setStep(2);
       return;
     }
 
+    if (uncertain && !window.confirm("上次提交结果未知，任务可能已创建。再次提交可能重复计费，仍要继续吗？")) return;
+    setSubmitting(true);
     try {
-      const job = await startGenerateBatch({
-        topic: topic.trim(),
-        target_countries: isStudyAbroad ? countries : [],
-        target_schools: isStudyAbroad ? schoolIds : [],
-        target_audience: readership,
-        architecture_ids: selectedArchs,
-        style_profile_id: isStudyAbroad && activeStylePack.is_default ? styleProfileId : null,
-        style_pack_id: activeStylePack.pack_id,
-        traffic_mode: trafficMode,
-        ip_profile_id: activeIpProfile.profile_id,
-        mode: apiMode,
-        hot_news_context: selectedHotNews ? {
-          news_id: selectedHotNews.id,
-          platform: selectedHotNews.platform,
-          platform_label: selectedHotNews.platform_label,
-          category: selectedHotNews.category,
-          date: selectedHotNews.date,
-          headline: selectedHotNews.headline,
-          source: selectedHotNews.source,
-          summary: selectedHotNews.summary,
-          bridge_angle: selectedHotNews.bridge_angle,
-        } : null,
-      });
-      setBatchItems(job.items);
+      const job = await startGenerateBatch(request);
+      setUncertain(false);
+      if (retryId) {
+        setBatchItems(prev => updateBatch(prev, job.items));
+      } else {
+        lastRequest.current = request;
+        setDocsByArch({});
+        setBatchItems(job.items);
+        setAnnotationsByArch({});
+        setReviseOpen(false);
+        setReviseInput("");
+        setRuleWorkspaceMode("normal");
+      }
+      setActiveArchId(ids[0]);
       setStep(2);
       setJobId(job.job_id);
     } catch (error) {
+      setUncertain(request.mode !== "mock");
       onNotify?.(error instanceof Error ? error.message : "启动生成任务失败");
+    } finally {
+      setSubmitting(false);
     }
   }
 
   const activeDoc = docsByArch[activeArchId];
+  const source = lastRequest.current;
+  const docTopic = source?.topic ?? loadedScript?.topic ?? loadedScript?.title ?? "";
+  const docCountries = source?.target_countries ?? loadedScript?.countries ?? [];
+  const docSchools = source?.target_schools ?? loadedScript?.schools ?? [];
+  const docAudience = source?.target_audience ?? loadedScript?.audience ?? "";
+  const docIpId = source?.ip_profile_id || loadedScript?.ipProfileId || legacyIp;
+  const docIp = ipProfiles.find(ip => ip.profile_id === docIpId);
+  const saving = Boolean(savingId);
+  const busy = submitting || Boolean(jobId) || saving || revising || extractingRule;
+  const comparing = ruleWorkspaceMode === "direct_edit";
+  const hasEdits = Object.values(docsByArch).some(doc => !doc.saved) || (comparing &&
+    (directEditTitle !== activeDoc?.title || directEditBody !== activeDoc?.body));
+  useEffect(() => {
+    canLeave.current = () => {
+      if (busy) {
+        onNotify?.("请等待当前任务完成");
+        return false;
+      }
+      return (!hasEdits && (!topic.trim() || step === 2)) ||
+        window.confirm("离开将清除当前选题及未保存的修改。继续吗？");
+    };
+    if (!hasEdits && !busy) return;
+    function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = true; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  });
+
   const activeDocPack = availableStylePacks.find(p => p.pack_id === (activeDoc?.stylePackId || activeStylePack.pack_id)) || activeStylePack;
   const effectiveRedlineConfig: DynamicRedlineConfig | null = {
     ...(dynamicRedlineConfig ?? {}),
-    traffic_mode: trafficMode,
+    traffic_mode: source?.traffic_mode ?? "pure_organic",
     style_pack: {
       pack_id: activeDocPack.pack_id,
       display_name: activeDocPack.display_name,
@@ -760,6 +927,7 @@ function StudioSession({
       setRuleWorkspaceMode("normal");
       return;
     }
+    setPreview(false);
     setDirectEditTitle(activeDoc.title);
     setDirectEditBody(activeDoc.body);
     setDirectEditNote("");
@@ -776,7 +944,7 @@ function StudioSession({
     try {
       const result = await extractRuleProposal({
         source_mode: modeType,
-        topic: topic.trim() || activeDoc.title,
+        topic: docTopic || activeDoc.title,
         original_title: activeDoc.title,
         original_body: activeDoc.body,
         annotations: modeType === "annotations" ? activeAnnotations : [],
@@ -784,7 +952,7 @@ function StudioSession({
         revised_body: modeType === "direct_edit" ? directEditBody : "",
         user_note: modeType === "direct_edit" ? directEditNote.trim() : "",
         architecture_id: activeDoc.architectureId,
-        style_profile_id: styleProfileId,
+        style_profile_id: source?.style_profile_id || "standard_balanced",
         style_pack_id: activeDocPack.pack_id,
         mode: apiMode,
       });
@@ -804,17 +972,23 @@ function StudioSession({
     });
   }
 
+  function showRevision(title: string, body: string) {
+    setDirectEditTitle(title);
+    setDirectEditBody(body);
+    setDirectEditNote("");
+    setPreview(true);
+    setReviseOpen(false);
+    setReviseInput("");
+    setRuleWorkspaceMode("direct_edit");
+  }
+
   async function handleRevise(customInstruction?: string) {
     const instruction = (customInstruction ?? reviseInput).trim();
-    if (!activeDoc || !instruction || revising) return;
+    if (!activeDoc || !instruction || revising || !docIp) return;
     setRevising(true);
     try {
       if (!apiConnected) {
-        const nextBody = activeDoc.body + `\n\n（已按要求调整：${instruction}）`;
-        updateActiveDoc({ body: nextBody, saved: false });
-        setReviseInput("");
-        setReviseOpen(false);
-        onNotify?.("已按要求更新文稿");
+        onNotify?.("连接中断，暂时无法改写");
         return;
       }
       const res = await reviseScript({
@@ -822,27 +996,21 @@ function StudioSession({
         body: activeDoc.body,
         instruction,
         architecture_id: activeDoc.architectureId,
-        style_profile_id: isStudyAbroad && activeDocPack.is_default ? styleProfileId : null,
+        style_profile_id: source?.style_profile_id ?? null,
         style_pack_id: activeDocPack.pack_id,
-        ip_profile_id: activeIpProfile.profile_id,
+        ip_profile_id: docIp.profile_id,
         conversation_id: activeDoc.conversationId,
         mode: apiMode,
       });
+      showRevision(res.title, res.body);
+      setPreviewConversation(res.conversation_id);
       updateActiveDoc({
-        title: res.title,
-        body: res.body,
-        conversationId: res.conversation_id ?? activeDoc.conversationId,
         costCny: res.cost_usage
           ? Number(((activeDoc.costCny ?? 0) + res.cost_usage.cost_cny).toFixed(4))
           : activeDoc.costCny,
         costUsage: mergeCostUsage(activeDoc.costUsage, res.cost_usage),
-        saved: false,
       });
-      setReviseInput("");
-      setReviseOpen(false);
-      onNotify?.(res.cost_usage && res.cost_usage.cost_cny > 0
-        ? `已按修改意见精修完成（本次修改花费 ${formatCny(res.cost_usage.cost_cny)}）`
-        : "已按修改意见精修完成");
+      if (res.cost_usage?.cost_cny) onNotify?.("本次改写花费 " + formatCny(res.cost_usage.cost_cny));
     } catch (error) {
       onNotify?.(error instanceof Error ? error.message : "修改失败，请重试");
     } finally {
@@ -857,28 +1025,29 @@ function StudioSession({
   }
 
   function handleRestore() {
-    if (!activeDoc) return;
+    if (!activeDoc || !window.confirm("恢复将覆盖当前文稿中未保存的修改。继续吗？")) return;
     updateActiveDoc({
       title: activeDoc.originalTitle,
       body: activeDoc.originalBody,
       saved: false,
     });
-    onNotify?.("已恢复初始生成版本");
+    onNotify?.("已恢复原稿");
   }
 
   async function handleSave() {
     if (!activeDoc || !onSaveToHistory || saving) return;
-    setSaving(true);
+    setSavingId(activeDoc.id);
     try {
       const safety = analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig);
       const record: StoredScriptRecordPayload = {
         id: activeDoc.id,
-        title: activeDoc.title.trim() || topic.trim() || "未命名口播稿",
-        topic: topic.trim() || activeDoc.title.trim(),
-        country: countries[0] || "",
-        countries,
-        schools: schoolIds,
-        audience: readership,
+        title: activeDoc.title.trim() || docTopic || "未命名口播稿",
+        topic: docTopic || activeDoc.title.trim(),
+        ipProfileId: source?.ip_profile_id || loadedScript?.ipProfileId || confirmedIp,
+        country: docCountries[0] || (source ? "" : loadedScript?.country) || "",
+        countries: docCountries,
+        schools: docSchools,
+        audience: docAudience,
         architectureId: activeDoc.architectureId,
         stylePackId: activeDocPack.pack_id,
         stylePackName: activeDocPack.display_name,
@@ -891,16 +1060,19 @@ function StudioSession({
         updatedAt: new Date().toISOString(),
       };
       await onSaveToHistory(record);
-      updateActiveDoc({
-        saved: true,
-        originalTitle: activeDoc.title,
-        originalBody: activeDoc.body,
+      setDocsByArch(prev => {
+        const current = prev[activeArchId];
+        if (current?.id !== activeDoc.id) return prev;
+        return { ...prev, [activeArchId]: { ...current,
+          saved: current.title === activeDoc.title && current.body === activeDoc.body,
+          syncFailed: false, originalTitle: activeDoc.title, originalBody: activeDoc.body,
+        } };
       });
-      if (!apiConnected) onNotify?.("已保存到历史文稿");
     } catch (error) {
+      updateActiveDoc({ saved: false, syncFailed: true });
       onNotify?.(error instanceof Error ? error.message : "保存失败，请重试");
     } finally {
-      setSaving(false);
+      setSavingId("");
     }
   }
 
@@ -914,7 +1086,7 @@ function StudioSession({
     try {
       const blob = await exportDocxBlob({
         title: activeDoc.title.trim() || "口播稿",
-        topic: topic.trim(),
+        topic: docTopic,
         architecture_id: activeDoc.architectureId,
         style_pack_id: activeDocPack.pack_id,
         paragraphs: bodyToParagraphs(activeDoc.body),
@@ -935,27 +1107,28 @@ function StudioSession({
   return <section className={step === 0 ? "wb-creation-home" : "wb-content"}>
     {step > 0 && <ol className="wb-stepper">{steps.map((name, i) => <li key={name}>
       <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }}
-        disabled={i === 2 && !orderedTabArchIds.length && !anyRunning}
+        disabled={busy || comparing || (i === 2 && !orderedTabArchIds.length) || (i === 1 && !topic.trim())}
         aria-current={step === i ? "step" : undefined}
-        onClick={() => setStep(i)}>0{i + 1} {name}</button>
+        onClick={() => i === 1 ? goToArchStep() : setStep(i)}>0{i + 1} {name}</button>
     </li>)}</ol>}
 
     {step === 0 && <>
       <header className="wb-home-hero">
-        <h1>{homeMode === "write" ? "今天，想创作什么？" : "拆解对标博主"}</h1>
-        <p>
-          {homeMode === "write"
-            ? "输入选题，选择风格与架构，一键生成单人口播稿"
-            : "粘贴小红书或抖音博主主页链接，一键提炼爆款口播结构"}
-        </p>
-        <div className="wb-home-mode-switch" role="tablist" aria-label="选择首页工作模式">
+        <h1><AudioLines aria-hidden="true" size={34} />{homeMode === "write" ? "今天想聊点什么？" : "拆解博主"}</h1>
+        <div className="wb-home-mode-switch" role="tablist" aria-label="选择首页工作模式" onKeyDown={event => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const next = event.currentTarget.querySelector<HTMLButtonElement>('[aria-selected="false"]');
+          next?.focus();
+          next?.click();
+        }}>
           <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "write"}
             onClick={() => setHomeMode("write")}>
-            ✍️ 写口播稿
+            <PenLine size={16} /> 写口播稿
           </button>
           <button type="button" role="tab" className="wb-home-mode-btn" aria-selected={homeMode === "disassemble"}
             onClick={() => setHomeMode("disassemble")}>
-            🔬 拆解对标博主
+            <ScanLine size={16} /> 拆解博主
           </button>
         </div>
       </header>
@@ -974,44 +1147,53 @@ function StudioSession({
           onNotify={msg => onNotify?.(msg)}
         />
       ) : <>
-      <div className="wb-ip-bar" aria-label="切换当前创作 IP 身份">
-        <span className="wb-ip-bar-label"><UserCircle2 size={14} /> 创作身份</span>
-        <div className="wb-ip-pills">
-          {ipProfiles.map(profile => {
-            const active = profile.profile_id === activeIpProfile.profile_id;
-            return (
-              <div key={profile.profile_id} className="wb-ip-pill" data-active={active}
-                role="button" tabIndex={0}
-                onClick={() => handleSelectIpProfile(profile.profile_id)}
-                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleSelectIpProfile(profile.profile_id); } }}>
-                <span>{profile.name}</span>
-                {!profile.is_builtin && (
-                  <button
-                    type="button"
-                    aria-label={`编辑 ${profile.name}`}
-                    className="wb-ip-pill-edit"
-                    onClick={e => { e.stopPropagation(); setEditingIp(profile); setIpModalOpen(true); }}
-                  >
-                    <Pencil size={11} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            className="wb-ip-add-btn"
-            onClick={() => { setEditingIp(null); setIpModalOpen(true); }}
-          >
-            <Plus size={13} /> 新建我的 IP
-          </button>
-        </div>
-      </div>
-
       <div className="wb-fusion-intake">
+        <div className="studio-persona">
+          <label>
+            <UserCircle2 size={17} />
+            <span>{validIp ? activeIpProfile.name.replace("（不限行业）", "") : "请重新选择 IP"}</span>
+            <ChevronDown size={14} />
+            <select aria-label="创作 IP" value={validIp ? ipProfileId : ""} onChange={e => handleSelectIpProfile(e.target.value)}>
+              {!validIp && <option value="" disabled>请重新选择 IP</option>}
+              {ipProfiles.map(ip => <option key={ip.profile_id} value={ip.profile_id}>{ip.name}</option>)}
+            </select>
+          </label>
+          {validIp && !activeIpProfile.is_builtin && <button aria-label="编辑 IP" onClick={() => { setEditingIp(activeIpProfile); setIpModalOpen(true); }}><Pencil size={14} /></button>}
+          <button onClick={() => { setEditingIp(null); setIpModalOpen(true); }}><Plus size={15} />新建 IP</button>
+          {undoTopic && <button className="studio-undo" onClick={() => restoreTopic(undoTopic)}><RotateCcw size={14} />撤销换题</button>}
+        </div>
         <textarea ref={topicInput} aria-label="口播选题" value={topic} rows={3}
           placeholder={activeIndustryPreset.placeholder}
-          onChange={e => setTopic(e.target.value)} />
+          onChange={e => {
+            const next = e.target.value;
+            if (selectedHotNews && !retainsNews(selectedHotNews.suggested_topic, next)) {
+              setUndoTopic(currentTopic());
+              setSelectedHotNews(null);
+            }
+            setTopic(next);
+          }}
+          onKeyDown={e => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) goToArchStep(); }} />
+        {selectedHotNews && (
+          <div className="wb-hot-news-selected">
+            <Flame size={14} aria-hidden="true" />
+            <span>已关联热点：{selectedHotNews.headline}</span>
+            <button
+              type="button"
+              className="wb-hot-news-clear"
+              aria-label="取消关联热点"
+              onClick={() => setSelectedHotNews(null)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+        <div className="wb-intake-actions">
+          <button className="studio-options" aria-expanded={advanced} onClick={() => { setAdvanced(!advanced); setFilter(null); }}>
+            <SlidersHorizontal size={16} />写稿设置<ChevronDown size={14} />
+          </button>
+          <button className="wb-primary" disabled={!topic.trim() || !validIp} onClick={goToArchStep}>选择讲法 <ArrowRight size={17} /></button>
+        </div>
+        <div className="studio-advanced" inert={!advanced}><div>
         <div className="wb-intake-controls">
           <button className="wb-chip" aria-label="选择对标博主风格" aria-expanded={filter === "pack"} onClick={() => setFilter(filter === "pack" ? null : "pack")}>
             <span>风格：{activeStylePack.short_name || activeStylePack.display_name}</span><ChevronDown size={14} /></button>
@@ -1032,7 +1214,7 @@ function StudioSession({
         </div>
         {filter && <div className="wb-intake-options">
           {filter === "pack" && <section>
-            <h3>选择口播风格骨架（仅借结构与语感，内容 100% 归属当前 IP 与选题领域）</h3>
+            <h3>选择口播风格</h3>
             <div className="wb-style-pack-grid">
               {availableStylePacks.map(pack => {
                 const active = pack.pack_id === activeStylePack.pack_id;
@@ -1078,12 +1260,12 @@ function StudioSession({
             <div className="wb-chips">
               <button className="wb-chip" aria-pressed={trafficMode === "pure_organic"}
                 title="纯自然流，零私信零推销，用观点金句自然收尾"
-                onClick={() => { setTrafficMode("pure_organic"); setFilter(null); }}>
+                onClick={() => { trafficChosen.current = true; setTrafficMode("pure_organic"); setFilter(null); }}>
                 纯自然流（无钩子）
               </button>
               <button className="wb-chip" aria-pressed={trafficMode === "organic_soft_hook"}
                 title="干货为主，仅末尾 1 句自然引导评论区或私信互动"
-                onClick={() => { setTrafficMode("organic_soft_hook"); setFilter(null); }}>
+                onClick={() => { trafficChosen.current = true; setTrafficMode("organic_soft_hook"); setFilter(null); }}>
                 自然流（轻互动钩子）
               </button>
             </div>
@@ -1101,33 +1283,14 @@ function StudioSession({
             </div>
           </section>}
         </div>}
-        {selectedHotNews && (
-          <div className="wb-hot-news-selected">
-            <Flame size={14} aria-hidden="true" />
-            <span>已关联热点：{selectedHotNews.headline}</span>
-            <button
-              type="button"
-              className="wb-hot-news-clear"
-              aria-label="取消关联热点"
-              onClick={() => setSelectedHotNews(null)}
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
-        <div className="wb-intake-actions">
-          <button className="wb-primary" disabled={!topic.trim()} onClick={goToArchStep}>下一步 · 选择文稿架构 →</button>
-        </div>
+        </div></div>
       </div>
-      <div className="wb-home-links">
+      <div className="wb-home-links"><Lightbulb size={16} aria-label="选题灵感" />
         {isStudyAbroad ? (
-          <>
-            {PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)}
-            {isAdmin && <button disabled={!onOpenPage} onClick={() => onOpenPage?.("knowledge")}>留学知识库</button>}
-          </>
+          PRESET_TOPICS.slice(0, 3).map(p => <button key={p.id} onClick={() => selectPreset(p)}>{p.title}</button>)
         ) : (
           activeIndustryPreset.sample_topics.slice(0, 3).map(sample => (
-            <button key={sample} onClick={() => { setTopic(sample); topicInput.current?.focus(); }}>{sample}</button>
+            <button key={sample} onClick={() => { replaceTopic(sample); }}>{sample}</button>
           ))
         )}
       </div>
@@ -1141,7 +1304,7 @@ function StudioSession({
             const exists = prev.some(p => p.profile_id === saved.profile_id);
             return exists ? prev.map(p => p.profile_id === saved.profile_id ? saved : p) : [...prev, saved];
           });
-          handleSelectIpProfile(saved.profile_id);
+          handleSelectIpProfile(saved.profile_id, saved);
         }}
         onDeleted={deletedId => {
           setIpProfiles(prev => prev.filter(p => p.profile_id !== deletedId));
@@ -1156,7 +1319,7 @@ function StudioSession({
         onNotify={onNotify}
       />
       <section className="wb-home-recent">
-        <header><h2>接着上次的灵感</h2><button disabled={!onOpenPage} onClick={() => onOpenPage?.("history")}>查看全部 →</button></header>
+        <header><h2>最近更新</h2><button disabled={!onOpenPage} onClick={() => onOpenPage?.("history")}>查看全部 →</button></header>
         {recentScripts.length ? <ul>{recentScripts.slice(0, 3).map(script => <li key={script.id}>
           <button disabled={!onOpenHistoryScript} onClick={() => onOpenHistoryScript?.(script)}><FileText size={16} />{script.title}</button>
         </li>)}</ul> : <p className="wb-empty">暂无历史文稿</p>}
@@ -1165,65 +1328,45 @@ function StudioSession({
     </>}
 
     {step === 1 && <>
-      <div className="wb-style-pack-bar" role="radiogroup" aria-label="切换对标博主风格">
-        <span className="wb-style-pack-bar-label">对标博主风格</span>
-        <div className="wb-style-pack-pills">
-          {availableStylePacks.map(pack => {
-            const active = pack.pack_id === activeStylePack.pack_id;
-            return (
-              <button key={pack.pack_id} type="button" role="radio" aria-checked={active}
-                className="wb-style-pack-pill"
-                onClick={() => handleSelectStylePack(pack.pack_id)}>
-                <strong>{pack.short_name || pack.display_name}</strong>
-                <span>{pack.archetype_label} · {pack.length_policy.target_min_chars}–{pack.length_policy.target_max_chars}字</span>
+      <section className="studio-confirm">
+        <header><h1>选择讲法</h1>
+          <select aria-label="切换口播风格" value={activeStylePack.pack_id} disabled={busy} onChange={e => handleSelectStylePack(e.target.value)}>
+            {availableStylePacks.map(p => <option key={p.pack_id} value={p.pack_id}>{p.short_name || p.display_name} · {p.format_label}</option>)}
+          </select>
+        </header>
+        <p className="studio-topic">{topic}</p>
+        <div className="studio-choices">
+          {visibleChoices.map((a, i) => {
+            const [name, description] = approaches[a.id] || [a.name, a.tagline];
+            const checked = chosen.includes(a.id);
+            return <article key={a.id} data-selected={checked}>
+              <button className="studio-check" aria-pressed={checked} disabled={busy} onClick={() => setSelectedArchs(prev => toggle(prev, a.id))}>
+                <span className="studio-checkmark">{checked && <Check size={14} />}</span>
+                <strong>{name}</strong>
+                {i === 0 && <small>首选</small>}
+                <span className="studio-description">{description}</span>
               </button>
-            );
+              <button className="studio-example" disabled={busy} onClick={() => setDrawer(a)}>查看示例 <ArrowRight size={14} /></button>
+            </article>;
           })}
         </div>
-      </div>
-
-      <div className="wb-arch-toolbar">
-        <div>
-          <h1 style={{ margin: "0 0 6px" }}>选择文稿架构（支持多选）</h1>
-          <p>
-            选题：<strong>{topic}</strong> · 风格：<strong>{activeStylePack.short_name}</strong>（{activeStylePack.format_label}，目标 {activeStylePack.length_policy.target_min_chars}–{activeStylePack.length_policy.target_max_chars} 字） · 已选 <strong>{selectedArchs.length}</strong> 个架构
-          </p>
-        </div>
-        <div className="wb-chips">
-          <button className="wb-chip" onClick={() => setSelectedArchs(packArchitectures.map(a => a.id))}>全选 {packArchitectures.length} 种</button>
-          <button className="wb-chip" onClick={() => setSelectedArchs([recommendedArchId])}>仅选推荐</button>
-        </div>
-      </div>
-
-      <div className="wb-architectures">
-        {packArchitectures.map(a => {
-          const checked = selectedArchs.includes(a.id);
-          return <article key={a.id} className="wb-architecture-card" aria-pressed={checked}
-            style={{ cursor: "pointer" }}
-            onClick={() => setSelectedArchs(prev => toggle(prev, a.id))}>
-            <div className="wb-arch-card-head">
-              <span className="wb-arch-check" aria-hidden="true">{checked && <Check size={13} />}</span>
-              {a.id === recommendedArchId && <span className="wb-arch-badge">推荐</span>}
-            </div>
-            <h3 style={{ margin: "4px 0 6px" }}>{a.name}</h3>
-            <p style={{ margin: "0 0 12px", color: "var(--text-secondary)", fontSize: 13 }}>{a.tagline}</p>
-            <div className="wb-chips" onClick={e => e.stopPropagation()}>
-              <button className="wb-chip" aria-pressed={checked} onClick={() => setSelectedArchs(prev => toggle(prev, a.id))}>
-                {checked ? "已勾选" : "勾选"}
-              </button>
-              <button className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => setDrawer(a)}>查看示例</button>
-            </div>
-          </article>;
-        })}
-      </div>
-
-      <div className="wb-chips" style={{ justifyContent: "space-between" }}>
-        <button className="wb-chip" onClick={() => setStep(0)}>← 返回修改选题</button>
-        <button className="wb-primary" disabled={!selectedArchs.length} onClick={startBatchGeneration}>
-          <Sparkles size={16} />
-          直接生成 {selectedArchs.length} 篇口播稿 →
-        </button>
-      </div>
+        {!ranked.length && <p role="status">此风格暂无可用讲法，请切换风格</p>}
+        {ranked.length > 3 && <button className="studio-options" disabled={busy} aria-expanded={showMore} onClick={() => setShowMore(!showMore)}>
+          {showMore ? "收起" : "更多讲法"} <ChevronDown size={15} />
+        </button>}
+        <dl className="studio-summary">
+          <dt>已选讲法</dt><dd aria-live="polite">{chosen.map(id => approaches[id]?.[0] || ranked.find(a => a.id === id)?.name).join("、") || "尚未选择"}</dd>
+          <dt>资料范围</dt><dd>{activeIpProfile.name} · {apiMode === "mock" ? "演示数据" : isStudyAbroad ? "公开信息、留学资料" : "公开信息"}{countryLabel && " · " + countryLabel}</dd>
+          {selectedHotNews && <><dt>关联热点</dt><dd>{selectedHotNews.headline}</dd></>}
+          <dt>预计口播</dt><dd>每篇约 {Math.ceil(policy.target_min_chars / 4)}–{Math.ceil(policy.target_max_chars / 4)} 秒 · {apiMode === "mock" ? "演示模式" : "按实际模型用量计费"}</dd>
+        </dl>
+        <footer>
+          <button className="studio-options" disabled={busy} onClick={() => setStep(0)}>返回修改选题</button>
+          <button className="wb-primary" disabled={!chosen.length || busy || !validIp} onClick={() => void startBatchGeneration()}>
+            {submitting ? <><Loader2 size={16} />提交中…</> : <><Sparkles size={16} />生成 {chosen.length} 篇</>}
+          </button>
+        </footer>
+      </section>
     </>}
 
     {step === 2 && <>
@@ -1234,22 +1377,30 @@ function StudioSession({
             const doc = docsByArch[aid];
             const label = item?.architecture_name || doc?.architectureName || ARCHITECTURES.find(a => a.id === aid)?.name || aid;
             const status = item?.status || (doc ? "done" : "running");
-            return <button key={aid} role="tab" className="wb-batch-tab" aria-selected={activeArchId === aid}
+            return <button key={aid} disabled={comparing || revising || extractingRule || submitting} role="tab" className="wb-batch-tab" aria-selected={activeArchId === aid}
               onClick={() => { setActiveArchId(aid); setReviseOpen(false); setRuleWorkspaceMode("normal"); }}>
-              <span>{label}</span>
+              <span>{approaches[aid]?.[0] || label}</span>
               {status === "running" || status === "queued"
                 ? <Loader2 size={14} style={{ animation: "spin 1s linear infinite" }} />
                 : status === "done" ? <Check size={14} color="var(--status-success)" /> : <span style={{ color: "var(--status-error)" }}>!</span>}
             </button>;
           })}
         </div>
-        <div className="wb-chips">
-          <button className="wb-chip" onClick={() => setStep(1)}>切换/增选架构</button>
-          <button className="wb-chip" onClick={() => setStep(0)}>新建选题</button>
-        </div>
       </div>
 
-      {anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
+      {pollPaused && <div className="wb-chips" role="alert">
+        无法获取任务进度
+        <button className="wb-chip" onClick={() => setPollPaused(false)}>重新查询</button>
+        <button className="wb-chip" onClick={() => {
+          if (!window.confirm("停止跟踪后无法取回未完成的文稿，后台任务可能仍在运行并计费。继续吗？")) return;
+          setJobId(null);
+          setPollPaused(false);
+          setBatchItems(prev => prev.filter(item => item.status === "done" || item.status === "error"));
+          const completed = Object.keys(docsByArch);
+          if (completed.length) setActiveArchId(completed[0]); else setStep(1);
+        }}>停止跟踪</button>
+      </div>}
+      {!pollPaused && anyRunning && <div className="wb-batch-progress-list" role="status" aria-live="polite">
         <div style={{ fontWeight: 600, fontSize: 12.5, color: "var(--text-primary)" }}>
           正在并行生成中，先完成的架构可点击上方标签提前审稿
         </div>
@@ -1274,7 +1425,7 @@ function StudioSession({
         </div>)}
       </div>}
 
-      {!activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
+      {!pollPaused && !activeDoc && activeBatchItem && (activeBatchItem.status === "running" || activeBatchItem.status === "queued") && (
         <div className="wb-script-card">
           <div className="wb-script-card-head">
             <span className="wb-script-style-label"><strong>{activeBatchItem.architecture_name}</strong></span>
@@ -1295,16 +1446,18 @@ function StudioSession({
           <div className="wb-empty" style={{ padding: "56px 24px", color: "var(--status-error)" }}>
             <p style={{ fontWeight: 600, margin: "0 0 8px" }}>{activeBatchItem.architecture_name} 生成失败</p>
             <p style={{ margin: "0 0 16px", fontSize: 13 }}>{activeBatchItem.error}</p>
-            <button className="wb-primary" onClick={startBatchGeneration}>重新生成</button>
+            <button className="wb-primary" disabled={busy || !apiConnected} onClick={() => void startBatchGeneration(activeArchId)}>仅重试本篇</button>
           </div>
         </div>
       )}
 
       {activeDoc && report && <>
-        {isStudyAbroad && hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
+        {!comparing && !revising && hardSafetyItems.length > 0 && <section className="wb-safety-bar" data-state="alert">
           <div className="wb-safety-summary">
             <span style={{ color: "var(--status-error)", fontWeight: 600 }}>
-              违禁词提醒：{hardSafetyItems.flatMap(item => item.matches.length ? item.matches : [item.detail]).join("、")}
+              表达提醒　{hardSafetyItems.map(item => item.matches.length ? item.matches.map(match =>
+                <button key={item.id + match} className="studio-issue" onClick={() => locateMatch(match)}>{match}</button>
+              ) : item.detail)}
             </span>
             {hardSafetyItems.some(i => i.id === "style") && (
               <button type="button" className="wb-rewrite" style={{ marginTop: 0 }} onClick={() => {
@@ -1321,28 +1474,28 @@ function StudioSession({
         <article className="wb-script-card">
           <header className="wb-script-card-head">
             <span className="wb-script-style-label" style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <strong>{activeDoc.architectureName}</strong>
+              <strong>{approaches[activeDoc.architectureId]?.[0] || activeDoc.architectureName}</strong>
+              {activeDoc.modeUsed === "mock" && <span>演示稿</span>}
               <span className="wb-arch-badge">{activeDocPack.short_name || activeDocPack.display_name} · {activeDocPack.format_label}</span>
             </span>
-            <div className="wb-script-head-actions">
+            {!comparing && <div className="wb-script-head-actions">
               <button type="button" className="wb-script-outline-btn"
                 data-active={ruleWorkspaceMode === "annotations"}
-                onClick={openAnnotationsMode}>
+                disabled={revising || extractingRule} onClick={openAnnotationsMode}>
                 批注模式{activeAnnotations.length ? ` (${activeAnnotations.length})` : ""}
               </button>
               <button type="button" className="wb-script-outline-btn"
-                data-active={ruleWorkspaceMode === "direct_edit"}
-                onClick={openDirectEditMode}>
-                微调稿子
+                disabled={revising || extractingRule} onClick={openDirectEditMode}>
+                微调文稿
               </button>
               <button type="button" className="wb-script-outline-btn" disabled={exporting} onClick={handleExportWord}>
                 {exporting ? "导出中…" : "导出 Word"}
               </button>
               <button type="button" className="wb-script-soft-btn" disabled={revising}
                 onClick={() => { setRuleWorkspaceMode("normal"); setReviseOpen(prev => !prev); }}>
-                {revising ? "修改中…" : "修改此稿"}
+                {revising ? "修改中…" : "AI 改写"}
               </button>
-            </div>
+            </div>}
           </header>
 
           {ruleWorkspaceMode === "annotations" && (
@@ -1360,6 +1513,13 @@ function StudioSession({
 
           {ruleWorkspaceMode === "direct_edit" && (
             <ScriptDirectEditWorkspace
+              preview={preview}
+              onApply={() => {
+                if (preview && legacyIp) setConfirmedIp(legacyIp);
+                updateActiveDoc({ title: directEditTitle, body: directEditBody, saved: false,
+                  conversationId: preview ? previewConversation ?? activeDoc.conversationId : activeDoc.conversationId });
+                setRuleWorkspaceMode("normal");
+              }}
               originalTitle={activeDoc.title}
               originalBody={activeDoc.body}
               revisedTitle={directEditTitle}
@@ -1375,6 +1535,14 @@ function StudioSession({
           )}
 
           {ruleWorkspaceMode === "normal" && reviseOpen && <div className="wb-script-revise-bar">
+            {!source && !loadedScript?.ipProfileId ? (
+              <label>原稿未记录 IP，改写使用
+                <select className="wb-field" aria-label="改写 IP" value={legacyIp} onChange={e => setLegacyIp(e.target.value)} disabled={revising}>
+                  <option value="">请选择 IP</option>
+                  {ipProfiles.map(ip => <option key={ip.profile_id} value={ip.profile_id}>{ip.name}</option>)}
+                </select>
+              </label>
+            ) : <span>{docIp ? "改写 IP · " + docIp.name : "原 IP 不可用，暂时无法改写"}</span>}
             <div className="wb-quick-revise-chips">
               <span>快捷精修：</span>
               {QUICK_REVISE_PRESETS.map(preset => {
@@ -1382,7 +1550,7 @@ function StudioSession({
                   ? `删掉重复铺垫和原地复读段落，把整篇收紧到 ${activeDocPack.length_policy.target_min_chars}-${activeDocPack.length_policy.target_max_chars} 字高密度口播`
                   : preset.instruction;
                 return (
-                  <button key={preset.label} type="button" disabled={revising}
+                  <button key={preset.label} type="button" disabled={revising || !docIp}
                     onClick={() => { setReviseInput(inst); void handleRevise(inst); }}>
                     {preset.label}
                   </button>
@@ -1390,13 +1558,13 @@ function StudioSession({
               })}
             </div>
             <div className="wb-script-revise-row">
-              <input autoFocus value={reviseInput}
+              <input aria-label="改写要求" autoFocus disabled={revising} value={reviseInput}
                 placeholder="输入对本稿的修改意见，例如：把第2段案例精简成2句、语气再干脆一点…"
                 onChange={e => setReviseInput(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleRevise(); }} />
               <button type="button" className="wb-primary" style={{ minHeight: 34 }}
-                disabled={!reviseInput.trim() || revising} onClick={() => void handleRevise()}>
-                {revising ? "精修中…" : "确认修改"}
+                disabled={!reviseInput.trim() || revising || !docIp} onClick={() => void handleRevise()}>
+                {revising ? "精修中…" : "预览改写"}
               </button>
             </div>
           </div>}
@@ -1416,21 +1584,33 @@ function StudioSession({
                   <span className="wb-cost-badge" title={formatCostTooltip(activeDoc.costUsage)}>本次花费 {formatCny(activeDoc.costCny)}</span>
                 </>}
               </div>
-              <span className="wb-script-save-state" data-dirty={!activeDoc.saved}>
-                {activeDoc.saved ? "已保存" : "未保存修改"}
+              <span role="status" className="wb-script-save-state" data-dirty={!activeDoc.saved}>
+                {savingId === activeDoc.id ? "同步中…" : activeDoc.syncFailed ? "同步失败" : activeDoc.saved ? (apiConnected ? "已同步" : "离线") : "草稿"}
               </span>
             </div>
 
-            <input className="wb-script-title-input" aria-label="文稿标题" value={activeDoc.title}
-              placeholder="输入少于 20 字的强钩子标题…"
-              onChange={e => updateActiveDoc({ title: e.target.value, saved: false })} />
+            <textarea ref={titleInput} rows={1} className="wb-script-title-input" readOnly={revising} aria-label="文稿标题" value={activeDoc.title}
+              placeholder="文稿标题" onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) e.preventDefault(); }}
+              onChange={e => updateActiveDoc({ title: e.target.value.replace(/[\r\n]+/g, " "), saved: false })} />
 
-            <textarea className="wb-script-body-textarea" aria-label="口播稿正文" value={activeDoc.body}
+            <textarea ref={bodyInput} className="wb-script-body-textarea" readOnly={revising} aria-label="口播稿正文" value={activeDoc.body}
               rows={Math.max(12, Math.min(28, activeDoc.body.split("\n").length + 4))}
               placeholder="直接在此处自由修改口播稿内容…"
               onChange={e => updateActiveDoc({ body: e.target.value, saved: false })} />
 
-            <div className="wb-script-duration">参考时长约 {report.stats.estimatedSeconds} 秒</div>
+            <div className="studio-checks">
+              <details><summary>依据 · {activeDoc.officialFindings.some(f => f.conflictNote) ? "来源冲突" : "待核实"}</summary>
+                {!activeDoc.officialFindings.length && <p>暂无可追溯来源</p>}
+                {activeDoc.officialFindings.map((finding, i) => <p key={i}>
+                  {/^https?:\/\//i.test(finding.url) && <a href={finding.url} target="_blank" rel="noopener noreferrer">{finding.domain || "原文"} ↗ </a>}
+                  {finding.summary} {finding.conflictNote && <strong>{finding.conflictNote}</strong>}
+                </p>)}
+              </details>
+              <details><summary>表达检查 · 当前 {report.overallScore} 分</summary>
+                {loadedScript?.id === activeDoc.id && loadedScript.criticScore != null && <p>历史记录 {loadedScript.criticScore} 分</p>}
+                {report.items.map(item => <p key={item.id} data-status={item.status}><strong>{item.name}</strong>　{item.detail} {item.matches.filter(m => !item.detail.includes(m)).join("、")}</p>)}
+              </details>
+            </div>
           </div>}
 
           {ruleWorkspaceMode === "normal" && <footer className="wb-script-card-foot">
@@ -1439,13 +1619,13 @@ function StudioSession({
                 <Copy size={15} />复制全文
               </button>
               <button type="button" className="wb-script-ghost-btn"
-                disabled={activeDoc.title === activeDoc.originalTitle && activeDoc.body === activeDoc.originalBody}
+                disabled={revising || activeDoc.title === activeDoc.originalTitle && activeDoc.body === activeDoc.originalBody}
                 onClick={handleRestore}>
                 <RotateCcw size={15} />恢复版本
               </button>
             </div>
             <button type="button" className="wb-script-save-btn" data-dirty={!activeDoc.saved}
-              disabled={saving || !onSaveToHistory || !activeDoc.body.trim()}
+              disabled={saving || revising || !onSaveToHistory || !activeDoc.body.trim()}
               onClick={handleSave}>
               {saving ? "保存中…" : "保存口播稿"}
             </button>
@@ -1462,7 +1642,7 @@ function StudioSession({
     {activeExtraction && activeDoc && (
       <RuleProposalModal
         extraction={activeExtraction}
-        topic={topic || activeDoc.title}
+        topic={docTopic || activeDoc.title}
         originalTitle={activeDoc.title}
         originalBody={activeDoc.body}
         annotations={activeAnnotations}
@@ -1470,16 +1650,16 @@ function StudioSession({
         revisedBody={directEditBody}
         userNote={directEditNote}
         architectureId={activeDoc.architectureId}
-        styleProfileId={styleProfileId}
-        targetCountries={countries}
-        targetSchools={schoolIds}
-        targetAudience={readership}
+        styleProfileId={source?.style_profile_id || "standard_balanced"}
+        targetCountries={docCountries}
+        targetSchools={docSchools}
+        targetAudience={docAudience}
         apiMode={apiMode}
         isAdmin={isAdmin}
         onUpdateExtraction={setActiveExtraction}
         onClose={() => setActiveExtraction(null)}
         onSubmitted={async () => {
-          setRuleWorkspaceMode("normal");
+          setActiveExtraction(null);
           await onRulesChanged?.();
         }}
         onNotify={onNotify}

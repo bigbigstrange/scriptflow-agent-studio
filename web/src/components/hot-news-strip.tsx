@@ -86,7 +86,7 @@ export function HotNewsStrip({
       <header className="wb-hot-news-head">
         <div className="wb-hot-news-title">
           <Flame size={15} aria-hidden="true" />
-          <h2>全网今日热点</h2>
+          <h2>今日热点</h2>
           {feed?.date && <span className="wb-hot-news-date">{feed.date}</span>}
         </div>
         <div className="wb-hot-news-tools">
@@ -105,12 +105,12 @@ export function HotNewsStrip({
           </div>
           <button
             type="button"
-            className="wb-chip wb-hot-news-refresh"
+            aria-label="刷新热点" className="wb-chip wb-hot-news-refresh"
             disabled={loading || refreshing}
             onClick={() => void handleRefresh()}
           >
             <RefreshCw size={13} style={refreshing ? { animation: "spin 1s linear infinite" } : undefined} />
-            {refreshing ? "拉取中" : "刷新"}
+            <span>{refreshing ? "拉取中" : "刷新"}</span>
           </button>
         </div>
       </header>
@@ -121,7 +121,7 @@ export function HotNewsStrip({
           <span>正在拉取各平台今日热点…</span>
         </div>
       ) : filtered.length ? (
-        <div className="wb-hot-news-grid">
+        <div className="wb-hot-news-grid" key={activePlatform}>
           {filtered.map(item => {
             const active = selectedNewsId === item.id;
             const platLabel = item.platform_label || "全网新闻";

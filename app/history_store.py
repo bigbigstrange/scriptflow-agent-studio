@@ -43,6 +43,7 @@ class StoredScriptRecord(BaseModel):
     architectureId: str = "onion_four_layers"
     stylePackId: str = "xiaolin"
     stylePackName: str = ""
+    ipProfileId: str = ""
     tenantId: str = "default"
     industryId: str = "study_abroad"
     updatedAt: str = ""

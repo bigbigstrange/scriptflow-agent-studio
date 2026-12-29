@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
-  FolderOpen, Home, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
+  AudioLines, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
   Search, Settings, SlidersHorizontal, Sparkles, Users, X,
 } from "lucide-react";
 import {
@@ -42,20 +42,19 @@ export interface WorkbenchShellProps {
 }
 
 const memberPages = [
-  { id: "create", name: "创作文稿", icon: PenLine },
-  { id: "disassembly", name: "博主拆解与架构库", icon: Sparkles },
+  { id: "create", name: "写稿工作台", icon: PenLine },
   { id: "history", name: "历史文稿", icon: FileClock },
+  { id: "disassembly", name: "风格与拆解", icon: Sparkles },
 ] as const;
 
-const adminPages = [
-  { id: "create", name: "创作文稿", icon: PenLine },
-  { id: "disassembly", name: "博主拆解与架构库", icon: Sparkles },
-  { id: "knowledge", name: "知识库", icon: BookOpen },
-  { id: "history", name: "历史文稿", icon: FileClock },
-  { id: "rules", name: "写稿规则库", icon: SlidersHorizontal },
-  { id: "audit", name: "操作记录与费用", icon: Activity },
-  { id: "members", name: "成员账号管理", icon: Users },
+const managementPages = [
+  { id: "rules", name: "写稿规则", icon: SlidersHorizontal },
+  { id: "audit", name: "记录与用量", icon: Activity },
+  { id: "members", name: "团队成员", icon: Users },
 ] as const;
+
+const studioPages = [...memberPages, { id: "knowledge", name: "资料库", icon: BookOpen }] as const;
+const adminPages = [...studioPages, ...managementPages] as const;
 
 interface SearchEntry {
   label: string;
@@ -172,7 +171,16 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
   const engineLabel = apiConnected ? (live ? "AI 写作模式" : "演示模式") : "本地模式";
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [expanded, setExpanded] = useState(true);
+  const mainRef = useRef<HTMLElement>(null);
+  const positions = useRef(new Map<NavPageId, number>());
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    main.scrollTop = positions.current.get(page) ?? 0;
+    function remember() { if (main) positions.current.set(page, main.scrollTop); }
+    main.addEventListener("scroll", remember);
+    return () => main.removeEventListener("scroll", remember);
+  }, [page]);
   const [search, setSearch] = useState(false);
   const [account, setAccount] = useState(false);
   const [recentFilter, setRecentFilter] = useState<string | null>(null);
@@ -184,6 +192,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setAccount(false);
@@ -201,9 +210,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
     return () => window.removeEventListener("keydown", keydown);
   }, [drawer, account]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!drawer) return;
-    closeDrawer.current?.focus();
+    closeDrawer.current?.focus({ preventScroll: true });
     const media = window.matchMedia("(max-width: 820px)");
     function resize() { if (!media.matches) setDrawer(false); }
     media.addEventListener("change", resize);
@@ -230,12 +239,18 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
     requestAnimationFrame(() => trigger.current?.focus());
   }
 
+  function renderPage({ id, name, icon: Icon }: typeof adminPages[number]) {
+    return <button key={id} className="wb-nav-btn" aria-current={page === id ? "page" : undefined}
+      aria-label={name} title={name} onClick={() => navigate(id)}>
+      <Icon size={17} /><span className="wb-label">{name}</span>
+    </button>;
+  }
   const pageName = pages.find(item => item.id === page)?.name;
   const recent = [...history].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
   const filteredRecent = recent.filter(script => script.title.toLowerCase().includes((recentFilter ?? "").trim().toLowerCase()));
   return (
     <div className="workbench" data-collapsed={collapsed} data-drawer={drawer}>
-      {drawer && <button className="wb-scrim" tabIndex={-1} aria-label="关闭导航" onClick={dismissDrawer} />}
+      {drawer && <button className="wb-scrim" tabIndex={-1} aria-label="收起侧边栏" onClick={dismissDrawer} />}
       <aside ref={sidebar} className="wb-sidebar" aria-label="工作台导航" role={drawer ? "dialog" : undefined}
         aria-modal={drawer || undefined} onKeyDown={event => {
           if (!drawer || event.key !== "Tab") return;
@@ -245,7 +260,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           if (!event.shiftKey && event.target === last) { event.preventDefault(); first?.focus(); }
         }}>
         <div className="wb-brand">
-          <span className="wb-brand-mark" aria-hidden="true"><Sparkles size={19} /></span><strong>Link AI</strong>
+          <span className="wb-brand-mark" aria-hidden="true"><AudioLines size={21} /></span><strong>Link AI</strong>
           <button className="wb-icon-btn wb-desktop-only" onClick={() => setCollapsed(!collapsed)}
             aria-label={collapsed ? "展开侧栏" : "折叠侧栏"} title={collapsed ? "展开侧栏" : "折叠侧栏"}>
             {collapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
@@ -256,31 +271,9 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           <Plus size={18} /><span className="wb-label">新建口播文稿</span>
         </button>
         <nav className="wb-navigation" aria-label="主导航">
-          <div className="wb-nav-heading">工作台</div>
-          <button className="wb-nav-btn" aria-label="创作中心（首页）" title="创作中心（首页）" onClick={() => navigate("create", { kind: "home" })}>
-            <Home size={17} /><span className="wb-label">创作中心（首页）</span>
-          </button>
-          <button className="wb-nav-btn wb-group" aria-label="口播工作台" title="口播工作台" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            <FolderOpen size={17} /><span className="wb-label">口播工作台</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-          {expanded && <div className="wb-subnav">{pages.map(({ id, name, icon: Icon }) => (
-            <button key={id} className="wb-nav-btn" aria-current={page === id ? "page" : undefined}
-              aria-label={name} title={name} onClick={() => navigate(id)}>
-              <Icon size={16} /><span className="wb-label">{name}</span>
-            </button>
-          ))}
-          {!isAdmin && onOpenMyRules && (
-            <button className="wb-nav-btn" aria-label="我的规则" title="我的规则" onClick={() => {
-              setDrawer(false);
-              setAccount(false);
-              onOpenMyRules();
-            }}>
-              <SlidersHorizontal size={16} /><span className="wb-label">我的规则</span>
-            </button>
-          )}
-          </div>}
+          {(isAdmin ? studioPages : memberPages).map(renderPage)}
           <div className="wb-recent">
-            <div className="wb-recent-head">最近访问
+            <div className="wb-recent-head">最近更新
               <button className="wb-icon-btn" aria-label="搜索最近文稿" aria-expanded={recentFilter !== null}
                 onClick={() => setRecentFilter(recentFilter === null ? "" : null)}><Search size={15} /></button>
             </div>
@@ -288,6 +281,18 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
             {filteredRecent.map(script => <button key={script.id} title={script.title} aria-label={script.title} className="wb-nav-btn"
               onClick={() => navigate("history", { kind: "script", id: script.id })}><FileText size={15} /><span className="wb-label">{script.title}</span></button>)}
             {!filteredRecent.length && <div className="wb-empty">暂无匹配文稿</div>}
+          </div>
+          <div className="wb-management">
+            <div className="wb-nav-heading">管理</div>
+            {isAdmin ? managementPages.map(renderPage) : onOpenMyRules && (
+              <button className="wb-nav-btn" aria-label="我的规则" title="我的规则" onClick={() => {
+                setDrawer(false);
+                setAccount(false);
+                onOpenMyRules();
+              }}>
+                <SlidersHorizontal size={17} /><span className="wb-label">我的规则</span>
+              </button>
+            )}
           </div>
         </nav>
         <footer className="wb-sidebar-footer">
@@ -308,16 +313,12 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
       <header className="wb-topbar" inert={drawer}>
         <div className="wb-breadcrumb">
           <button ref={trigger} className="wb-icon-btn wb-mobile-only" aria-label="打开导航" aria-expanded={drawer} onClick={() => { setAccount(false); setDrawer(true); }}><Menu size={19} /></button>
-          <span className="wb-parent">口播工作台</span><ChevronRight className="wb-parent" size={14} /><strong>{pageName}</strong>
+          <strong>{pageName}</strong>
         </div>
         <div className="wb-top-actions">
           <button className="wb-search-trigger" aria-label="打开工作台搜索" onClick={() => { setAccount(false); setSearch(true); }}>
             <Search size={15} /><span>{isAdmin ? "搜索文稿或知识库" : "搜索历史文稿"}</span><kbd>Ctrl K</kbd>
           </button>
-          <div className="wb-top-tool-group" role="group" aria-label="快捷导航">
-            {isAdmin && <button className="wb-icon-btn" aria-label="打开知识库" title="知识库" onClick={() => navigate("knowledge")}><BookOpen size={17} /></button>}
-            <button className="wb-icon-btn" aria-label="打开历史文稿" title="历史文稿" onClick={() => navigate("history")}><FileClock size={17} /></button>
-          </div>
           <div ref={accountWrap} className="wb-account-wrap">
             <button ref={accountButton} aria-label={displayName + "账号菜单"} aria-expanded={account} className="wb-account" onClick={() => setAccount(!account)}>
               <span className="wb-avatar">{Array.from(displayName)[0]}</span><span className="wb-label">{displayName}</span><ChevronDown size={14} />
@@ -345,7 +346,7 @@ export function WorkbenchShell({ page, onNavigate, history = INITIAL_HISTORY_SCR
           </div>
         </div>
       </header>
-      <main className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
+      <main ref={mainRef} className={isHomeAtmosphere ? "wb-main is-home-atmosphere" : "wb-main"} inert={drawer}>{children}</main>
       {search && <SearchModal history={history} kbCategories={kbCategories} isAdmin={isAdmin} onNavigate={navigate} onClose={() => setSearch(false)} />}
     </div>
   );

@@ -14,12 +14,14 @@ interface ScriptDirectEditWorkspaceProps {
   onChangeRevisedBody: (value: string) => void;
   onChangeUserNote: (value: string) => void;
   onExtractRules: () => void;
+  onApply: () => void;
+  preview: boolean;
   onClose: () => void;
 }
 
 export function ScriptDirectEditWorkspace({
   originalTitle, originalBody, revisedTitle, revisedBody, userNote, extracting,
-  onChangeRevisedTitle, onChangeRevisedBody, onChangeUserNote, onExtractRules, onClose,
+  onChangeRevisedTitle, onChangeRevisedBody, onChangeUserNote, onExtractRules, onClose, onApply, preview,
 }: ScriptDirectEditWorkspaceProps) {
   const diffStats = useMemo(() => {
     const titleChanged = originalTitle.trim() !== revisedTitle.trim();
@@ -42,9 +44,9 @@ export function ScriptDirectEditWorkspace({
   return (
     <section className="wb-v22-workspace">
       <header className="wb-v22-bar">
-        <strong>微调稿子</strong>
+        <strong>{preview ? "AI 改写对比" : "微调文稿"}</strong>
         <button type="button" className="wb-chip" onClick={onClose}>
-          <X size={14} />返回编辑
+          <X size={14} />放弃修改
         </button>
       </header>
 
@@ -54,7 +56,7 @@ export function ScriptDirectEditWorkspace({
             <strong>原稿</strong>
             {diffStats.hasAnyChange && (
               <span className="wb-direct-diff-pill">
-                变动 {diffStats.changedOrigCount + (diffStats.titleChanged ? 1 : 0)} 处
+                删改 {diffStats.changedOrigCount} 行 · 新增 {diffStats.addedRevCount} 行
               </span>
             )}
           </div>
@@ -98,6 +100,7 @@ export function ScriptDirectEditWorkspace({
 
       <div className="wb-direct-note-row">
         <input
+          aria-label="修改重点"
           value={userNote}
           disabled={extracting}
           placeholder="可选：补充一句修改重点…"
@@ -108,14 +111,15 @@ export function ScriptDirectEditWorkspace({
       <footer className="wb-v22-foot" style={{ justifyContent: "flex-end" }}>
         <button
           type="button"
-          className="wb-primary"
+          className="wb-chip"
           disabled={(!diffStats.hasAnyChange && !userNote.trim()) || extracting}
           onClick={onExtractRules}
         >
           {extracting
             ? <><Loader2 size={15} style={{ animation: "spin 1s linear infinite" }} />分析中…</>
-            : <><Sparkles size={15} />沉淀为规则 →</>}
+            : <><Sparkles size={15} />提取偏好</>}
         </button>
+        <button type="button" className="wb-primary" disabled={extracting || !diffStats.hasAnyChange || !revisedBody.trim() || !revisedTitle.trim()} onClick={onApply}>应用到本稿</button>
       </footer>
     </section>
   );
