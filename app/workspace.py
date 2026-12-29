@@ -1,7 +1,7 @@
 """工作区边界。归属由会话和工作区目录确定，旧目录不作为缺省数据源。"""
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
 from typing import Literal
@@ -53,12 +53,22 @@ class AccessJournal:
         return found
 
 
+def today():
+    return datetime.now(timezone(timedelta(hours=8))).date()
+
+
 class MaterialInput(BaseModel):
+    title: str = Field(default="", max_length=100)
     original: str = Field(min_length=1, max_length=32000)
 
 
 class Review(BaseModel):
-    status: Literal["approved", "revoked"]
+    status: Literal["approved", "revoked", "rejected"]
+    version: int = Field(ge=1)
+    permission: str = Field(default="", max_length=240)
+    redacted: bool = False
+    note: str = Field(default="", max_length=400)
+    expires: date | None = None
     snippet: str = Field(default="", max_length=450)
     account_ids: list[str] = Field(default_factory=list)
     ip_ids: list[str] = Field(default_factory=list)
@@ -96,21 +106,54 @@ class MaterialStore:
         temp.write_text(json.dumps(items, ensure_ascii=False), encoding="utf-8")
         temp.replace(self.path)
 
-    def create(self, actor: ActorContext, original: str):
+    def create(self, actor: ActorContext, original: str, title: str = "", *, key: str | None = None):
+        if not original.strip():
+            raise ValueError("请填写资料原文")
         with self.lock:
             items = self._read()
-            key = uuid4().hex
-            items[key] = dict(id=key, original=original, owner=actor.account_id, team_id=actor.team_id,
-                              status="pending", version=1)
+            key = key or uuid4().hex
+            if key in items:
+                if items[key]["owner"] != actor.account_id:
+                    raise ValueError("资料编号已占用")
+                return items[key]
+            items[key] = dict(id=key, title=title.strip() or "未命名资料", original=original.strip(),
+                              owner=actor.account_id, team_id=actor.team_id, status="pending", version=1,
+                              submitted_at=datetime.now(timezone.utc).isoformat(), reviews=[])
             self._save(items)
             return items[key]
 
-    def review(self, key: str, review: Review, actor: ActorContext):
+    def review(self, key: str, review: Review, actor: ActorContext, *, allow_self: bool):
         with self.lock:
             items = self._read()
             item = items[key]
-            item.update(review.model_dump(), version=item["version"] + 1,
-                        reviewed_by=actor.account_id, reviewed_at=datetime.now(timezone.utc).isoformat())
+            if not actor.is_admin or item["team_id"] != actor.team_id:
+                raise PermissionError("无权审批")
+            if review.version != item["version"]:
+                raise ValueError("资料已更新，请刷新后核对最新版本")
+            if review.status == "revoked":
+                if item["status"] != "approved":
+                    raise ValueError("只能撤回已授权资料")
+            elif review.status == "rejected":
+                if item["status"] != "pending" or not review.note.strip():
+                    raise ValueError("请填写待审资料的退回原因")
+            else:
+                if actor.account_id == item["owner"] and not allow_self:
+                    raise PermissionError("请由另一位团队管理员审批")
+                if not review.redacted or not review.permission.strip():
+                    raise ValueError("请确认已脱敏并填写使用许可依据")
+                if review.expires and review.expires < today():
+                    raise ValueError("使用许可已过期")
+            now = datetime.now(timezone.utc).isoformat()
+            fields = review.model_dump(mode="json", exclude={"version"})
+            if review.status != "approved":
+                fields.update(account_ids=[], ip_ids=[], snippet="", permission="", redacted=False, expires=None)
+            item.update(fields, version=item["version"] + 1, reviewed_by=actor.account_id, reviewed_at=now)
+            item.setdefault("reviews", []).append(dict(
+                status=review.status, version=item["version"], at=now, reviewer=actor.account_id,
+                note=review.note, account_ids=fields["account_ids"], ip_ids=fields["ip_ids"],
+                self_review=actor.account_id == item["owner"], permission=fields["permission"],
+                expires=fields["expires"], redacted=fields["redacted"], snippet=fields["snippet"],
+            ))
             self._save(items)
             return item
 
@@ -123,4 +166,6 @@ class MaterialStore:
         with self.lock:
             return Evidence([dict(id=x["id"], version=x["version"], snippet=x["snippet"])
                              for x in self._read().values() if x["status"] == "approved"
+                             and x.get("redacted") and x.get("permission")
+                             and (not x.get("expires") or x["expires"] >= today().isoformat())
                              and actor.account_id in x["account_ids"] and ip_id in x["ip_ids"]])

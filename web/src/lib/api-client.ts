@@ -360,6 +360,7 @@ export interface HotNewsContext {
   bridge_angle?: string;
 }
 export interface GenerateBatchPayload extends TopicFields {
+  request_id?: string;
   architecture_ids: string[];
   style_profile_id?: string | null;
   style_pack_id?: string | null;
@@ -382,6 +383,8 @@ export interface BatchGeneratedScript {
   critic_report: BackendCriticReport;
 }
 export interface BatchItemState {
+  attempt?: number;
+  interrupted?: boolean;
   architecture_id: string;
   architecture_name: string;
   status: "queued" | "running" | "done" | "error";
@@ -391,6 +394,10 @@ export interface BatchItemState {
   script?: BatchGeneratedScript | null;
 }
 export interface BatchJobResponse {
+  parameters?: GenerateBatchPayload;
+  submitted_at?: string;
+  ip_profile_id?: string;
+  rules_version?: number;
   total_cost_cny?: number;
   total_cost_usd?: number;
   job_id: string;
@@ -589,6 +596,17 @@ export function searchKb(query: string, categoryId?: string) {
 export const prepareHooks = (payload: PrepareHooksPayload) => json<PrepareHooksResponse>("/api/prepare-hooks", "POST", payload);
 export const startGenerateBatch = (payload: GenerateBatchPayload) => json<BatchJobResponse>("/api/generate-batch", "POST", payload);
 export const pollGenerateBatch = (jobId: string) => json<BatchJobResponse>("/api/generate-batch/" + encodeURIComponent(jobId));
+export type JobSummary = Omit<BatchJobResponse, "items"> & {
+  mine: boolean; owner_id: string; total: number; done: number; interrupted: boolean;
+};
+export function listJobs(team: boolean, before = "") {
+  return json<{ jobs: JobSummary[]; before: string }>("/api/generate-batch?" +
+    new URLSearchParams({ team: String(team), before }));
+}
+export function retryBatchItem(id: string, item: BatchItemState) {
+  const query = new URLSearchParams({ architecture_id: item.architecture_id, attempt: String(item.attempt) });
+  return json<BatchJobResponse>("/api/generate-batch/" + encodeURIComponent(id) + "/retry?" + query, "POST");
+}
 export const reviseScript = (payload: ReviseScriptPayload) => json<ReviseScriptResponse>("/api/revise-script", "POST", payload);
 export const generateScript = (payload: GenerateScriptPayload) => json<GenerateScriptResponse>("/api/generate", "POST", payload);
 export const rewriteParagraph = (payload: RewriteParagraphPayload) => json<RewriteParagraphResponse>("/api/rewrite-paragraph", "POST", payload);
@@ -1137,6 +1155,8 @@ export interface IndustryPreset {
   sample_topics: string[];
 }
 export interface IPProfile {
+  access_version?: number;
+  allowed_account_ids?: string[];
   can_use?: boolean;
   can_edit?: boolean;
   profile_id: string;
@@ -1240,3 +1260,46 @@ export const fetchCreatorHandbooks = () =>
   json<{ handbooks: CreatorHandbookSummary[] }>("/api/disassembly/handbooks");
 export const readCreatorHandbook = (packId: string) =>
   json<CreatorHandbookDetail>("/api/disassembly/handbooks/" + encodeURIComponent(packId));
+
+export type MaterialDecision = "approved" | "rejected" | "revoked";
+export interface ReviewFields {
+  version: number;
+  snippet?: string;
+  permission?: string;
+  redacted?: boolean;
+  expires?: string | null;
+  account_ids?: string[];
+  ip_ids?: string[];
+  note?: string;
+}
+export interface Material extends ReviewFields {
+  id: string;
+  original: string;
+  title?: string;
+  owner: string;
+  status: "pending" | MaterialDecision;
+  submitted_at?: string;
+  reviews?: (ReviewFields & { status: MaterialDecision; at: string; reviewer: string; self_review: boolean })[];
+}
+export const fetchMaterials = () => json<Material[]>("/api/materials");
+export const fetchReviewPolicy = () => json<{ allow_self: boolean }>("/api/materials/policy");
+export const submitMaterial = (title: string, original: string) =>
+  json<Material>("/api/materials", "POST", { title, original });
+export const reviewMaterial = (id: string, decision: ReviewFields & { status: MaterialDecision }) =>
+  json<Material>("/api/materials/" + encodeURIComponent(id) + "/review", "PUT", decision);
+export const grantIp = (ip: IPProfile, ids: string[]) =>
+  json<IPProfile>("/api/ip-profiles/" + encodeURIComponent(ip.profile_id) + "/grants?version=" + ip.access_version, "PUT", ids);
+export const searchEvidence = (ip: string, query: string) =>
+  json<{ relative_path: string; snippet: string }[]>("/api/materials/search?" + new URLSearchParams({ ip_id: ip, q: query }));
+
+export type LegacyBinding = { owner_id: string; ip_id: string; pack_id: string; source: string };
+export type LegacyItem = {
+  id: string; title: string; kind: "script" | "pack" | "archive";
+  assignment: (LegacyBinding & { at: string; done: boolean; reviewer: string }) | null;
+};
+export const fetchLegacy = () => json<{ manager: boolean; entries: LegacyItem[] }>("/api/legacy");
+export const previewLegacy = (id: string) => json<{ payload: {
+  paragraphs?: { text: string }[]; handbook?: string; jobs?: unknown[]; stylePackName?: string;
+} }>("/api/legacy/" + encodeURIComponent(id));
+export const claimLegacy = (id: string, binding: LegacyBinding) =>
+  json("/api/legacy/" + encodeURIComponent(id) + "/claim", "POST", { ...binding, confirmed: true });

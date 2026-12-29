@@ -20,11 +20,11 @@ import {
 import { analyzeScriptRedlines, autoCleanAiStyle, type DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
   copyTextToClipboard, createClientId, exportDocxBlob, extractRuleProposal, fetchIpProfiles, pollGenerateBatch, reviseScript,
-  startGenerateBatch, triggerBlobDownload,
+  startGenerateBatch, retryBatchItem, triggerBlobDownload, type BatchJobResponse,
   type ApiMode, type BatchItemState, type CostUsage, type HotNewsItem, type IndustryPreset, type IPProfile, type RuleExtractionResult, type ScriptAnnotation,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta, type TrafficMode,
 } from "@/lib/api-client";
-import { checkedChoices, retainsNews, retryRequest, updateBatch } from "@/lib/workbench-flow";
+import { rememberSubmission, checkedChoices, retainsNews, retryRequest, updateBatch } from "@/lib/workbench-flow";
 import { HotNewsStrip } from "@/components/hot-news-strip";
 import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
 import { IPProfileModal } from "@/components/ip-profile-modal";
@@ -35,6 +35,7 @@ import "@/styles/workbench.css";
 
 interface CreateStudioProps {
   accountKey: string;
+  resume?: BatchJobResponse | null;
   onCurrentIp: (id: string) => void;
   onProfiles: (names: Record<string, string>) => void;
   canLeave: { current: () => boolean };
@@ -361,19 +362,21 @@ const FALLBACK_INDUSTRIES: IndustryPreset[] = [
 ];
 
 function StudioSession({
-  accountKey, onCurrentIp, onProfiles, canLeave, resetSignal, loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
+  accountKey, resume, onCurrentIp, onProfiles, canLeave, resetSignal, loadedScript, requestedStylePack, onSaveToHistory, onRulesChanged, onNotify, recentScripts = [], onOpenHistoryScript, onOpenPage, onStepChange,
   countries: catalog = COUNTRIES_AND_SCHOOLS, styleProfiles = DEFAULT_STYLE_PROFILES, stylePacks = [],
   dynamicRedlineConfig, isAdmin = false, operatorName = "", apiConnected, apiMode = "auto",
 }: CreateStudioProps) {
   const availableStylePacks = stylePacks.length ? stylePacks : [FALLBACK_XIAOLIN_STYLE_PACK];
-  const initialPackId = loadedScript?.stylePackId || "xiaolin";
+  const restored = resume?.parameters;
+  const initialPackId = restored?.style_pack_id || loadedScript?.stylePackId || "xiaolin";
   const initialPreset = PRESET_TOPICS.find(p => p.id === loadedScript?.id || p.title === loadedScript?.title);
-  const [step, setStep] = useState(loadedScript ? 2 : 0);
+  const [step, setStep] = useState(loadedScript || restored ? 2 : 0);
   const [homeMode, setHomeMode] = useState<"write" | "disassemble">("write");
   const [ipProfiles, setIpProfiles] = useState<IPProfile[]>(FALLBACK_IP_PROFILES);
   const [industryPresets, setIndustryPresets] = useState<IndustryPreset[]>(FALLBACK_INDUSTRIES);
   const identityKey = "wb.ip/" + accountKey;
   const [ipProfileId, setIpProfileId] = useState(() => {
+    if (restored?.ip_profile_id) return restored.ip_profile_id;
     if (loadedScript) return loadedScript.ipProfileId || "general_creator";
     try {
       return (accountKey && localStorage.getItem(identityKey)) || "general_creator";
@@ -381,25 +384,27 @@ function StudioSession({
   });
   const [confirmedIp, setConfirmedIp] = useState("");
   const [legacyIp, setLegacyIp] = useState("");
-  const [uncertain, setUncertain] = useState(false);
+  const pendingSubmit = useRef<{ body: string; token: string } | null>(null);
+  const sending = useRef(false);
+  const originalJob = useRef(resume?.job_id);
   const [pollPaused, setPollPaused] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [previewConversation, setPreviewConversation] = useState<string | null>();
   const [preview, setPreview] = useState(false);
-  const choiceKey = useRef("");
+  const choiceKey = useRef(restored ? JSON.stringify([restored.topic.trim(), initialPackId]) : "");
   const [ipModalOpen, setIpModalOpen] = useState(false);
   const [editingIp, setEditingIp] = useState<IPProfile | null>(null);
-  const [topic, setTopic] = useState(loadedScript?.topic || loadedScript?.title || "");
-  const [countries, setCountries] = useState<string[]>(loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
-  const [schoolIds, setSchools] = useState<string[]>(loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
+  const [topic, setTopic] = useState(restored?.topic || loadedScript?.topic || loadedScript?.title || "");
+  const [countries, setCountries] = useState<string[]>(restored?.target_countries ?? loadedScript?.countries ?? (loadedScript ? [loadedScript.country].filter(Boolean) : []));
+  const [schoolIds, setSchools] = useState<string[]>(restored?.target_schools ?? loadedScript?.schools ?? initialPreset?.defaultSchools ?? []);
   const [audience, setAudience] = useState<string[]>(initialPreset?.defaultAudienceIds || []);
-  const [extra, setExtra] = useState(loadedScript?.audience || "");
+  const [extra, setExtra] = useState(restored?.target_audience || loadedScript?.audience || "");
   const [stylePackId, setStylePackId] = useState<string>(initialPackId);
-  const [styleProfileId, setStyleProfileId] = useState<string>("standard_balanced");
-  const [trafficMode, setTrafficMode] = useState<TrafficMode>("pure_organic");
-  const trafficChosen = useRef(false);
+  const [styleProfileId, setStyleProfileId] = useState<string>(restored?.style_profile_id || "standard_balanced");
+  const [trafficMode, setTrafficMode] = useState<TrafficMode>(restored?.traffic_mode || "pure_organic");
+  const trafficChosen = useRef(!!restored);
   const [selectedHotNews, setSelectedHotNews] = useState<HotNewsItem | null>(null);
   const [filter, setFilter] = useState<"country" | "school" | "audience" | "style" | "pack" | "traffic" | null>(null);
   const [customAudienceOpen, setCustomAudienceOpen] = useState(false);
@@ -484,12 +489,12 @@ function StudioSession({
   const [activeExtraction, setActiveExtraction] = useState<RuleExtractionResult | null>(null);
 
   const [selectedArchs, setSelectedArchs] = useState<string[]>(() =>
-    loadedScript?.architectureId ? [loadedScript.architectureId] : [ARCHITECTURES[0].id]
+    restored?.architecture_ids ?? (loadedScript?.architectureId ? [loadedScript.architectureId] : [ARCHITECTURES[0].id])
   );
   const [drawer, setDrawer] = useState<Architecture | null>(null);
 
   // Batch generation & multi-script docs
-  const [batchItems, setBatchItems] = useState<BatchItemState[]>([]);
+  const [batchItems, setBatchItems] = useState<BatchItemState[]>(resume?.items ?? []);
   const [docsByArch, setDocsByArch] = useState<Record<string, EditableDoc>>(() => {
     if (!loadedScript) return {};
     const bodyText = paragraphsToBody(loadedScript.paragraphs);
@@ -517,9 +522,9 @@ function StudioSession({
     };
   });
   const [activeArchId, setActiveArchId] = useState<string>(() =>
-    loadedScript?.architectureId || ARCHITECTURES[0].id
+    restored?.architecture_ids[0] || loadedScript?.architectureId || ARCHITECTURES[0].id
   );
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<string | null>(resume?.job_id ?? null);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseInput, setReviseInput] = useState("");
   const [revising, setRevising] = useState(false);
@@ -561,7 +566,7 @@ function StudioSession({
 
   // 仅在同一标签页刷新时恢复选题，匿名身份不缓存，正文和 IP 业务资料不落盘。
   useEffect(() => {
-    if (!accountKey || loadedScript || resetSignal || requestedStylePack) return;
+    if (!accountKey || restored || loadedScript || resetSignal || requestedStylePack) return;
     try {
       const key = "wb.topic/" + accountKey;
       const raw = sessionStorage.getItem(key);
@@ -666,7 +671,7 @@ function StudioSession({
       }
     }
 
-    timer = window.setTimeout(poll, 1200);
+    timer = window.setTimeout(poll, resume ? 0 : 700);
     return () => { active = false; window.clearTimeout(timer); };
   }, [jobId, pollPaused, onNotify]);
 
@@ -738,7 +743,7 @@ function StudioSession({
     }
   }
 
-  const lastRequest = useRef<Parameters<typeof startGenerateBatch>[0] | null>(null);
+  const lastRequest = useRef<Parameters<typeof startGenerateBatch>[0] | null>(restored ?? null);
 
   async function startBatchGeneration(retryId?: string) {
     if ((retryId && !lastRequest.current) || submitting || jobId || (!retryId && (!validIp || !topic.trim()))) return;
@@ -822,11 +827,32 @@ function StudioSession({
       return;
     }
 
-    if (uncertain && !window.confirm("上次提交结果未知，任务可能已创建。再次提交可能重复计费，仍要继续吗？")) return;
+    if (sending.current) return;
+    const retryItem = batchItems.find(item => item.architecture_id === retryId);
+    if (retryId && (!retryItem || !originalJob.current)) return;
+    if (retryItem && (retryItem.interrupted || request.mode !== "mock") && !window.confirm(
+      request.mode === "mock" ? "仅重试中断的模拟稿件《" + retryItem.architecture_name + "》？" :
+      "仅重试《" + retryItem.architecture_name + "》。上次请求可能已计费，本次将重新调用模型，其他稿件不变。"
+    )) return;
+    const body = JSON.stringify(request);
+    sending.current = true;
     setSubmitting(true);
     try {
-      const job = await startGenerateBatch(request);
-      setUncertain(false);
+      let job: BatchJobResponse;
+      if (retryItem && originalJob.current) {
+        job = await retryBatchItem(originalJob.current, retryItem);
+      } else {
+        if (pendingSubmit.current?.body !== body) pendingSubmit.current = { body, token: createClientId() };
+        let ticket;
+        if (accountKey) {
+          try { ticket = await rememberSubmission(accountKey, body, pendingSubmit.current.token, sessionStorage); }
+          catch { /* 不支持会话存储时，保留当前页面的提交编号 */ }
+        }
+        job = await startGenerateBatch({ ...request, request_id: ticket?.token ?? pendingSubmit.current.token });
+        ticket?.acknowledge();
+        pendingSubmit.current = null;
+      }
+      originalJob.current = job.job_id;
       if (retryId) {
         setBatchItems(prev => updateBatch(prev, job.items));
       } else {
@@ -842,9 +868,9 @@ function StudioSession({
       setStep(2);
       setJobId(job.job_id);
     } catch (error) {
-      setUncertain(request.mode !== "mock");
       onNotify?.(error instanceof Error ? error.message : "启动生成任务失败");
     } finally {
+      sending.current = false;
       setSubmitting(false);
     }
   }

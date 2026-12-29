@@ -129,6 +129,15 @@ class HistoryStore:
         with self._lock:
             return next((r for r in self._read() if r.id == script_id), None)
 
+    def import_legacy(self, record: StoredScriptRecord):
+        with self._lock:
+            records = self._read()
+            previous = next((row for row in records if row.id == record.id), None)
+            if previous and previous != record:
+                raise ValueError("历史文稿已存在，未覆盖")
+            if not previous:
+                self._write([record, *records])
+
     def save_owned(self, record: StoredScriptRecord, owner: str, name: str, team: str) -> StoredScriptRecord:
         # 归属校验和落盘在同一临界区，防止两个首次保存并发抢占相同 ID。
         with self._lock:

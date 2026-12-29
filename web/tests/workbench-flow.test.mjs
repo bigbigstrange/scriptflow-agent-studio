@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkedChoices, retainsNews, retryRequest, updateBatch } from "../src/lib/workbench-flow.ts";
+import { rememberSubmission, checkedChoices, retainsNews, retryRequest, updateBatch } from "../src/lib/workbench-flow.ts";
 
 test("选择仅保留本风格有效讲法，尊重空选和多选顺序", () => {
   const options = [{ id: "a" }, { id: "b" }];
@@ -29,4 +29,17 @@ test("三篇一篇失败，重试只提交失败项，保留其余结果和原�
   assert.equal(done[0], items[0]);
   assert.equal(done[2], items[2]);
   assert.deepEqual(done.map(item => item.script.body), ["a", "b", "c"]);
+});
+
+test("响应丢失后刷新沿用编号，区分账号、选题和已确认的新生成", async () => {
+  const data = new Map();
+  const storage = { getItem: key => data.get(key), setItem: (key, v) => data.set(key, v), removeItem: key => data.delete(key) };
+  const submit = (account, body, next) => rememberSubmission(account, body, next, storage);
+  const first = await submit("a", "选题", "first");
+  assert.equal((await submit("a", "选题", "again")).token, "first");
+  assert.equal((await submit("b", "选题", "peer")).token, "peer");
+  assert.equal((await submit("a", "其他", "other")).token, "other");
+  assert.ok(!JSON.stringify([...data]).includes("选题"));
+  first.acknowledge();
+  assert.equal((await submit("a", "选题", "new")).token, "new");
 });

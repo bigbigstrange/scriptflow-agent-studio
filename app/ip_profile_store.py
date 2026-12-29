@@ -401,11 +401,15 @@ class IPProfileStore:
             self._persist_locked()
             return updated
 
-    def grant(self, profile_id: str, recipients: list[str]) -> IPProfile:
+    def grant(self, profile_id: str, recipients: list[str], version: int | None = None) -> IPProfile:
         with self._lock:
             profile = self._custom_profiles.get(profile_id)
             if profile is None:
                 raise KeyError(profile_id)
+            if version is not None and version != profile.access_version:
+                raise ValueError("IP 授权已变化，请刷新后再操作")
+            if sorted(set(recipients)) == sorted(profile.allowed_account_ids):
+                return profile
             updated = profile.model_copy(update={
                 "allowed_account_ids": sorted(set(recipients)),
                 "access_version": profile.access_version + 1,

@@ -5,6 +5,8 @@ import { AuditLogView } from "@/components/audit-log-view";
 import { AuthLoginCard } from "@/components/auth-login-card";
 import { ArchitectureDrawer, CreateStudio } from "@/components/create-studio";
 import { DisassemblyStudioView } from "@/components/disassembly-studio-view";
+import { MaterialsView } from "@/components/materials-view";
+import { JobsView } from "@/components/jobs-view";
 import { HistoryView } from "@/components/history-view";
 import { KnowledgeBaseView } from "@/components/knowledge-base-view";
 import { MemberAccountsView } from "@/components/member-accounts-view";
@@ -12,7 +14,7 @@ import { MyRulesDrawer } from "@/components/my-rules-drawer";
 import { RulesAdminView } from "@/components/rules-admin-view";
 import { WorkbenchShell, type NavPageId, type WorkbenchDestination } from "@/components/workbench-shell";
 import { deleteHistory, fetchHealth, fetchHistory, fetchHistoryDetail, fetchKbCategories, fetchMeta, bindAccount,
-  loginMember, saveHistory, switchToMember, type ApiMode, type HealthResponse, type KBOverview,
+  loginMember, saveHistory, switchToMember, type ApiMode, type BatchJobResponse, type HealthResponse, type KBOverview,
   type StoredScriptRecordPayload, type StylePackMeta, type StyleProfileMeta } from "@/lib/api-client";
 import type { DynamicRedlineConfig } from "@/lib/redline-checker";
 import {
@@ -68,6 +70,7 @@ export default function WorkbenchPage() {
   const [historyScripts, setHistoryScripts] = useState<StoredScriptRecordPayload[]>([]);
   const previewDialog = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState<HistoryScript | null>(null);
+  const [resume, setResume] = useState<BatchJobResponse | null>(null);
   const [loadedScript, setLoadedScript] = useState<HistoryScript | null>(null);
   const [createResetSignal, setCreateResetSignal] = useState(0);
   // 跨页面联动信号：由拆解工坊「去写稿」触发，带递增 serial 以便重复选中同一风格包时仍能生效
@@ -89,6 +92,7 @@ export default function WorkbenchPage() {
     epoch.current++;
     historyRequest.current++;
     knowledgeRequest.current++;
+    setResume(null);
     setLoadedScript(null);
     setRequestedStylePack(null);
     setHistoryScripts([]);
@@ -315,6 +319,7 @@ export default function WorkbenchPage() {
     if (!canLeaveStudio.current()) return;
     setRequestedStylePack(null);
     setCurrentCreateStep(2);
+    setResume(null);
     setLoadedScript({ ...script });
     setActivePage("create");
   }
@@ -323,6 +328,7 @@ export default function WorkbenchPage() {
     if (!canLeaveStudio.current()) return;
     setRequestedStylePack(null);
     setCurrentCreateStep(0);
+    setResume(null);
     setLoadedScript(null);
     setCreateResetSignal(value => value + 1);
     setActivePage("create");
@@ -421,7 +427,7 @@ export default function WorkbenchPage() {
     schoolsCount={schoolsCount} onChangeApiMode={setApiMode}
     isHomeAtmosphere={activePage === "create" && currentCreateStep === 0}>
     <div hidden={activePage !== "create"}>
-      <CreateStudio key={accountKey} accountKey={accountKey} canLeave={canLeaveStudio} onCurrentIp={setCurrentIp} onProfiles={setProfileNames} loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
+      <CreateStudio key={accountKey + (resume?.job_id ?? "")} resume={resume} accountKey={accountKey} canLeave={canLeaveStudio} onCurrentIp={setCurrentIp} onProfiles={setProfileNames} loadedScript={loadedScript} resetSignal={createResetSignal} requestedStylePack={requestedStylePack} countries={countries}
         styleProfiles={styleProfiles} stylePacks={stylePacks} dynamicRedlineConfig={dynamicRedlineConfig} isAdmin={isAdmin}
         operatorName={mounted ? operatorName : ""}
         apiConnected={apiConnected} apiMode={apiMode} activeModel={activeModel}
@@ -429,11 +435,23 @@ export default function WorkbenchPage() {
         onOpenPage={handleOpenPage} onStepChange={setCurrentCreateStep}
         onSaveToHistory={saveScript} onRulesChanged={refreshMeta} onNotify={notify} />
     </div>
+    {activePage === "materials" && <MaterialsView admin={isAdmin} accountId={accountKey.split("/")[1]}
+      onNotify={notify} onChanged={() => { void refreshHistory(); void refreshMeta(); }} />}
+    {activePage === "jobs" && <JobsView admin={isAdmin} onResume={job => {
+      if (!canLeaveStudio.current()) return;
+      setLoadedScript(null);
+      setRequestedStylePack(null);
+      setResume(job);
+      setCreateResetSignal(value => value + 1);
+      setApiMode(job.mode_used);
+      setActivePage("create");
+    }} />}
     {activePage === "disassembly" && <DisassemblyStudioView stylePacks={stylePacks}
-      apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
+      accountId={accountKey.split("/")[1]} apiMode={apiMode} isAdmin={isAdmin} onStylePacksChanged={refreshMeta}
       onUseStylePack={packId => {
         if (!canLeaveStudio.current()) return;
         // 清空历史文稿上下文并切回创作首页，通知 CreateStudio 预选刚发布/点击的目标风格包
+        setResume(null);
         setLoadedScript(null);
         setCurrentCreateStep(0);
         setRequestedStylePack(prev => ({ packId, serial: (prev?.serial ?? 0) + 1 }));

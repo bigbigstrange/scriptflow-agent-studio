@@ -1625,7 +1625,7 @@ def write_style_pack_to_dir(pack: StylePack, packs_dir: Path, *, overwrite: bool
     if pack.pack_id == DEFAULT_STYLE_PACK_ID and not overwrite:
         raise ValueError("默认基准风格包 xiaolin 受保护，不可直接覆盖")
 
-    tmp_dir = packs_dir / f".{pack.pack_id}.{uuid4().hex[:8]}.tmp"
+    tmp_dir = packs_dir / f".{uuid4().hex[:16]}.tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     try:
         (tmp_dir / "manifest.yaml").write_text(
@@ -1712,7 +1712,7 @@ class DisassemblyStudioManager:
 
     def _persist_locked(self) -> None:
         self.jobs_path.parent.mkdir(parents=True, exist_ok=True)
-        ordered = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)[:100]
+        ordered = sorted(self._jobs.values(), key=lambda j: j.created_at, reverse=True)
         payload = json.dumps([j.model_dump(mode="json") for j in ordered], ensure_ascii=False, indent=2)
         tmp = self.jobs_path.with_name(f".{self.jobs_path.name}.{uuid4().hex[:8]}.tmp")
         tmp.write_text(payload, encoding="utf-8")
@@ -1721,8 +1721,23 @@ class DisassemblyStudioManager:
                 os.replace(tmp, self.jobs_path)
                 return
             except PermissionError:
+                if attempt == 4:
+                    tmp.unlink(missing_ok=True)
+                    raise
                 time.sleep(0.05 * (attempt + 1))
-        tmp.unlink(missing_ok=True)
+
+    def import_legacy(self, job: DisassemblyJobRecord):
+        with self._lock:
+            previous = self._jobs.get(job.job_id)
+            if previous and previous != job:
+                raise ValueError("拆解记录已存在，未覆盖")
+            if not previous:
+                self._jobs[job.job_id] = job
+                try:
+                    self._persist_locked()
+                except Exception:
+                    self._jobs.pop(job.job_id, None)
+                    raise
 
     def list_jobs(self, *, operator_key: str | None = None, is_admin: bool = True) -> list[DisassemblyJobRecord]:
         with self._lock:

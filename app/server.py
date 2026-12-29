@@ -7,7 +7,8 @@ import re
 import time
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
@@ -30,6 +31,8 @@ from app.audit_store import (
     MEMBER_SESSION_COOKIE, SESSION_TTL, ActorContext, AuditAction, AuditStore,
     extract_actor, SessionStore, extract_api_key_from_headers, verify_mcp_api_key,
 )
+from app.task_store import TaskStore
+from app.legacy import Claim, LegacyRegistry
 from app.workspace import AccessJournal, MaterialStore, MaterialInput, Review, digest
 from app.disassembly_studio import (
     DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
@@ -124,6 +127,7 @@ class Generate(TopicFields):
 
 
 class GenerateBatch(TopicFields):
+    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,96}$")
     architecture_ids: list[str] = Field(min_length=1)
     style_profile_id: str | None = None
     style_pack_id: str | None = None
@@ -268,6 +272,8 @@ class BatchItemState:
     finished_at: float | None = None
     error: str | None = None
     script: dict[str, Any] | None = None
+    attempt: int = 1
+    interrupted: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         now = time.perf_counter()
@@ -279,6 +285,8 @@ class BatchItemState:
             "architecture_name": self.architecture_name,
             "status": self.status,
             "stage": self.stage,
+            "attempt": self.attempt,
+            "interrupted": self.interrupted,
             "elapsed_seconds": elapsed,
             "error": self.error,
             "script": self.script,
@@ -298,6 +306,15 @@ class BatchJobState:
     format_type: str = "solo_teleprompter"
     items: list[BatchItemState] = field(default_factory=list)
     created_at: float = field(default_factory=time.perf_counter)
+    submitted_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+    parameters: dict = field(default_factory=dict)
+    rules_version: int = 0
+    config_version: str = ""
+
+    @classmethod
+    def restore(cls, raw):
+        return cls(**{**raw, "scope": tuple(raw["scope"]), "created_at": time.perf_counter(),
+                      "items": [BatchItemState(**item) for item in raw["items"]]})
 
     @property
     def is_finished(self) -> bool:
@@ -315,6 +332,9 @@ class BatchJobState:
                            if item.status == "done" and item.script and "cost_usage" in item.script]
         return {
             "job_id": self.job_id,
+            "submitted_at": self.submitted_at,
+            "ip_profile_id": self.ip_profile_id,
+            "rules_version": self.rules_version,
             "topic": self.topic,
             "mode_used": self.mode_used,
             "active_model": self.active_model,
@@ -658,7 +678,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                creator_kb_dir: Path | None = None,
                asr_cache_dir: Path | None = None,
                ip_profiles_path: Path | None = None,
-               socialdatax_collector_factory: Any = None) -> FastAPI:
+               socialdatax_collector_factory: Any = None,
+               allow_self_review: bool | None = None) -> FastAPI:
     mcp_server_ref: dict[str, Any] = {"server": None}
 
     @asynccontextmanager
@@ -678,6 +699,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     accounts = AccountStore(accounts_path or (anchor.parent / "accounts.json" if anchor else None))
     api.state.accounts = accounts
     sessions_auth = SessionStore(accounts)
+    if allow_self_review is None:
+        allow_self_review = os.getenv("SCRIPTGEN_ALLOW_SELF_REVIEW", "1").lower() in {"true", "1"}
+    legacy = LegacyRegistry(accounts.path.parent)
     root = accounts.path.parent / "workspaces"
     spaces = {}
     space_lock = Lock()
@@ -701,7 +725,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     collector_factory=socialdatax_collector_factory,
                 )
                 spaces[team] = SimpleNamespace(
-                    base=base, packs=packs, studio=studio,
+                    base=base, packs=packs, studio=studio, tasks=TaskStore(base / "tasks.sqlite3"),
                     rules=DynamicRuleStore(path(rules_path, "rules.json")),
                     proposals=RuleProposalStore(path(proposals_path, "proposals.json")),
                     audit=AuditStore(path(audit_path, "audit.json")),
@@ -976,23 +1000,49 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(404, "授权对象不存在或已停用")
 
     @api.put("/api/ip-profiles/{profile_id}/grants")
-    def grant_ip(profile_id: str, account_ids: list[str], request: Request):
+    def grant_ip(profile_id: str, account_ids: list[str], request: Request, version: int | None = None):
         actor = require_kb_admin(request)
         check_recipients(actor, account_ids)
         try:
-            return request.state.space.profiles.grant(profile_id, account_ids)
+            return request.state.space.profiles.grant(profile_id, account_ids, version)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except KeyError:
             raise HTTPException(404, "未找到可授权的 IP")
 
+    @api.get("/api/legacy")
+    def list_legacy(request: Request):
+        return legacy.listing(request.state.actor)
+
+    @api.get("/api/legacy/{key}")
+    def preview_legacy(key: str, request: Request):
+        return legacy.preview(request.state.actor, key)
+
+    @api.post("/api/legacy/{key}/claim")
+    def assign_legacy(key: str, inputs: Claim, request: Request):
+        try:
+            return legacy.assign(request.state.actor, request.state.space, accounts, key, inputs)
+        except OSError as exc:
+            raise HTTPException(503, "写入失败，请刷新清单，核对归属后继续入库") from exc
+        except ValueError as exc:
+            raise HTTPException(409, "旧数据与现有记录冲突，未覆盖") from exc
+
     @api.post("/api/materials")
     def create_material(inputs: MaterialInput, request: Request):
-        item = request.state.space.materials.create(request.state.actor, inputs.original)
+        try:
+            item = request.state.space.materials.create(request.state.actor, inputs.original, inputs.title)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
         request.state.resource = item["id"]
         return item
 
     @api.get("/api/materials")
     def materials(request: Request):
         return request.state.space.materials.originals(request.state.actor)
+
+    @api.get("/api/materials/policy")
+    def review_policy(request: Request):
+        return {"allow_self": allow_self_review}
 
     @api.put("/api/materials/{material_id}/review")
     def review_material(material_id: str, inputs: Review, request: Request):
@@ -1002,10 +1052,18 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 raise HTTPException(400, "请提供经脱敏的片段、使用人和授权 IP")
             check_recipients(actor, inputs.account_ids)
             for ip_id in inputs.ip_ids:
-                if not request.state.space.profiles.get_profile(ip_id):
+                profile = request.state.space.profiles.get_profile(ip_id)
+                if not profile:
                     raise HTTPException(404, "IP 不存在")
+                if not profile.is_builtin and not set(inputs.account_ids).issubset(
+                        {profile.owner_key, *profile.allowed_account_ids}):
+                    raise HTTPException(400, "所选成员尚无权使用该 IP，请先分配 IP")
         try:
-            return request.state.space.materials.review(material_id, inputs, actor)
+            return request.state.space.materials.review(material_id, inputs, actor, allow_self=allow_self_review)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except KeyError:
             raise HTTPException(404, "资料不存在")
 
@@ -1036,8 +1094,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = request.state.actor
         if account_id not in {m.id for m in team_members(actor)}:
             raise HTTPException(404, "成员账号不存在")
-        if account_id == actor.account_id:
-            raise HTTPException(403, "不能在此更改自己的账号")
+        if account_id == actor.account_id or account_id == legacy.policy().get("manager_id"):
+            raise HTTPException(403, "不能在此更改自己或迁移负责人的账号")
         try:
             return accounts.update_account(account_id, **inputs.model_dump(exclude_unset=True))
         except KeyError as exc:
@@ -1050,8 +1108,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = request.state.actor
         if account_id not in {m.id for m in team_members(actor)}:
             raise HTTPException(404, "成员账号不存在")
-        if account_id == actor.account_id:
-            raise HTTPException(403, "不能在此更改自己的账号")
+        if account_id == actor.account_id or account_id == legacy.policy().get("manager_id"):
+            raise HTTPException(403, "不能在此更改自己或迁移负责人的账号")
         if accounts.delete_account(account_id) is None:
             raise HTTPException(404, "成员账号不存在")
         return {"deleted": True, "id": account_id}
@@ -1884,6 +1942,14 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         )
         return {"active_version": updated.active_version, "budget": compute_budget_summary(updated)}
 
+    def load_job(actor, job_id):
+        # 调用方持有 batch_lock。内存仅作热缓存，持久化记录按团队隔离。
+        job = batch_jobs.get(job_id)
+        if job is not None:
+            return job if job.scope[0] == actor.team_id else None
+        raw = space_for(actor).tasks.get(job_id)
+        return BatchJobState.restore(raw) if raw else None
+
     def _launch_batch_job(
         *,
         actor: ActorContext,
@@ -1899,6 +1965,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         traffic_mode: TrafficMode = "pure_organic",
         ip_profile_id: str | None = None,
         on_complete: Any = None,
+        request_id: str | None = None,
+        retry: tuple[str, str, int] | None = None,
     ) -> dict[str, Any]:
         resolved_mode = _mode(mode)
         pack = resolve_pack(actor, style_pack_id)
@@ -1922,6 +1990,15 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 400,
                 f"风格包「{pack.display_name}」不包含叙事架构：{'、'.join(invalid_archs)}",
             )
+        parameters = GenerateBatch(
+            topic=topic, architecture_ids=unique_archs, target_countries=target_countries,
+            target_schools=target_schools, target_audience=target_audience,
+            style_profile_id=style_profile_id, style_pack_id=pack.pack_id, traffic_mode=traffic_mode,
+            hot_news_context=hot_news_context, mode=mode, ip_profile_id=profile.profile_id,
+        )
+        active_rule_bundle = writing_rules(actor, profile)
+        tasks = space_for(actor).tasks
+        config = digest(pack.model_dump_json() + active_rule_bundle.model_dump_json() + active_model)
         job_id = str(uuid4())
         items = [
             BatchItemState(architecture_id=aid, architecture_name=resolve_arch_name(aid, pack))
@@ -1929,6 +2006,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         ]
         job = BatchJobState(
             scope=scope, ip_profile_id=profile.profile_id,
+            parameters=parameters.model_dump(mode="json", exclude={"request_id"}),
+            rules_version=active_rule_bundle.active_version, config_version=config,
             job_id=job_id,
             topic=topic,
             mode_used=resolved_mode,
@@ -1940,13 +2019,39 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         )
         with batch_lock:
             _prune_batch_jobs(batch_jobs)
-            batch_jobs[job_id] = job
+            if retry:
+                previous_id, arch_id, attempt = retry
+                previous = load_job(actor, previous_id)
+                if not previous or previous.scope != scope:
+                    raise HTTPException(403, "任务授权已变化")
+                item = next((i for i in previous.items if i.architecture_id == arch_id), None)
+                if not item:
+                    raise HTTPException(404, "任务中没有此篇稿件")
+                if item.attempt > attempt:
+                    return previous.to_dict()
+                if not previous.is_finished or item.status != "error" or item.attempt != attempt:
+                    raise HTTPException(409, "仅可重试已结束任务中失败的单篇")
+                if previous.config_version != config:
+                    raise HTTPException(409, "模型、风格或写稿规则已变化，请重新确认生成方案")
+                job = previous
+                replacement = BatchItemState(arch_id, item.architecture_name, attempt=attempt + 1)
+                job = replace(previous, items=[replacement if old is item else old for old in previous.items])
+                items = [replacement]
+                tasks.save(asdict(job), False)
+            else:
+                try:
+                    replay = tasks.reserve(asdict(job), request_id, digest(parameters.model_dump_json()))
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                if replay:
+                    restored = BatchJobState.restore(replay)
+                    validate_scope(actor, restored.scope, restored.style_pack_id)
+                    return restored.to_dict()
+            batch_jobs[job.job_id] = job
 
         shared_research_lock = Lock()
         research_tracker = UsageTracker()
         shared_research_box: dict[str, Any] = {"bundle": None, "tracker": research_tracker}
-        active_rule_bundle = writing_rules(actor, profile)
-
         def get_shared_research() -> Any:
             with shared_research_lock:
                 if shared_research_box["bundle"] is None:
@@ -1991,21 +2096,21 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     logging.getLogger(__name__).exception("批量任务完成回调执行失败")
 
         def run_arch(item: BatchItemState):
-            with batch_lock:
-                item.status = "running"
-                item.started_at = time.perf_counter()
-                item.stage = "正在检索资料"
-
             def on_stage(stage_text: str):
                 with batch_lock:
                     item.stage = stage_text
 
             item_tracker = UsageTracker()
             try:
+                with batch_lock:
+                    item.status = "running"
+                    item.started_at = time.perf_counter()
+                    item.stage = "正在检索资料"
+                    tasks.save(asdict(job), False)
                 validate_scope(actor, scope, pack.pack_id)
                 shared_research = get_shared_research()
                 validate_scope(actor, scope, pack.pack_id)
-                item_tracker.merge(shared_research_box["tracker"], divisor=len(unique_archs))
+                item_tracker.merge(shared_research_box["tracker"], divisor=len(items))
                 engine = _engine(
                     kb, resolved_mode, repo, usage_tracker=item_tracker,
                     rule_bundle=active_rule_bundle,
@@ -2055,22 +2160,32 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 log_action(actor, "generate_script", item.started_at, title=script_payload["title"],
                            topic=topic, script_body=body_text,
                            architecture_id=item.architecture_id, usage=script_payload["cost_usage"])
-                with batch_lock:
-                    item.script = script_payload
-                    item.status = "done"
-                    item.stage = "已完成"
-                    item.finished_at = time.perf_counter()
+                result_item = replace(item, script=script_payload, status="done", stage="已完成",
+                                      finished_at=time.perf_counter())
             except Exception as exc:
                 log_action(actor, "generate_script", item.started_at, title=topic,
                            architecture_id=item.architecture_id, usage=item_tracker.summary().model_dump(),
                            status="error", detail=str(exc))
-                with batch_lock:
-                    item.status = "error"
-                    item.stage = "生成失败"
-                    item.error = exc.detail if isinstance(exc, HTTPException) else "生成失败，请重试"
-                    item.finished_at = time.perf_counter()
-            finally:
-                maybe_notify_complete()
+                message = exc.detail if isinstance(exc, HTTPException) else "生成失败，请重试"
+                result_item = replace(item, status="error", stage="生成失败", error=message,
+                                      finished_at=time.perf_counter())
+
+            # 同一把锁内先提交，再对轮询及重试公开结果。
+            with batch_lock:
+                index = job.items.index(item)
+                next_items = job.items.copy()
+                next_items[index] = result_item
+                snapshot = replace(job, items=next_items)
+                try:
+                    tasks.save(asdict(snapshot), snapshot.is_finished)
+                except Exception:
+                    logging.getLogger(__name__).exception("任务结果持久化失败")
+                    job.items[index] = replace(item, status="error", interrupted=True, stage="存储中断",
+                                               error="写入失败，可能已计费，请核对后再重试",
+                                               finished_at=time.perf_counter())
+                else:
+                    job.items[index] = result_item
+            maybe_notify_complete()
 
         for item in items:
             batch_pool.submit(run_arch, item)
@@ -2080,32 +2195,55 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     @api.post("/api/generate-batch")
     def start_generate_batch(inputs: GenerateBatch, request: Request):
-        return _launch_batch_job(
-            actor=extract_actor(request, accounts),
-            topic=inputs.topic,
-            architecture_ids=inputs.architecture_ids,
-            target_countries=inputs.target_countries,
-            target_schools=inputs.target_schools,
-            target_audience=inputs.target_audience,
-            style_profile_id=inputs.style_profile_id,
-            style_pack_id=inputs.style_pack_id,
-            traffic_mode=inputs.traffic_mode,
-            ip_profile_id=inputs.ip_profile_id,
-            hot_news_context=inputs.hot_news_context,
-            mode=inputs.mode,
-        )
+        snapshot = _launch_batch_job(actor=request.state.actor, **dict(inputs))
+        request.state.resource = snapshot["job_id"]
+        return snapshot
+
+    @api.get("/api/generate-batch")
+    def recent_jobs(request: Request, before: str = "", team: bool = False):
+        actor = request.state.actor
+        if team and not actor.is_admin:
+            raise HTTPException(403, "仅管理员可查看团队任务")
+        rows = request.state.space.tasks.recent(None if team else actor.account_id, before, 51)
+        result = []
+        for raw in rows[:50]:
+            job = BatchJobState.restore(raw)
+            mine = job.scope[1] == actor.account_id
+            if mine:
+                try:
+                    validate_scope(actor, job.scope, job.style_pack_id)
+                except HTTPException:
+                    continue
+            summary = job.to_dict()
+            summary.pop("items")
+            result.append(dict(**summary, mine=mine, owner_id=job.scope[1], total=len(job.items),
+                               done=sum(i.status == "done" for i in job.items),
+                               interrupted=any(i.interrupted for i in job.items)))
+        return {"jobs": result, "before": rows[49]["submitted_at"] if len(rows) > 50 else ""}
 
     @api.get("/api/generate-batch/{job_id}")
     def get_generate_batch(job_id: str, request: Request):
         actor = request.state.actor
         with batch_lock:
-            job = batch_jobs.get(job_id)
-            if not job or job.scope[0] != actor.team_id or not (actor.is_admin or job.scope[1] == actor.account_id):
+            job = load_job(actor, job_id)
+            if not job or not (actor.is_admin or job.scope[1] == actor.account_id):
                 raise HTTPException(404, "找不到该生成任务")
             snapshot = job.to_dict()
         if job.scope[1] == actor.account_id:
             validate_scope(actor, job.scope, job.style_pack_id)
+            snapshot["parameters"] = {**job.parameters, "mode": job.mode_used}
         return snapshot
+
+    @api.post("/api/generate-batch/{job_id}/retry")
+    def retry_item(job_id: str, architecture_id: str, attempt: int, request: Request):
+        actor = request.state.actor
+        with batch_lock:
+            job = load_job(actor, job_id)
+            if not job or job.scope[1] != actor.account_id:
+                raise HTTPException(404, "找不到本人任务")
+        validate_scope(actor, job.scope, job.style_pack_id)
+        inputs = GenerateBatch.model_validate({**job.parameters, "mode": job.mode_used})
+        return _launch_batch_job(actor=actor, retry=(job_id, architecture_id, attempt), **dict(inputs))
 
     @api.post("/api/revise-script")
     def revise_script(inputs: ReviseScript, request: Request):
@@ -2189,6 +2327,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             while len(sessions) >= _MAX_RETAINED_SESSIONS:
                 sessions.pop(next(iter(sessions)))
             session = sessions[sid] = Session(mode, topic_req, research, router, scope=scope, conversation_id=conv_id)
+        # 不落盘供应商对话凭据。恢复时用已校验的身份重新装配 IP 档案。
+        request.state.space.tasks.save_hooks(sid, actor.account_id, {
+            "mode": mode, "scope": scope, "topic": topic_req.model_dump(mode="json", exclude={"ip_context"}),
+            "research": research.model_dump(mode="json"), "router": router.model_dump(mode="json"),
+        }, _MAX_RETAINED_SESSIONS)
+        request.state.resource = sid
         kb_refs = (
             repo.retrieve_fact_references(inputs.topic, inputs.target_countries, inputs.target_schools)
             if profile.industry == "study_abroad" else []
@@ -2210,6 +2354,12 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         mode = _mode(inputs.mode)
         session = sessions.get(inputs.session_id or "")
         actor = extract_actor(request, accounts)
+        if inputs.session_id and not session:
+            raw = request.state.space.tasks.get_hooks(inputs.session_id, actor.account_id)
+            if raw:
+                session = Session(raw["mode"], PreferredTopic.model_validate(raw["topic"]),
+                                  MergedResearchBundle.model_validate(raw["research"]),
+                                  RouterOutput.model_validate(raw["router"]), scope=tuple(raw["scope"]))
         if inputs.session_id and (not session or session.scope[:2] != (actor.team_id, actor.account_id)):
             raise HTTPException(404, "开头会话不存在，请重新选择")
         pack = resolve_pack(actor, inputs.style_pack_id or (session.request.style_pack_id if session else None))
@@ -2218,6 +2368,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         scope = scope_of(actor, profile, repo)
         if session and (session.scope != scope or session.request.style_pack_id != pack.pack_id):
             raise HTTPException(403, "会话授权已变更，请重新选择开头")
+        if session and not session.request.ip_context:
+            session.request = session.request.model_copy(update={"ip_context": profile.to_prompt_context()})
         active_rules = writing_rules(actor, profile)
         with _model_errors(mode):
             conv_id = session.conversation_id if session else None
@@ -2320,7 +2472,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = request.state.actor
         request.state.resource = job_id
         with batch_lock:
-            job = batch_jobs.get(job_id)
+            job = load_job(actor, job_id)
             if not job or job.scope[:2] != (actor.team_id, actor.account_id):
                 raise HTTPException(404, "找不到本人生成任务")
             if not any(item.status == "done" and item.architecture_id == architecture_id for item in job.items):
@@ -2400,6 +2552,8 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = request.state.actor
         request.state.resource = record.id
         existing = request.state.space.history.get_script(record.id)
+        if not existing and record.id.startswith("legacy-"):
+            raise HTTPException(400, "不能使用旧数据保留编号")
         if existing and existing.ownerKey == actor.account_id:
             require_owned_script(request, record.id)
             if existing.ipProfileId != record.ipProfileId:
@@ -2457,7 +2611,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
 
     def _mcp_poll_batch(job_id: str) -> dict[str, Any]:
         with batch_lock:
-            job = batch_jobs.get(job_id)
+            job = load_job(service_actor, job_id)
             if job is None or job.scope[0] != ":service":
                 raise ValueError(f"找不到批量生成任务：{job_id}")
             return job.to_dict()

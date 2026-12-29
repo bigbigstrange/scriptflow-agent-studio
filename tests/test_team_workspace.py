@@ -140,12 +140,12 @@ def test_evidence_requires_approval_recipient_and_ip(teams, monkeypatch):
     assert other.get("/api/materials").json() == b.get("/api/materials").json() == []
     for key, ids in ((withdrawn, [a.uid]), (private, [a.uid]), (shared, [a.uid, b.uid])):
         url = "/api/materials/" + key + "/review"
-        review = dict(status="approved", account_ids=ids, ip_ids=[ip], snippet="UK 片段 " + key)
+        review = dict(status="approved", version=1, redacted=True, permission="合成授权", account_ids=ids, ip_ids=[ip], snippet="UK 片段 " + key)
         assert other.put(url, json=review).status_code == 404
         assert b.put(url, json=review).status_code == 403
         assert admin.put(url, json=review).status_code == 200
     def revoke(key):
-        assert admin.put("/api/materials/" + key + "/review", json={"status": "revoked"}).status_code == 200
+        assert admin.put("/api/materials/" + key + "/review", json={"status": "revoked", "version": 2}).status_code == 200
     revoke(withdrawn)
     for reader in (admin, other, c):
         assert reader.get(query).json() == []

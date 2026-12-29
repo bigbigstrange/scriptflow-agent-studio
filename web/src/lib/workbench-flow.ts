@@ -25,3 +25,15 @@ export function retainsNews(source: string, next: string) {
 export function checkedChoices(ids: string[], options: { id: string }[]) {
   return [...new Set(ids.filter(id => options.some(option => option.id === id)))];
 }
+
+// 只保存当前标签页、当前身份未收到确认的提交编号。请求正文不进幂等记录。
+export async function rememberSubmission(account: string, body: string, next: string, storage: Storage) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  const key = "wb.submission/" + account + "/" +
+    Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("");
+  const token = storage.getItem(key) || next;
+  storage.setItem(key, token);
+  return { token, acknowledge: () => {
+    try { if (storage.getItem(key) === token) storage.removeItem(key); } catch { /* 存储已被禁用 */ }
+  } };
+}

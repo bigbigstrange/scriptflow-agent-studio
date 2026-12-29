@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Activity, ArrowRight, BookOpen, ChevronDown, ChevronRight, FileClock, FileText,
+  Activity, ArrowRight, BookOpen, ListChecks, FolderCheck, ChevronDown, ChevronRight, FileClock, FileText,
   AudioLines, Menu, PanelLeftClose, PanelLeftOpen, PenLine, Plus,
   Search, Settings, SlidersHorizontal, Sparkles, Users, X,
 } from "lucide-react";
@@ -12,7 +12,7 @@ import {
 import "@/styles/workbench.css";
 import { searchKb, type ApiMode, type KBCategorySummary, type KBSearchHit } from "@/lib/api-client";
 
-export type NavPageId = "create" | "knowledge" | "history" | "disassembly" | "audit" | "members" | "rules";
+export type NavPageId = "materials" | "jobs" | "create" | "knowledge" | "history" | "disassembly" | "audit" | "members" | "rules";
 
 export type WorkbenchDestination =
   | { kind: "new" | "home" }
@@ -43,8 +43,10 @@ export interface WorkbenchShellProps {
 
 const memberPages = [
   { id: "create", name: "写稿工作台", icon: PenLine },
+  { id: "jobs", name: "生成任务", icon: ListChecks },
   { id: "history", name: "历史文稿", icon: FileClock },
   { id: "disassembly", name: "风格与拆解", icon: Sparkles },
+  { id: "materials", name: "资料与审批", icon: FolderCheck },
 ] as const;
 
 const managementPages = [
@@ -53,7 +55,7 @@ const managementPages = [
   { id: "members", name: "团队成员", icon: Users },
 ] as const;
 
-const studioPages = [...memberPages, { id: "knowledge", name: "资料库", icon: BookOpen }] as const;
+const studioPages = [...memberPages, { id: "knowledge", name: "文件库", icon: BookOpen }] as const;
 const adminPages = [...studioPages, ...managementPages] as const;
 
 interface SearchEntry {
