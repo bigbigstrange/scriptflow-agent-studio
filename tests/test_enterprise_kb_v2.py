@@ -467,3 +467,7 @@ def test_mild_policy_update_and_kb_v2_api_isolation(tmp_path: Path):
     r_budget = admin.put("/api/kb/v2/search-budget", json={"daily_limit": 10, "monthly_limit": 100})
     assert r_budget.status_code == 200
     assert r_budget.json()["search_budget"]["daily_limit"] == 10
+
+    # 验证待核验卡片一键核验接口存在且受权保护（不存在卡片返回 404）
+    assert admin.post("/api/kb/v2/cards/nonexistent/verify", json={}).status_code == 404
+    assert member.post("/api/kb/v2/cards/nonexistent/verify", json={}).status_code == 403

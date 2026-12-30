@@ -1453,19 +1453,24 @@ export interface KBV2Dashboard {
   supported_extensions: string[];
 }
 
-export interface KBV2SelectionPreview {
-  architecture_profile: string;
-  used_vector: boolean;
-  dropped_count: number;
-  briefing: string;
-  selected: {
+export const verifyKbV2Card = (cardId: string, url = "") =>
+  json<{
     card: KBV2Card;
-    score: number;
-    lexical_score: number;
-    vector_score: number;
-    usage_rule: string;
-  }[];
-}
+    official_source: KBV2OfficialSource | null;
+    method: string;
+    search_used: number;
+    message: string;
+    stats: KBV2Stats;
+    search_budget: KBV2SearchBudget;
+  }>("/api/kb/v2/cards/" + encodeURIComponent(cardId) + "/verify", "POST", { url });
+
+export const verifyKbV2CardsBatch = (cardIds: string[]) =>
+  json<{
+    verified: number;
+    failed: { card_id: string; error: string }[];
+    stats: KBV2Stats;
+    search_budget: KBV2SearchBudget;
+  }>("/api/kb/v2/cards/verify-batch", "POST", { card_ids: cardIds });
 
 export const fetchKbV2Dashboard = () => json<KBV2Dashboard>("/api/kb/v2/dashboard");
 
@@ -1545,13 +1550,3 @@ export const revokeKbV2Official = (sourceId: string) =>
     "/api/kb/v2/official/" + encodeURIComponent(sourceId),
     "DELETE",
   );
-
-export const previewKbV2Selection = (body: {
-  topic: string;
-  ip_profile_id?: string;
-  industry?: string;
-  architecture?: string;
-  intent?: string;
-  target_audience?: string;
-  commercial_mode?: string;
-}) => json<KBV2SelectionPreview>("/api/kb/v2/preview-selection", "POST", body);

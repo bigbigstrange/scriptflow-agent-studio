@@ -221,6 +221,169 @@ _OFFICIAL_EXTRACT_SYSTEM = """你是官方原页事实结构化提取器。请�
 }"""
 
 
+_CARD_VERIFY_SYSTEM = """你是官方事实核验员。请对照提供的权威公开网页正文，核验给定的待核验知识卡片是否准确、是否仍有效。
+严禁编造网页中没有出现的数字或结论！
+输出纯 JSON：
+{
+  "verified": true,
+  "title": "核验后的精炼标题（≤30字）",
+  "core_fact": "核验并修正后的客观核心事实（60–260字，严格以官网最新正文为准并保留全部前提条件）",
+  "region": "适用地区/市场（如 英国 / 中国市场 / 通用）",
+  "edition": "适用版本或学年",
+  "volatility": "high|medium|low（AI自动判定：high=截止日/促销价/新政24h；medium=学年学费/车型配置7d；low=长期国标/稳定院校信息30d）",
+  "certainty": "必须|通常|可能",
+  "preconditions": "必须保留的前提条件",
+  "forbidden_extrapolation": "严禁外推边界",
+  "excerpt": "从网页正文原样截取的关键原文（≤320字）",
+  "diff_note": "若官网与原卡片有差异则简述差异，一致则空串"
+}"""
+
+
+def verify_card_against_url(
+    store: EnterpriseKBStore,
+    card_id: str,
+    url: str,
+    *,
+    mode: str = "cloud_flash",
+    fetch_fn: Callable[..., dict[str, Any]] = fetch_official_page,
+) -> tuple[OfficialSourceRecord, dict[str, Any]]:
+    """0 Search 额度：直连指定公开官网原页核验卡片，AI 自动识别探活周期并同步启用卡片。"""
+    card = store.get_card(card_id)
+    if not card:
+        raise KeyError("卡片不存在")
+    host, clean_url = validate_public_https_url(url)
+    fetched = fetch_fn(clean_url)
+    if fetched.get("not_modified"):
+        raise ValueError("未能抓取完整官网正文")
+
+    prompt = (
+        f"待核验卡片标题：{card.title}\n"
+        f"待核验卡片正文：{card.content}\n"
+        f"目标官网链接：{clean_url}\n"
+        f"网页标题：{fetched.get('title', '')}\n\n"
+        f"官网核心正文（节选）：\n{fetched.get('body', '')[:9000]}"
+    )
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if mode == "cloud_flash" and api_key:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key)
+        resp = client.models.generate_content(
+            model=DEFAULT_FLASH_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                system_instruction=_CARD_VERIFY_SYSTEM,
+                temperature=0.0,
+                response_mime_type="application/json",
+                max_output_tokens=2048,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+        info = _extract_json_obj(resp.text or "{}")
+    else:
+        info = _call_ollama_json(_CARD_VERIFY_SYSTEM, prompt, num_predict=1500)
+
+    vol_raw = str(info.get("volatility") or "medium")
+    volatility: Volatility = vol_raw if vol_raw in ("high", "medium", "low") else "medium"  # type: ignore[assignment]
+    now = _utc_now().isoformat()
+    rec = OfficialSourceRecord(
+        source_id=uuid4().hex[:14],
+        team_id=store.team_id,
+        url=clean_url,
+        domain=host,
+        title=str(info.get("title") or card.title or host)[:80],
+        industry=card.industry or "通用",
+        subjects=card.tags[:5] or [host],
+        keywords=card.tags[:10] or [card.title[:12]],
+        region=str(info.get("region") or card.market or "通用")[:36],
+        edition=str(info.get("edition") or "现行版本")[:60],
+        volatility=volatility,
+        core_fact=str(info.get("core_fact") or card.content).strip(),
+        certainty=str(info.get("certainty") or "通常")[:16],
+        preconditions=str(info.get("preconditions") or "")[:240],
+        forbidden_extrapolation=str(info.get("forbidden_extrapolation") or "")[:240],
+        excerpt=str(info.get("excerpt") or fetched.get("body", "")[:280])[:400],
+        etag=str(fetched.get("etag") or ""),
+        last_modified=str(fetched.get("last_modified") or ""),
+        body_sha256=str(fetched.get("body_sha256") or ""),
+        status="valid",
+        last_error="",
+        checked_at=now,
+        updated_at=now,
+        version=1,
+    )
+    # 先保存官方来源记录，并把原待核验卡片直接升级为 active 绑定该官网（不产生重复两张卡）
+    store.save_official_source(rec)
+    store.record_search_metric("direct_hit")
+    return rec, info
+
+
+def verify_card_with_budgeted_search(
+    store: EnterpriseKBStore,
+    card_id: str,
+) -> dict[str, Any]:
+    """第 2/3 级兜底核验：当卡片未携带明确官网 URL 时，先查公开缓存，再在预算内发起 1 次精准核验搜索。"""
+    card = store.get_card(card_id)
+    if not card:
+        raise KeyError("卡片不存在")
+    cache_key = hashlib.sha256(f"verify:{card.market}:{card.title}:{card.content[:80]}".casefold().encode()).hexdigest()[:24]
+    cached = store.get_search_cache(cache_key)
+    if cached:
+        store.record_search_metric("cache_hit")
+        return {**cached["payload"], "via": "cache"}
+
+    budget = store.get_search_budget()
+    if budget.degraded:
+        raise ValueError(
+            f"已达 Search 额度上限（今日 {budget.today_used}/{budget.daily_limit}，本月 {budget.month_used}/{budget.monthly_limit}），"
+            "请粘贴对应官网链接免费直连核验，或点开卡片详情人工确认启用"
+        )
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("未配置 GEMINI_API_KEY，无法发起联网核验，请改用官网链接免费直连或人工确认")
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    prompt = (
+        f"请联网核验以下{card.industry}（{card.market or '通用'}）客观事实是否准确、最新，"
+        f"给出核验后的准确结论（保留前提与结论强度）、适用版本/学年、易变等级（high=24h/medium=7d/low=30d）"
+        f"以及最权威的官网公开原页链接：\n标题：{card.title}\n内容：{card.content}"
+    )
+    resp = client.models.generate_content(
+        model=DEFAULT_FLASH_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+            temperature=0.0,
+            max_output_tokens=1024,
+        ),
+    )
+    store.record_search_metric("search", delta=1)
+
+    urls: list[str] = []
+    candidate = resp.candidates[0] if resp.candidates else None
+    grounding = getattr(candidate, "grounding_metadata", None) if candidate else None
+    for chunk in (getattr(grounding, "grounding_chunks", None) or []):
+        web = getattr(chunk, "web", None)
+        uri = getattr(web, "uri", "") if web else ""
+        if uri.startswith("https://") and "vertexaisearch.cloud.google.com" not in uri:
+            urls.append(uri)
+
+    summary = (resp.text or "").strip()
+    payload = {
+        "verified_fact": summary[:420] or card.content,
+        "source_url": urls[0] if urls else "",
+        "all_urls": urls[:3],
+        "via": "search",
+    }
+    store.put_search_cache(cache_key, card.title.casefold(), card.market, "", payload, urls[:3], ttl_days=14)
+    return payload
+
+
 def extract_official_fact(url: str, page_title: str, body: str, hint_focus: str = "", mode: str = "cloud_flash") -> dict[str, Any]:
     """用纯文本 Flash（0 Search）或本机 Ollama 从已抓取正文提炼结构化官网事实。"""
     prompt = (

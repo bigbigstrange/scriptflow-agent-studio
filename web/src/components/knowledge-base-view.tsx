@@ -27,7 +27,6 @@ import {
   fetchKbV2Cards,
   fetchKbV2Dashboard,
   mergeKbV2Cards,
-  previewKbV2Selection,
   processKbV2Files,
   refreshKbV2Official,
   registerKbV2Official,
@@ -36,6 +35,8 @@ import {
   updateKbV2Policy,
   updateKbV2SearchBudget,
   uploadKbFile,
+  verifyKbV2Card,
+  verifyKbV2CardsBatch,
   type KBOverview,
   type KBV2AssetKind,
   type KBV2Card,
@@ -43,7 +44,6 @@ import {
   type KBV2Dashboard,
   type KBV2FileRecord,
   type KBV2ProcessingMode,
-  type KBV2SelectionPreview,
   type KBV2Volatility,
 } from "@/lib/api-client";
 import "@/styles/workbench.css";
@@ -341,6 +341,7 @@ function CardDrawer({
   const [content, setContent] = useState(card.content);
   const [industry, setIndustry] = useState(card.industry);
   const [market, setMarket] = useState(card.market);
+  const [verifyUrl, setVerifyUrl] = useState(String(card.structured?.source_url || ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -359,6 +360,21 @@ function CardDrawer({
     }
   }
 
+  async function runVerify() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await verifyKbV2Card(card.card_id, verifyUrl.trim());
+      onSaved(res.message);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "核验失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <ModalShell title="知识卡片详情与纠偏" drawer onClose={() => !busy && onClose()}>
       <div style={{ display: "grid", gap: 14, paddingTop: 12 }}>
@@ -369,6 +385,25 @@ function CardDrawer({
           {card.case_ownership === "team_third_person" && <span className="kb2-pill" data-tone="info">团队第三人称</span>}
         </div>
         {card.reason && <p role="status" style={{ fontSize: 13, color: "#925412" }}>提示：{card.reason}</p>}
+        {card.status === "verify" && (
+          <div className="wb-panel" style={{ padding: 12, display: "grid", gap: 8 }}>
+            <label className="ws-field">
+              指定官网核验链接（留空则自动匹配文档内官网或走省额度核验）
+              <input
+                type="url"
+                placeholder="https://...（选填）"
+                value={verifyUrl}
+                disabled={busy}
+                onChange={e => setVerifyUrl(e.target.value)}
+              />
+            </label>
+            <div className="ws-actions">
+              <button type="button" className="wb-primary" disabled={busy} onClick={runVerify}>
+                <Globe size={14} />{busy ? "正在核验官网…" : "一键核验并启用"}
+              </button>
+            </div>
+          </div>
+        )}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           <label className="ws-field">
             资产分类
@@ -426,7 +461,7 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
   const [cards, setCards] = useState<KBV2Card[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [mainTab, setMainTab] = useState<"assets" | "official" | "preview">("assets");
+  const [mainTab, setMainTab] = useState<"assets" | "official">("assets");
 
   // Tab 1: 知识资产筛选状态
   const [viewMode, setViewMode] = useState<"cards" | "files">("cards");
@@ -434,25 +469,19 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
   const [selectedStatus, setSelectedStatus] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
   const [editingCard, setEditingCard] = useState<KBV2Card | null>(null);
-  const [mergeSelection, setMergeSelection] = useState<string[]>([]);
+  const [selectedCardIds, setSelectedCardIds] = useState<string[]>([]);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busyAction, setBusyAction] = useState("");
 
-  // Tab 2: 官方来源
+  // Tab 2: 官方来源（默认 AI 自动识别探活周期，不强制手选）
   const [officialUrl, setOfficialUrl] = useState("");
   const [officialHint, setOfficialHint] = useState("");
-  const [officialVol, setOfficialVol] = useState<KBV2Volatility>("medium");
+  const [officialVol, setOfficialVol] = useState<"" | KBV2Volatility>("");
+  const [selectedCandidateUrls, setSelectedCandidateUrls] = useState<string[]>([]);
   const [dailyLimit, setDailyLimit] = useState(30);
   const [monthlyLimit, setMonthlyLimit] = useState(300);
-
-  // Tab 3: 选材试跑
-  const [previewTopic, setPreviewTopic] = useState("");
-  const [previewIndustry, setPreviewIndustry] = useState("general");
-  const [previewArch, setPreviewArch] = useState("ideal_model_plus_friction");
-  const [previewComm, setPreviewComm] = useState("balanced");
-  const [previewResult, setPreviewResult] = useState<KBV2SelectionPreview | null>(null);
 
   const loadAll = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -477,7 +506,6 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
     void loadAll();
   }, [loadAll]);
 
-  // 有文件正在后台整理时自动轻轮询
   const processingCount = dashboard?.files.filter(f => f.status === "processing").length ?? 0;
   useEffect(() => {
     if (!processingCount) return;
@@ -514,12 +542,43 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
     }
   }
 
+  async function handleVerifyOneCard(cardId: string) {
+    if (busyAction) return;
+    setBusyAction("verify:" + cardId);
+    try {
+      const res = await verifyKbV2Card(cardId);
+      onNotify?.(res.message);
+      await loadAll(true);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "核验失败");
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function handleVerifySelectedCards() {
+    const verifyIds = cards.filter(c => selectedCardIds.includes(c.card_id) && c.status === "verify").map(c => c.card_id);
+    if (!verifyIds.length || busyAction) return;
+    setBusyAction("verify_batch");
+    try {
+      const res = await verifyKbV2CardsBatch(verifyIds);
+      setSelectedCardIds([]);
+      const failText = res.failed.length ? `，${res.failed.length} 张失败（${res.failed[0].error}）` : "";
+      onNotify?.(`已完成 ${res.verified} 张官方卡片核验并启用${failText}`);
+      await loadAll(true);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "批量核验失败");
+    } finally {
+      setBusyAction("");
+    }
+  }
+
   async function handleMergeSelected() {
-    if (mergeSelection.length < 2) return;
+    if (selectedCardIds.length < 2 || busyAction) return;
     setBusyAction("merge");
     try {
-      await mergeKbV2Cards(mergeSelection);
-      setMergeSelection([]);
+      await mergeKbV2Cards(selectedCardIds);
+      setSelectedCardIds([]);
       onNotify?.("已合并所选卡片");
       await loadAll(true);
     } catch (err) {
@@ -531,15 +590,40 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
 
   async function handleRegisterOfficial(url: string, hint = "", vol?: KBV2Volatility) {
     if (!url.trim() || busyAction) return;
-    setBusyAction("register_official");
+    setBusyAction("register:" + url);
     try {
       const res = await registerKbV2Official(url.trim(), hint.trim(), vol);
       setOfficialUrl("");
       setOfficialHint("");
-      onNotify?.(`已直连核验并登记：${res.source.title}（0 Search 额度）`);
+      setSelectedCandidateUrls(prev => prev.filter(u => u !== url));
+      onNotify?.(`已直连登记：${res.source.title}（AI 判定 ${VOLATILITY_LABEL[res.source.volatility]}，0 Search 额度）`);
       await loadAll(true);
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : "官网登记失败");
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function handleBatchRegisterCandidates() {
+    if (!selectedCandidateUrls.length || busyAction) return;
+    setBusyAction("batch_official");
+    let ok = 0;
+    let firstErr = "";
+    try {
+      const candMap = new Map((dashboard?.candidate_urls ?? []).map(c => [c.url, c]));
+      for (const url of selectedCandidateUrls) {
+        try {
+          const item = candMap.get(url);
+          await registerKbV2Official(url, item?.section_path ?? "", undefined);
+          ok += 1;
+        } catch (err) {
+          if (!firstErr) firstErr = err instanceof Error ? err.message : "部分链接登记失败";
+        }
+      }
+      setSelectedCandidateUrls([]);
+      onNotify?.(`已批量直连登记 ${ok} 个官网来源（AI 自动识别探活周期，0 Search 额度）${firstErr ? `；部分失败：${firstErr}` : ""}`);
+      await loadAll(true);
     } finally {
       setBusyAction("");
     }
@@ -592,25 +676,6 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
     }
   }
 
-  async function handleRunPreview(e: React.FormEvent) {
-    e.preventDefault();
-    if (!previewTopic.trim() || busyAction) return;
-    setBusyAction("preview");
-    try {
-      const res = await previewKbV2Selection({
-        topic: previewTopic.trim(),
-        industry: previewIndustry,
-        architecture: previewArch,
-        commercial_mode: previewComm,
-      });
-      setPreviewResult(res);
-    } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : "选材试跑失败");
-    } finally {
-      setBusyAction("");
-    }
-  }
-
   if (loading && !dashboard) {
     return (
       <section className="ws-page">
@@ -625,6 +690,7 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
   const files: KBV2FileRecord[] = (dashboard?.files ?? []).filter(f =>
     !searchQuery.trim() || f.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
+  const selectedVerifyCount = cards.filter(c => selectedCardIds.includes(c.card_id) && c.status === "verify").length;
 
   return (
     <section className="ws-page library-page">
@@ -644,7 +710,6 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
         </div>
       </header>
 
-      {/* 顶栏状态条：预授权 + 模型路线 */}
       {policy && (
         <div className="kb2-status-bar">
           <div className="kb2-status-pills">
@@ -669,16 +734,13 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
 
       {error && <p role="alert">{error}</p>}
 
-      {/* 极简 3-Tab 主导航 */}
+      {/* 极简 2-Tab 主导航 */}
       <div className="ws-tabs" role="tablist" aria-label="企业知识库视图">
         <button type="button" role="tab" aria-pressed={mainTab === "assets"} onClick={() => setMainTab("assets")}>
           知识资产（{stats?.by_status.total ?? 0}）
         </button>
         <button type="button" role="tab" aria-pressed={mainTab === "official"} onClick={() => setMainTab("official")}>
           官方来源（{dashboard?.official_sources.length ?? 0}）
-        </button>
-        <button type="button" role="tab" aria-pressed={mainTab === "preview"} onClick={() => setMainTab("preview")}>
-          选材试跑
         </button>
       </div>
 
@@ -753,9 +815,14 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
                 onChange={e => setSearchQuery(e.target.value)}
               />
             </label>
-            {viewMode === "cards" && mergeSelection.length >= 2 && (
-              <button type="button" className="wb-primary" disabled={!!busyAction} onClick={handleMergeSelected}>
-                <Merge size={14} />合并所选 {mergeSelection.length} 张卡片
+            {viewMode === "cards" && selectedVerifyCount > 0 && (
+              <button type="button" className="wb-primary" disabled={!!busyAction} onClick={handleVerifySelectedCards}>
+                <Globe size={14} />{busyAction === "verify_batch" ? "批量核验中…" : `一键核验选中（${selectedVerifyCount}）`}
+              </button>
+            )}
+            {viewMode === "cards" && selectedCardIds.length >= 2 && (
+              <button type="button" className="wb-chip" disabled={!!busyAction} onClick={handleMergeSelected}>
+                <Merge size={14} />合并所选 {selectedCardIds.length} 张
               </button>
             )}
             {viewMode === "files" && selectedFileIds.length > 0 && (
@@ -774,7 +841,8 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
             <div className="kb2-card-feed">
               {cards.map(card => {
                 const sm = STATUS_META[card.status];
-                const checked = mergeSelection.includes(card.card_id);
+                const checked = selectedCardIds.includes(card.card_id);
+                const isVerifying = busyAction === "verify:" + card.card_id;
                 return (
                   <article key={card.card_id} className="kb2-card-item">
                     <div className="kb2-card-head">
@@ -783,7 +851,7 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
                         aria-label={`选择卡片 ${card.title}`}
                         checked={checked}
                         onChange={e =>
-                          setMergeSelection(prev =>
+                          setSelectedCardIds(prev =>
                             e.target.checked ? [...prev, card.card_id] : prev.filter(id => id !== card.card_id)
                           )
                         }
@@ -806,10 +874,21 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
                         <button type="button" className="wb-chip" onClick={() => setEditingCard(card)}>
                           原文对照 / 编辑
                         </button>
+                        {card.status === "verify" && (
+                          <button
+                            type="button"
+                            className="wb-primary"
+                            disabled={!!busyAction}
+                            onClick={() => void handleVerifyOneCard(card.card_id)}
+                          >
+                            <Globe size={13} />{isVerifying ? "核验中…" : "一键核验"}
+                          </button>
+                        )}
                         {card.status === "review" && (
                           <button
                             type="button"
                             className="wb-primary"
+                            disabled={!!busyAction}
                             onClick={async () => {
                               await updateKbV2Card(card.card_id, { status: "active" });
                               onNotify?.("卡片已启用");
@@ -826,7 +905,7 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
               })}
               {!cards.length && (
                 <p className="wb-empty">
-                  当前筛选下暂无知识卡片。你可以点击右上角「上传资料」，或切换到「按文件查看」先挑 3–5 份混杂文档做小样本提卡。
+                  当前筛选下暂无知识卡片。你可以点击右上角「上传资料」，或切换到「按文件查看」选择文档一键提卡。
                 </p>
               )}
             </div>
@@ -898,13 +977,19 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
         </div>
       )}
 
-      {/* Tab 2: 官方来源与省 Search 额度控制 */}
+      {/* Tab 2: 官方来源（与知识资产「官方与行业」实时联动） */}
       {mainTab === "official" && (
         <div style={{ display: "grid", gap: 16 }}>
+          <div className="kb2-status-bar">
+            <span>
+              本页与 <strong>「知识资产 → 官方与行业」</strong> 实时联动：待核验卡片点「一键核验」或此处登记官网后，都会自动变为已启用官方卡，并由 <strong>AI 自动判定探活周期（24h / 7天 / 30天）</strong>免费直连监测更新。
+            </span>
+          </div>
+
           {budget && (
             <div className="kb2-budget-bar">
               <div className="kb2-budget-row">
-                <strong>Search API 省额度护栏（已知官网直连探活与公开缓存均 0 消耗）</strong>
+                <strong>Search API 省额度护栏（官网直连探活与公开缓存均 0 消耗）</strong>
                 <div className="kb2-status-pills">
                   <span className="kb2-pill" data-tone={budget.degraded ? "danger" : "ok"}>
                     今日搜索：{budget.today_used} / {budget.daily_limit}
@@ -951,17 +1036,70 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
             </div>
           )}
 
+          {/* 优先展示：从企业文档自动发现的候选官网链接（默认展开，免手动粘贴！） */}
+          {!!dashboard?.candidate_urls.length && (
+            <div className="wb-panel" style={{ padding: 16, display: "grid", gap: 10 }}>
+              <div className="kb2-budget-row">
+                <strong>从上传文档自动发现的候选官网链接（{dashboard.candidate_urls.length} 个 · 点击直接免费登记）</strong>
+                {selectedCandidateUrls.length > 0 && (
+                  <button
+                    type="button"
+                    className="wb-primary"
+                    disabled={!!busyAction}
+                    onClick={handleBatchRegisterCandidates}
+                  >
+                    <Globe size={14} />{busyAction === "batch_official" ? "批量登记中…" : `一键批量登记（${selectedCandidateUrls.length} 个）`}
+                  </button>
+                )}
+              </div>
+              <div style={{ display: "grid", gap: 8, maxHeight: 260, overflow: "auto" }}>
+                {dashboard.candidate_urls.map(item => {
+                  const checked = selectedCandidateUrls.includes(item.url);
+                  const isBusy = busyAction === "register:" + item.url;
+                  return (
+                    <div key={item.url} className="kb2-budget-row" style={{ fontSize: 13, paddingBlock: 4, borderBottom: "1px solid var(--border-hairline)" }}>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1, cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!!busyAction}
+                          onChange={e =>
+                            setSelectedCandidateUrls(prev =>
+                              e.target.checked ? [...prev, item.url] : prev.filter(u => u !== item.url)
+                            )
+                          }
+                        />
+                        <span style={{ overflowWrap: "anywhere" }}>
+                          <strong>{item.domain}</strong> · {item.url} <small>（{item.section_path || item.file_name}）</small>
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        className="wb-chip"
+                        disabled={!!busyAction}
+                        onClick={() => void handleRegisterOfficial(item.url, item.section_path, undefined)}
+                      >
+                        {isBusy ? "登记中…" : "一键登记"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 辅助入口：手动补充官网链接（探活周期默认 AI 自动识别） */}
           <form
             className="kb2-official-form"
             onSubmit={e => {
               e.preventDefault();
-              void handleRegisterOfficial(officialUrl, officialHint, officialVol);
+              void handleRegisterOfficial(officialUrl, officialHint, officialVol || undefined);
             }}
           >
             <input
               type="url"
               className="wb-field"
-              placeholder="粘贴公开 HTTPS 官网链接（自动直连抓取正文并预填事实卡，0 Search 额度）"
+              placeholder="手动补充公开 HTTPS 官网链接（选填，0 Search 额度）"
               value={officialUrl}
               disabled={!!busyAction}
               onChange={e => setOfficialUrl(e.target.value)}
@@ -969,7 +1107,7 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
             <input
               type="text"
               className="wb-field"
-              placeholder="重点关注主题（选填，如 留位费 / 冬季续航）"
+              placeholder="重点关注主题（选填）"
               value={officialHint}
               disabled={!!busyAction}
               onChange={e => setOfficialHint(e.target.value)}
@@ -978,41 +1116,17 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
               className="wb-field"
               value={officialVol}
               disabled={!!busyAction}
-              onChange={e => setOfficialVol(e.target.value as KBV2Volatility)}
+              onChange={e => setOfficialVol(e.target.value as "" | KBV2Volatility)}
             >
-              <option value="high">高易变 · 24h探活</option>
-              <option value="medium">中易变 · 7天探活</option>
-              <option value="low">低易变 · 30天探活</option>
+              <option value="">探活周期：AI 自动识别（推荐）</option>
+              <option value="high">手动指定：高易变 · 24h</option>
+              <option value="medium">手动指定：中易变 · 7天</option>
+              <option value="low">手动指定：低易变 · 30天</option>
             </select>
             <button type="submit" className="wb-primary" disabled={!!busyAction || !officialUrl.trim()}>
-              <Globe size={14} />{busyAction === "register_official" ? "抓取中…" : "一键登记"}
+              <Globe size={14} />{busyAction.startsWith("register:") ? "抓取中…" : "登记官网"}
             </button>
           </form>
-
-          {!!dashboard?.candidate_urls.length && (
-            <details className="wb-panel" style={{ padding: 14 }}>
-              <summary style={{ cursor: "pointer", fontWeight: 600 }}>
-                从上传文档中自动发现的候选官网链接（{dashboard.candidate_urls.length} 个）
-              </summary>
-              <div style={{ display: "grid", gap: 8, marginTop: 10 }}>
-                {dashboard.candidate_urls.slice(0, 15).map(item => (
-                  <div key={item.url} className="kb2-budget-row" style={{ fontSize: 13 }}>
-                    <span style={{ overflowWrap: "anywhere" }}>
-                      <strong>{item.domain}</strong> · {item.url} <small>（来自 {item.file_name}）</small>
-                    </span>
-                    <button
-                      type="button"
-                      className="wb-chip"
-                      disabled={!!busyAction}
-                      onClick={() => void handleRegisterOfficial(item.url, item.section_path, "medium")}
-                    >
-                      一键登记
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
 
           <div className="kb2-card-feed">
             {(dashboard?.official_sources ?? []).map(src => (
@@ -1048,100 +1162,11 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
               </article>
             ))}
             {!(dashboard?.official_sources.length) && (
-              <p className="wb-empty">尚未登记官网原页。粘贴任意公开官网链接即可免费直连抓取与指纹探活。</p>
+              <p className="wb-empty">
+                当前尚无已核验生效的官网来源。你可以直接在「知识资产 → 待核验」卡片上点「一键核验」，或在上方候选官网列表里一键登记。
+              </p>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Tab 3: 选材试跑 */}
-      {mainTab === "preview" && (
-        <div style={{ display: "grid", gap: 16 }}>
-          <form className="kb2-preview-form" onSubmit={handleRunPreview}>
-            <label className="ws-field">
-              输入测试选题（0 写稿费用，实时查看双路混合召回与注入契约）
-              <input
-                type="text"
-                placeholder="例如：准备去 UCL 读一年硕士，家庭算预算哪些钱容易算重？"
-                value={previewTopic}
-                onChange={e => setPreviewTopic(e.target.value)}
-              />
-            </label>
-            <div className="kb2-preview-row">
-              <label className="ws-field">
-                模拟 IP 行业
-                <select value={previewIndustry} onChange={e => setPreviewIndustry(e.target.value)}>
-                  <option value="general">全领域通用</option>
-                  <option value="study_abroad">留学教育</option>
-                  <option value="automotive">汽车</option>
-                  <option value="real_estate">装修 / 房产</option>
-                  <option value="business">企业咨询 / 电商</option>
-                </select>
-              </label>
-              <label className="ws-field">
-                口播架构类型（决定配额）
-                <select value={previewArch} onChange={e => setPreviewArch(e.target.value)}>
-                  <option value="ideal_model_plus_friction">深度算账 / 专业拆解（4–5 张）</option>
-                  <option value="slap_rebuttal_move">反常识避坑 / 短平快（≤ 3 张）</option>
-                  <option value="scene_freeze_reversal">真实案例反转（3–4 张）</option>
-                </select>
-              </label>
-              <label className="ws-field">
-                商业浓度
-                <select value={previewComm} onChange={e => setPreviewComm(e.target.value)}>
-                  <option value="pure_dry">纯干货（不调用企业产品卡）</option>
-                  <option value="balanced">均衡（自然体现能力）</option>
-                  <option value="conversion">信任 / 获客转化</option>
-                </select>
-              </label>
-            </div>
-            <div className="ws-actions">
-              <small>采用 BM25 关键词 + 本机 qwen3-embedding:0.6b 语义向量双路融合，自动过滤跨行业与弱相关卡片。</small>
-              <button type="submit" className="wb-primary" disabled={!!busyAction || !previewTopic.trim()}>
-                <Sparkles size={14} />{busyAction === "preview" ? "试跑中…" : "运行选材试跑"}
-              </button>
-            </div>
-          </form>
-
-          {previewResult && (
-            <div style={{ display: "grid", gap: 14 }}>
-              <div className="kb2-status-bar">
-                <div className="kb2-status-pills">
-                  <span className="kb2-pill" data-tone="info">架构策略：{previewResult.architecture_profile}</span>
-                  <span className="kb2-pill" data-tone="ok">入选 {previewResult.selected.length} 张卡片</span>
-                  <span className="kb2-pill" data-tone={previewResult.used_vector ? "ok" : "warn"}>
-                    {previewResult.used_vector ? "已启用本地语义向量融合" : "仅词法召回（待生成向量）"}
-                  </span>
-                  <span className="kb2-pill">已拦截弱相关/超额 {previewResult.dropped_count} 张</span>
-                </div>
-              </div>
-
-              <div className="kb2-card-feed">
-                {previewResult.selected.map((item, idx) => (
-                  <article key={item.card.card_id} className="kb2-card-item">
-                    <div className="kb2-card-head">
-                      <span className="kb2-pill" data-tone="info">#{idx + 1}</span>
-                      <span className="kb2-pill">{item.card.kind}</span>
-                      <span className="kb2-pill">综合分 {item.score}（词法 {item.lexical_score} / 向量 {item.vector_score}）</span>
-                      <span className="kb2-card-title">{item.card.title}</span>
-                    </div>
-                    <p className="kb2-card-body">{item.card.content}</p>
-                    <small>写稿使用契约：{item.usage_rule}</small>
-                  </article>
-                ))}
-                {!previewResult.selected.length && (
-                  <p className="wb-empty">当前选题未命中任何高相关卡片（宁缺毋滥，防止跨行业或弱相关串台）。</p>
-                )}
-              </div>
-
-              {previewResult.briefing && (
-                <details open className="wb-panel" style={{ padding: 14 }}>
-                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>即将注入给写稿模型的《本次写稿证据与边界简报》</summary>
-                  <pre className="kb2-briefing" style={{ marginTop: 10 }}>{previewResult.briefing}</pre>
-                </details>
-              )}
-            </div>
-          )}
         </div>
       )}
 

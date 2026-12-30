@@ -212,41 +212,11 @@
   align-items: center;
 }
 
-.kb2-preview-form {
-  display: grid;
-  gap: 12px;
-  padding: 18px;
-  border-radius: 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-}
-
-.kb2-preview-row {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.kb2-briefing {
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: var(--bg-subtle);
-  font-size: 13px;
-  line-height: 1.75;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 360px;
-  overflow: auto;
-}
-
 @media (max-width: 900px) {
   .kb2-asset-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .kb2-official-form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .kb2-preview-row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

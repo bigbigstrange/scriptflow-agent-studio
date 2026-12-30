@@ -982,14 +982,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         hint_focus: str = Field(default="", max_length=120)
         volatility: Volatility | None = None
 
-    class KBPreviewSelectionRequest(BaseModel):
-        topic: str = Field(min_length=1, max_length=300)
-        ip_profile_id: str = ""
-        industry: str = "general"
-        architecture: str = ""
-        intent: str = ""
-        target_audience: str = ""
-        commercial_mode: str = "balanced"
+    class KBVerifyCardRequest(BaseModel):
+        url: str = Field(default="", max_length=700)
+
+    class KBVerifyBatchRequest(BaseModel):
+        card_ids: list[str] = Field(min_length=1, max_length=20)
 
     @api.get("/api/kb/v2/dashboard")
     def kb_v2_dashboard(request: Request):
@@ -1106,26 +1103,40 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(404, str(exc)) from exc
         return {"source": src.model_dump(), "stats": request.state.space.kb_v2.store.stats()}
 
-    @api.post("/api/kb/v2/preview-selection")
-    def kb_v2_preview_selection(request: Request, body: KBPreviewSelectionRequest):
+    @api.post("/api/kb/v2/cards/{card_id}/verify")
+    def kb_v2_verify_card(request: Request, card_id: str, body: KBVerifyCardRequest | None = None):
         actor = require_kb_admin(request)
-        industry = body.industry
-        ip_id = body.ip_profile_id
-        audience = body.target_audience
-        if ip_id:
-            profile = request.state.space.profiles.get_profile(ip_id, operator_key=actor.account_id, is_admin=True)
-            if profile:
-                industry = profile.industry or industry
-                audience = audience or profile.default_audience
-        return request.state.space.kb_v2.preview_selection(
-            topic=body.topic,
-            ip_id=ip_id,
-            industry=industry,
-            architecture=body.architecture,
-            intent=body.intent,
-            target_audience=audience,
-            commercial_mode=body.commercial_mode,
-        )
+        try:
+            result = request.state.space.kb_v2.verify_card_one_click(
+                card_id, custom_url=(body.url if body else ""), account_id=actor.account_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            **result,
+            "stats": request.state.space.kb_v2.store.stats(),
+            "search_budget": request.state.space.kb_v2.store.get_search_budget().model_dump(),
+        }
+
+    @api.post("/api/kb/v2/cards/verify-batch")
+    def kb_v2_verify_batch(request: Request, body: KBVerifyBatchRequest):
+        actor = require_kb_admin(request)
+        svc = request.state.space.kb_v2
+        ok, failed = 0, []
+        for cid in body.card_ids:
+            try:
+                svc.verify_card_one_click(cid, account_id=actor.account_id)
+                ok += 1
+            except Exception as exc:
+                failed.append({"card_id": cid, "error": str(exc)})
+        return {
+            "verified": ok,
+            "failed": failed,
+            "stats": svc.store.stats(),
+            "search_budget": svc.store.get_search_budget().model_dump(),
+        }
 
     @api.get("/api/ip-profiles")
     def list_ip_profiles(request: Request):

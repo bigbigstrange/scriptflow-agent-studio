@@ -19,7 +19,12 @@ from app.enterprise_kb.models import (
     SearchBudgetConfig,
     Volatility,
 )
-from app.enterprise_kb.official import probe_official_source, register_official_url
+from app.enterprise_kb.official import (
+    probe_official_source,
+    register_official_url,
+    verify_card_against_url,
+    verify_card_with_budgeted_search,
+)
 from app.enterprise_kb.parser import ParseError, SUPPORTED_EXTENSIONS, parse_document
 from app.enterprise_kb.pipeline import EMBED_MODEL, embed_texts_local, run_document_pipeline
 from app.enterprise_kb.retrieval import build_writing_briefing, select_cards, verify_draft_citations
@@ -407,6 +412,97 @@ class EnterpriseKBService:
                     probe_official_source(self.store, src.source_id, force=False, mode=policy.processing_mode)
                 except Exception:
                     continue
+
+    def _match_candidate_url_for_card(self, card: KBCard) -> str:
+        """优先从卡片自身、原文摘录或同文件自动发现的候选官网链接中匹配直连 URL（0 Search 额度）。"""
+        import re
+        url_re = re.compile(r"https://[^\s，。；、）)\x60<>\]]+", re.I)
+        for text in (str(card.structured.get("source_url") or ""), card.raw_excerpt, card.content):
+            m = url_re.search(text or "")
+            if m:
+                return m.group(0).rstrip(".,;:!?。；，）)】]")
+        # 匹配同文件下相同章节路径或域名命中的候选链接（如布里斯托大学 -> bristol.ac.uk）
+        cands = [u for u in self.store.list_candidate_urls() if u.get("file_id") == card.file_id]
+        card_text = f"{card.title} {card.content} {card.section_path} {' '.join(card.tags)}".casefold()
+        for u in cands:
+            sec = str(u.get("section_path") or "").casefold()
+            dom = str(u.get("domain") or "").casefold()
+            dom_root = dom.removeprefix("www.").split(".")[0]
+            if (sec and sec == card.section_path.casefold()) or (len(dom_root) >= 3 and dom_root in card_text):
+                return str(u["url"])
+        return ""
+
+    def verify_card_one_click(self, card_id: str, *, custom_url: str = "", account_id: str = "admin") -> dict[str, Any]:
+        """待核验卡片「一键核验」：优先免费直连官网（0 Search），无直连网址时走缓存→受控单次搜索兜底。"""
+        card = self.store.get_card(card_id)
+        if not card:
+            raise KeyError("卡片不存在")
+        policy = self.store.get_policy()
+        target_url = custom_url.strip() or self._match_candidate_url_for_card(card)
+
+        if target_url:
+            rec, info = verify_card_against_url(self.store, card_id, target_url, mode=policy.processing_mode)
+            # 更新原卡片为已启用并绑定官网，删除 save_official_source 产生的重复 off-* 副卡
+            with self.store.lock, self.store._connect() as conn:
+                conn.execute("DELETE FROM kb_cards WHERE card_id = ? AND team_id = ?", (f"off-{rec.source_id}", self.team_id))
+            card.status = "active"
+            card.content = rec.core_fact
+            card.official_source_id = rec.source_id
+            card.source_label = f"官网核验 · {rec.title}"
+            card.reason = ""
+            card.structured = {
+                **card.structured,
+                "source_url": rec.url,
+                "domain": rec.domain,
+                "certainty": rec.certainty,
+                "preconditions": rec.preconditions,
+                "forbidden_extrapolation": rec.forbidden_extrapolation,
+                "volatility": rec.volatility,
+                "checked_at": rec.checked_at,
+                "diff_note": str(info.get("diff_note") or ""),
+            }
+            card.version += 1
+            card.updated_at = _utc_now()
+            self.store.save_card(card)
+            vecs = embed_texts_local([f"{card.title}\n{card.content}\n{' '.join(card.tags)}"])
+            if 0 in vecs:
+                self.store.save_vectors({card.card_id: vecs[0]}, model=EMBED_MODEL)
+            self.store.record_audit(account_id, "card.verify_direct", card_id, {"url": rec.url, "volatility": rec.volatility})
+            return {
+                "card": card.model_dump(),
+                "official_source": rec.model_dump(),
+                "method": "direct_https",
+                "search_used": 0,
+                "message": f"已免费直连 {rec.domain} 完成核验并启用（0 Search 额度，AI 判定探活周期：{rec.volatility}）",
+            }
+
+        # 无直连网址：走第 2 级公开缓存 → 第 3 级预算内单次精准搜索
+        res = verify_card_with_budgeted_search(self.store, card_id)
+        card.status = "active"
+        card.reason = ""
+        card.structured = {
+            **card.structured,
+            "verified_summary": res["verified_fact"],
+            "source_url": res.get("source_url", ""),
+            "checked_at": _utc_now(),
+        }
+        if res.get("source_url"):
+            card.source_label = f"官网核验 · {card.title}"
+        card.version += 1
+        card.updated_at = _utc_now()
+        self.store.save_card(card)
+        vecs = embed_texts_local([f"{card.title}\n{card.content}\n{' '.join(card.tags)}"])
+        if 0 in vecs:
+            self.store.save_vectors({card.card_id: vecs[0]}, model=EMBED_MODEL)
+        self.store.record_audit(account_id, "card.verify_search", card_id, {"via": res.get("via"), "url": res.get("source_url", "")})
+        via_msg = "命中公开缓存完成核验（0 Search 额度）" if res.get("via") == "cache" else "已完成受控联网核验并启用（消耗 1 次搜索额度，已写入14天缓存）"
+        return {
+            "card": card.model_dump(),
+            "official_source": None,
+            "method": res.get("via", "search"),
+            "search_used": 0 if res.get("via") == "cache" else 1,
+            "message": via_msg,
+        }
 
     def register_official(self, url: str, hint_focus: str = "", volatility: Volatility | None = None, account_id: str = "admin") -> OfficialSourceRecord:
         policy = self.store.get_policy()

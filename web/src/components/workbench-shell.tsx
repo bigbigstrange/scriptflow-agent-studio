@@ -56,7 +56,7 @@ const managementPages = [
   { id: "members", name: "团队成员", icon: Users },
 ] as const;
 
-const studioPages = [...memberPages, { id: "knowledge", name: "文件库", icon: BookOpen }] as const;
+const studioPages = [...memberPages, { id: "knowledge", name: "企业知识库", icon: BookOpen }] as const;
 const adminPages = [...studioPages, ...managementPages] as const;
 
 interface SearchEntry {
