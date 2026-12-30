@@ -33,12 +33,16 @@ DEFAULT_FLASH_MODEL = os.getenv("KB_CLASSIFY_MODEL", os.getenv("GEMINI_SEARCH_MO
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d(?:[- ]?\d{4}){2}(?!\d)")
 _ID_CARD_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)")
-_WECHAT_RE = re.compile(r"(?:微信号?|微信|vx|wechat)(?:\s*[:：]\s*|\s+)[a-zA-Z0-9_\-]{4,30}", re.I)
+_WECHAT_RE = re.compile(
+    r"(?:(?:微信号?|微信|vx|v信|wechat)\s*[:：]?\s*[a-zA-Z0-9_\-]{4,30}|(?<![a-zA-Z0-9_])wxid_[a-zA-Z0-9_\-]{3,30})",
+    re.I,
+)
+_QQ_RE = re.compile(r"(?:QQ号?|qq)\s*[:：]?\s*\d{5,12}", re.I)
 _LABELED_PII_RE = re.compile(
     r"(?:姓名|客户名|学员名|学号|护照号?|身份证号?|银行卡号?|订单号|详细地址|家庭住址|联系人|联系电话|手机)\s*[:：]\s*[^，。；\n|]{1,30}"
 )
 _SURNAME_TITLE_RE = re.compile(
-    r"(?:^|(?<=[\s，。；：、（）()的叫是带帮给为有让把跟和与名个位]))"
+    r"(?:^|(?<=[\s，。；：、（）()的叫是带帮给为有让把跟和与名个位系户找问向对请主员]))"
     r"[赵钱孙李周吴郑王冯陈张刘黄林徐杨马何郭高胡朱许陆罗邓曹曾彭肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤]"
     r"[\u4e00-\u9fff]{0,1}(?:同学|先生|女士|总|小姐)"
 )
@@ -113,6 +117,7 @@ def hard_sanitize_block(block: ParsedBlock) -> SanitizedBlock:
         (_PHONE_RE, "【已隐去手机号】"),
         (_ID_CARD_RE, "【已隐去证件号】"),
         (_WECHAT_RE, "【已隐去微信号】"),
+        (_QQ_RE, "【已隐去QQ号】"),
         (_LABELED_PII_RE, "【已隐去个人标识】"),
         (_SURNAME_TITLE_RE, "某客户"),
     ):
@@ -223,12 +228,15 @@ def _extract_json_obj(raw: str) -> dict[str, Any]:
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
     except json.JSONDecodeError:
         m = re.search(r"\{.*\}", text, re.S)
         if not m:
             raise ValueError("模型未返回合法 JSON")
-        return json.loads(m.group(0))
+        parsed = json.loads(m.group(0))
+    if isinstance(parsed, list):
+        return {"cards": parsed}
+    return parsed if isinstance(parsed, dict) else {"cards": []}
 
 
 def _call_gemini_flash_classify(prompt: str) -> dict[str, Any]:
@@ -299,18 +307,23 @@ def _call_ollama_json(system: str, prompt: str, model: str | None = None, num_pr
 
 _CASE_ANON_SYSTEM = """你是企业客户案例隐私匿名化专家。你只处理已经被识别为【真实案例】的文本。
 任务：在100%保留业务价值（客户原困境、踩坑原因、关键解决动作、可复用教训与结果区间）的前提下，把所有可能反推出具体真人的组合特征全部泛化改写！
-必须泛化：
-1. 具体院校+院系+精确GPA → 泛化为梯队与专业大类（如“某985高校计算机背景、均分偏高”）；
-2. 具体公司部门+精确实习月数 → 泛化为企业梯队与方向（如“一线互联网大厂研发相关实习”）；
+必须泛化（一条都不能漏）：
+1. 具体院校名+学院/荣誉班+精确GPA → 泛化为梯队与专业大类（如“浙大竺可桢学院计算机系GPA3.87”→“某985高校计算机背景、均分偏高”）；
+2. 具体公司名+具体业务部门/团队+精确实习月数 → 必须泛化为企业梯队与方向，严禁保留具体公司和部门名（如“字节跳动抖音推荐组实习6个月”→“一线互联网大厂核心业务团队实习经历”，“腾讯微信支付团队”→“头部互联网公司金融产品团队”）；
 3. 具体小区名+栋号门牌+精确总价 → 泛化为小区档次与预算区间（如“某中高端小区三居室业主”）；
-4. 任何残余姓氏、昵称、精确日期、唯一编号 → 彻底去除；
+4. 任何残余姓氏、昵称、微信号、精确日期、唯一编号 → 彻底去除；
 5. 统一改为团队第三人称叙述口吻（如“一位……的客户/申请者/业主”）。
+示范：
+输入：某客户（手机号【已隐去手机号】，【已隐去微信号】）浙大竺可桢学院计算机系GPA3.87，在字节抖音推荐组实习6个月，申UCL计算机被拒后转申数据科学拿到offer。
+输出：{"anonymized_content": "一位985高校计算机背景、均分偏高且有一线互联网大厂核心团队实习经历的申请者，首申竞争最激烈的目标院校热门计算机方向受阻，随后调整申请细分数据方向并重构经历亮点，最终顺利拿到目标梯队录取。", "client_profile": "985计算机高均分+大厂核心团队实习", "removed_traits": ["浙大竺可桢学院", "GPA3.87", "字节抖音推荐组", "实习6个月"]}
 严禁虚构原文不存在的结果或数字。
 输出纯 JSON：{"anonymized_content": "泛化后的完整脱敏案例正文", "client_profile": "泛化后的脱敏画像", "removed_traits": ["被泛化的特征项"]}"""
 
 _RESIDUAL_PII_RE = re.compile(
     r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<!\d)1[3-9]\d{9}(?!\d)|(?<!\d)\d{7,}(?!\d)|"
-    r"(?:微信|vx|qq|手机|电话|邮箱|身份证|护照|学号|订单号)\s*[:：]|"
+    r"(?<![a-zA-Z0-9_])wxid_[a-zA-Z0-9_\-]{3,}|"
+    r"(?:微信|vx|v信|wechat)\s*[:：]?\s*[a-zA-Z0-9_\-]{4,}|"
+    r"(?:qq|手机|电话|邮箱|身份证|护照|学号|订单号)\s*[:：]|"
     r"(?<![\u4e00-\u9fff])[赵钱孙李周吴郑王冯陈张刘黄林徐杨马何郭高胡朱许陆罗][\u4e00-\u9fff]{0,2}(?:同学|先生|女士|总|小姐)",
     re.I,
 )
@@ -498,28 +511,69 @@ def run_document_pipeline(
     runner = classify_fn or _default_classify
     anon_runner = case_anonymize_fn or (lambda text: anonymize_case_locally(text))
 
-    def _classify_with_split(sub_batch: list[SanitizedBlock]) -> list[tuple[list[SanitizedBlock], dict[str, Any]]]:
+    def _normalize_batch_cards(sub_batch: list[SanitizedBlock], raw_cards: list[Any]) -> list[tuple[SanitizedBlock, dict[str, Any]]]:
+        sub_map = {sb.block.block_index: sb for sb in sub_batch}
+        valid_items = [item for item in raw_cards if isinstance(item, dict)]
+        # 兼容模型偶尔输出 0..len-1 相对索引或字符串数字索引
+        parsed_indices: list[int | None] = []
+        for item in valid_items:
+            raw_idx = item.get("block_index")
+            try:
+                parsed_indices.append(int(raw_idx))
+            except (TypeError, ValueError):
+                parsed_indices.append(None)
+        use_relative = (
+            bool(parsed_indices)
+            and all(i is not None and 0 <= i < len(sub_batch) for i in parsed_indices)
+            and not any(i in sub_map for i in parsed_indices)
+        )
+        matched: list[tuple[SanitizedBlock, dict[str, Any]]] = []
+        for item, idx in zip(valid_items, parsed_indices):
+            if use_relative and idx is not None:
+                sb = sub_batch[idx]
+            elif idx is not None and idx in sub_map:
+                sb = sub_map[idx]
+            elif len(sub_batch) == 1:
+                sb = sub_batch[0]
+            else:
+                continue
+            matched.append((sb, item))
+        return matched
+
+    def _classify_with_split(
+        sub_batch: list[SanitizedBlock],
+        depth: int = 0,
+    ) -> list[tuple[list[SanitizedBlock], dict[str, Any], list[tuple[SanitizedBlock, dict[str, Any]]]]]:
         prompt_text = _build_batch_prompt(filename, sub_batch, hint_kind=hint_kind)
         try:
-            return [(sub_batch, runner(prompt_text, mode))]
+            res = runner(prompt_text, mode)
+            raw_c = res.get("cards") if isinstance(res, dict) else None
+            matched = _normalize_batch_cards(sub_batch, raw_c) if isinstance(raw_c, list) else []
+            covered = {sb.block.block_index for sb, _ in matched}
+            missing = [sb for sb in sub_batch if sb.block.block_index not in covered]
+            if not missing:
+                return [(sub_batch, res if isinstance(res, dict) else {}, matched)]
+            if len(sub_batch) <= 1:
+                if depth == 0:
+                    return _classify_with_split(sub_batch, depth=1)
+                return [(sub_batch, res if isinstance(res, dict) else {}, matched)]
+            if len(missing) < len(sub_batch):
+                return [(sub_batch, res if isinstance(res, dict) else {}, matched)] + _classify_with_split(missing, depth=depth + 1)
+            mid = len(sub_batch) // 2
+            return _classify_with_split(sub_batch[:mid], depth=depth + 1) + _classify_with_split(sub_batch[mid:], depth=depth + 1)
         except Exception:
             if len(sub_batch) <= 1:
                 raise
             mid = len(sub_batch) // 2
-            return _classify_with_split(sub_batch[:mid]) + _classify_with_split(sub_batch[mid:])
+            return _classify_with_split(sub_batch[:mid], depth=depth + 1) + _classify_with_split(sub_batch[mid:], depth=depth + 1)
 
     for batch in batches:
-        for active_sub_batch, result in _classify_with_split(batch):
+        for active_sub_batch, result, matched_pairs in _classify_with_split(batch):
             ind = str(result.get("industry") or "").strip()
             if ind and len(ind) <= 20:
                 detected_industries[ind] += 1
-            raw_cards = result.get("cards") or []
-            if not isinstance(raw_cards, list):
-                continue
 
-            for item in raw_cards:
-                if not isinstance(item, dict):
-                    continue
+            for sb, item in matched_pairs:
                 kind_raw = str(item.get("kind") or "").strip()
                 if kind_raw not in ALL_ASSET_KINDS:
                     continue
@@ -527,11 +581,6 @@ def run_document_pipeline(
                 content = str(item.get("content") or "").strip()
                 if len(content) < 8:
                     continue
-
-                b_idx = item.get("block_index")
-                sb = block_map.get(b_idx) if isinstance(b_idx, int) else active_sub_batch[0]
-                if sb is None:
-                    sb = active_sub_batch[0]
 
                 conf_raw = str(item.get("confidence") or "high").lower()
                 confidence: ConfidenceLevel = conf_raw if conf_raw in ("high", "medium", "low") else "medium"  # type: ignore[assignment]

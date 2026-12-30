@@ -22,6 +22,7 @@ from app.enterprise_kb.models import (
 from app.enterprise_kb.official import (
     probe_official_source,
     register_official_url,
+    validate_public_https_url,
     verify_card_against_url,
     verify_card_with_budgeted_search,
 )
@@ -165,7 +166,7 @@ class EnterpriseKBEvidence:
     def retrieve_fact_references(self, *args, **kwargs):
         return [{k: v for k, v in item.items() if k != "snippet"} for item in self.retrieve_fact_snippets(*args, **kwargs)]
 
-    def cited_sources(self, research, draft) -> list[dict[str, Any]]:
+    def _evaluate_citations(self, research, draft) -> dict[str, Any]:
         refs = getattr(research, "local_kb_references", []) or []
         cards_by_id = {c.card_id: c for c in self._last_selected}
         ordered_cards: list[KBCard] = []
@@ -173,13 +174,19 @@ class EnterpriseKBEvidence:
             card = cards_by_id.get(ref.relative_path) or self.service.store.get_card(ref.relative_path)
             if card:
                 ordered_cards.append(card)
-        if not ordered_cards and self.legacy is not None:
-            return self.legacy.cited_sources(research, draft)
+        if not ordered_cards:
+            return {"cards": [], "citations": [], "claim_warnings": []}
         raw_cits = [
             {"source": c.source, "excerpt": c.excerpt, "sentence": c.sentence}
             for c in (getattr(draft, "kb_citations", []) or [])
         ]
         checked = verify_draft_citations(ordered_cards, getattr(draft, "body", ""), raw_cits)
+        return {"cards": ordered_cards, **checked}
+
+    def cited_sources(self, research, draft) -> list[dict[str, Any]]:
+        res = self._evaluate_citations(research, draft)
+        if not res["cards"] and self.legacy is not None:
+            return self.legacy.cited_sources(research, draft)
         return [
             {
                 "title": item["title"],
@@ -189,8 +196,12 @@ class EnterpriseKBEvidence:
                 "note": item["note"],
                 "url": item["url"],
             }
-            for item in checked["citations"]
+            for item in res["citations"]
         ]
+
+    def claim_warnings(self, research, draft) -> list[dict[str, Any]]:
+        res = self._evaluate_citations(research, draft)
+        return list(res.get("claim_warnings") or [])
 
 
 class EnterpriseKBService:
@@ -478,15 +489,64 @@ class EnterpriseKBService:
 
         # 无直连网址：走第 2 级公开缓存 → 第 3 级预算内单次精准搜索
         res = verify_card_with_budgeted_search(self.store, card_id)
+        found_url = str(res.get("source_url") or "").strip()
+        sinked_source: OfficialSourceRecord | None = None
+        if found_url:
+            # PRD 6.1：搜出公开官网 URL 后自动沉淀进第 1 级官方来源池，后续免费直连探活 0 Search！
+            try:
+                host, clean_url = validate_public_https_url(found_url)
+                existing_src = next((s for s in self.store.list_official_sources() if s.url == clean_url), None)
+                if existing_src is not None:
+                    sinked_source = existing_src
+                else:
+                    vol_raw = str(res.get("volatility") or "medium")
+                    vol: Volatility = vol_raw if vol_raw in ("high", "medium", "low") else "medium"  # type: ignore[assignment]
+                    now_iso = _utc_now()
+                    from uuid import uuid4
+                    sinked_source = OfficialSourceRecord(
+                        source_id=uuid4().hex[:14],
+                        team_id=self.team_id,
+                        url=clean_url,
+                        domain=host,
+                        title=card.title[:80] or host,
+                        industry=card.industry or "通用",
+                        subjects=card.tags[:5] or [host],
+                        keywords=card.tags[:10] or [card.title[:12]],
+                        region=card.market or "通用",
+                        edition=str(card.structured.get("edition") or "现行版本")[:60],
+                        volatility=vol,
+                        core_fact=str(res.get("verified_fact") or card.content).strip(),
+                        certainty=str(card.structured.get("certainty") or "通常")[:16],
+                        preconditions=str(card.structured.get("preconditions") or "")[:240],
+                        forbidden_extrapolation=str(card.structured.get("forbidden_extrapolation") or "")[:240],
+                        excerpt=card.raw_excerpt[:300],
+                        status="valid",
+                        checked_at=now_iso,
+                        updated_at=now_iso,
+                        version=1,
+                    )
+                    self.store.save_official_source(sinked_source)
+                    with self.store.lock, self.store._connect() as conn:
+                        conn.execute(
+                            "DELETE FROM kb_cards WHERE card_id = ? AND team_id = ?",
+                            (f"off-{sinked_source.source_id}", self.team_id),
+                        )
+            except ValueError:
+                sinked_source = None
+
         card.status = "active"
         card.reason = ""
+        if sinked_source is not None:
+            card.official_source_id = sinked_source.source_id
         card.structured = {
             **card.structured,
             "verified_summary": res["verified_fact"],
-            "source_url": res.get("source_url", ""),
+            "source_url": sinked_source.url if sinked_source else found_url,
+            "domain": sinked_source.domain if sinked_source else "",
+            "volatility": sinked_source.volatility if sinked_source else str(res.get("volatility") or "medium"),
             "checked_at": _utc_now(),
         }
-        if res.get("source_url"):
+        if sinked_source or found_url:
             card.source_label = f"官网核验 · {card.title}"
         card.version += 1
         card.updated_at = _utc_now()
@@ -494,11 +554,21 @@ class EnterpriseKBService:
         vecs = embed_texts_local([f"{card.title}\n{card.content}\n{' '.join(card.tags)}"])
         if 0 in vecs:
             self.store.save_vectors({card.card_id: vecs[0]}, model=EMBED_MODEL)
-        self.store.record_audit(account_id, "card.verify_search", card_id, {"via": res.get("via"), "url": res.get("source_url", "")})
-        via_msg = "命中公开缓存完成核验（0 Search 额度）" if res.get("via") == "cache" else "已完成受控联网核验并启用（消耗 1 次搜索额度，已写入14天缓存）"
+        self.store.record_audit(
+            account_id,
+            "card.verify_search",
+            card_id,
+            {"via": res.get("via"), "url": found_url, "sinked_official": bool(sinked_source)},
+        )
+        sink_note = f"，已自动沉淀至官方来源池（{sinked_source.domain}）" if sinked_source else ""
+        via_msg = (
+            f"命中公开缓存完成核验（0 Search 额度）{sink_note}"
+            if res.get("via") == "cache"
+            else f"已完成受控联网核验并启用（消耗 1 次搜索额度，已写入14天缓存{sink_note}）"
+        )
         return {
             "card": card.model_dump(),
-            "official_source": None,
+            "official_source": sinked_source.model_dump() if sinked_source else None,
             "method": res.get("via", "search"),
             "search_used": 0 if res.get("via") == "cache" else 1,
             "message": via_msg,

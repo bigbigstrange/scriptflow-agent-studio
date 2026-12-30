@@ -382,6 +382,7 @@ export interface BatchGeneratedScript {
   active_model?: string;
   paragraphs: ScriptParagraph[];
   knowledge_sources?: HistoryScript["knowledgeSources"];
+  claim_warnings?: HistoryScript["claimWarnings"];
   official_findings: OfficialFinding[];
   critic_report: BackendCriticReport;
 }
@@ -458,6 +459,7 @@ export interface GenerateScriptResponse {
   revision_rounds: number;
   paragraphs: ScriptParagraph[];
   knowledge_sources?: HistoryScript["knowledgeSources"];
+  claim_warnings?: HistoryScript["claimWarnings"];
   official_findings: OfficialFinding[];
   critic_report: BackendCriticReport;
 }

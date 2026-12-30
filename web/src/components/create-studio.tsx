@@ -74,6 +74,7 @@ interface EditableDoc {
   originalBody: string;
   conversationId?: string | null;
   knowledgeSources?: HistoryScript["knowledgeSources"];
+  claimWarnings?: HistoryScript["claimWarnings"];
   officialFindings: OfficialFinding[];
   costCny?: number;
   costUsage?: CostUsage;
@@ -516,6 +517,7 @@ function StudioSession({
         originalTitle: loadedScript.title,
         originalBody: bodyText,
         knowledgeSources: loadedScript.knowledgeSources,
+        claimWarnings: loadedScript.claimWarnings,
         officialFindings: loadedScript.officialFindings || [],
         modeUsed: loadedScript.modeUsed,
         costCny: loadedScript.costCny ?? undefined,
@@ -631,6 +633,7 @@ function StudioSession({
                 originalBody: item.script.body,
                 conversationId: item.script.conversation_id,
                 knowledgeSources: item.script.knowledge_sources,
+                claimWarnings: item.script.claim_warnings,
                 officialFindings: item.script.official_findings || [],
                 modeUsed: item.script.mode_used,
                 costCny: item.script.cost_usage?.cost_cny,
@@ -925,6 +928,7 @@ function StudioSession({
   const activeBatchItem = batchItems.find(item => item.architecture_id === activeArchId);
   const anyRunning = batchItems.some(item => item.status === "queued" || item.status === "running");
   const sources = activeDoc?.knowledgeSources?.filter(row => activeDoc.body.includes(row.sentence)) ?? [];
+  const claimWarnings = activeDoc?.claimWarnings?.filter(row => !row.sentence || activeDoc.body.includes(row.sentence)) ?? [];
   const report = activeDoc ? analyzeScriptRedlines(activeDoc.body, activeDoc.title, effectiveRedlineConfig) : null;
   const hardSafetyItems = report ? report.items.filter(item => item.status === "veto") : [];
   const availableStyles = styleProfiles.length ? styleProfiles : DEFAULT_STYLE_PROFILES;
@@ -1628,8 +1632,38 @@ function StudioSession({
 
             <div className="studio-checks">
               {sources.length > 0 && <details>
-                <summary>企业知识库来源 · {new Set(sources.map(s => s.title)).size} 份</summary>
-                {sources.map((entry, i) => <p key={i}><strong>{entry.title}</strong><br />{entry.sentence}</p>)}
+                <summary>
+                  企业知识库来源 · {new Set(sources.map(s => s.title)).size} 份
+                  {sources.some(s => s.grade === "drift_warning") ? "（含偏移提醒）" : ""}
+                </summary>
+                {sources.map((entry, i) => {
+                  const gradeText =
+                    entry.grade === "exact"
+                      ? "🟢 原文一致"
+                      : entry.grade === "paraphrased"
+                        ? "🔵 依据改写"
+                        : entry.grade === "drift_warning"
+                          ? "🟡 偏移提醒"
+                          : "";
+                  return (
+                    <p key={i}>
+                      <strong>{entry.title}</strong>
+                      {gradeText && <span style={{ marginLeft: 8, fontSize: 12 }}>{gradeText}</span>}
+                      {entry.note && <span style={{ marginLeft: 6, fontSize: 12, color: "#925412" }}>（{entry.note}）</span>}
+                      <br />
+                      {entry.sentence}
+                    </p>
+                  );
+                })}
+              </details>}
+              {claimWarnings.length > 0 && <details open>
+                <summary style={{ color: "#925412" }}>⚠️ 推算与断言防错提醒 · {claimWarnings.length} 条</summary>
+                {claimWarnings.map((w, i) => (
+                  <p key={i} data-status="warning">
+                    <strong>{w.message}</strong>
+                    {w.sentence && <><br />{w.sentence}</>}
+                  </p>
+                ))}
               </details>}
               <details><summary>公开依据 · {activeDoc.officialFindings.some(f => f.conflictNote) ? "来源冲突" : "待核实"}</summary>
                 {!activeDoc.officialFindings.length && <p>暂无可追溯来源</p>}

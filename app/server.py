@@ -48,7 +48,7 @@ from app.disassembly_studio import (
     DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
 )
 from app.exporter import _add_table, _SCORE_COLUMNS, append_formatted_script_lines
-from app.history_store import HistoryStore, KnowledgeSource, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
+from app.history_store import ClaimWarning, HistoryStore, KnowledgeSource, StoredOfficialFinding, StoredParagraph, StoredScriptRecord
 from app.hot_news import HotNewsContext, HotNewsFetcher, HotNewsStore
 from app.ip_profile_store import (
     INDUSTRY_PRESETS, GENERAL_IP_PROFILE_ID,
@@ -2434,6 +2434,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     "active_model": active_model,
                     "paragraphs": [p.model_dump() for p in paragraphs],
                     "knowledge_sources": repo.cited_sources(result.research, result.final_draft),
+                    "claim_warnings": repo.claim_warnings(result.research, result.final_draft) if hasattr(repo, "claim_warnings") else [],
                     "official_findings": [f.model_dump() for f in findings],
                     "critic_report": result.critic_report.model_dump(),
                 }
@@ -2696,6 +2697,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     architecture_name=session.router.architecture_name, mode_used=mode,
                     revision_rounds=result.revision_rounds, paragraphs=paragraphs,
                     knowledge_sources=repo.cited_sources(session.research, final),
+                    claim_warnings=repo.claim_warnings(session.research, final) if hasattr(repo, "claim_warnings") else [],
                     official_findings=_findings(session),
                     critic_report=ScriptCritic(kb, rule_bundle=active_rules).evaluate(
                         final, style_pack=pack, traffic_mode=session.request.traffic_mode,
@@ -2843,15 +2845,19 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         resolve_pack(actor, record.stylePackId)
         evidence = team_evidence(actor, profile.profile_id)
         links = [s.model_dump() for s in existing.knowledgeSources] if existing and existing.ownerKey == actor.account_id else []
+        warnings_raw = [w.model_dump() for w in existing.claimWarnings] if existing and existing.ownerKey == actor.account_id else []
         if job_id:
             job = check_job_source(request, job_id, record.architectureId, record.stylePackId, profile.profile_id)
             if scope_of(actor, profile, evidence)[:5] != job.scope[:5] or not evidence.permits(job.scope[5]):
                 raise HTTPException(403, "原任务授权已变化")
             result = next(item.script for item in job.items if item.architecture_id == record.architectureId)
             links = result.get("knowledge_sources", [])
+            warnings_raw = result.get("claim_warnings", [])
         original_version = job.scope[5] if job_id else existing.evidenceVersion if existing else evidence.version
         record.knowledgeSources = [KnowledgeSource(**link) for link in links
                                    if any(link["sentence"] in p.text for p in record.paragraphs)]
+        record.claimWarnings = [ClaimWarning(**w) for w in warnings_raw
+                                if any(w.get("sentence", "") in p.text for p in record.paragraphs)]
         request.state.resource = record.id
         try:
             saved = request.state.space.history.save_owned(

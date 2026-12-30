@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class StoredParagraph(BaseModel):
@@ -35,10 +35,26 @@ class StoredScriptVersion(BaseModel):
 class KnowledgeSource(BaseModel):
     title: str
     sentence: str
+    kind: str | None = None
+    grade: str | None = None
+    note: str | None = None
+    url: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        data = handler(self)
+        return {k: v for k, v in data.items() if k in ("title", "sentence") or v}
+
+
+class ClaimWarning(BaseModel):
+    type: str
+    sentence: str
+    message: str
 
 
 class StoredScriptRecord(BaseModel):
     knowledgeSources: list[KnowledgeSource] = Field(default_factory=list)
+    claimWarnings: list[ClaimWarning] = Field(default_factory=list)
     id: str
     title: str
     topic: str = ""

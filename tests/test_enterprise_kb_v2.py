@@ -135,18 +135,20 @@ def test_parse_all_supported_formats(tmp_path: Path):
 # ---------- KB-2: 单向零重复流水线（前置硬安检 → 6类提卡 → 仅案例深度匿名化） ----------
 
 def test_hard_sanitize_and_negation_safety():
-    # 1. 直接隐私抹除 + 精确日期泛化
+    # 1. 直接隐私抹除（含无冒号微信、wxid_、QQ、手机、邮箱、姓氏称谓）+ 精确日期泛化
     b1 = ParsedBlock(
         block_index=1, node_type="case", section_path="客户复盘", location="第1行",
-        raw_text="张同学（手机 13812345678，微信 wx_zhang99，邮箱 zhang@test.com）于 2025年3月14日签约。",
+        raw_text="张同学（手机 13812345678，微信wxid_zhang99，QQ98765432，邮箱 zhang@test.com）于 2025年3月14日签约。",
     )
     s1 = hard_sanitize_block(b1)
     assert not s1.blocked
     assert "13812345678" not in s1.sanitized_text
-    assert "wx_zhang99" not in s1.sanitized_text
+    assert "wxid_zhang99" not in s1.sanitized_text
+    assert "98765432" not in s1.sanitized_text
     assert "zhang@test.com" not in s1.sanitized_text
     assert "张同学" not in s1.sanitized_text
     assert "2025年春季签约" in s1.sanitized_text
+    assert has_residual_pii("联系微信wxid_zhang99获取内部资料")
 
     # 2. 内部机密与提示词注入直接隔离
     b2 = ParsedBlock(block_index=2, node_type="paragraph", raw_text="我司底价表与代理返佣比例表见网盘提取码：abcd。")
@@ -491,3 +493,47 @@ def test_mild_policy_update_and_kb_v2_api_isolation(tmp_path: Path):
     assert r_en.json()["enabled"] == 3
     for cid in ("c_batch_1", "c_batch_2", "c_batch_3"):
         assert store_a.get_card(cid).status == "active"
+
+
+def test_search_verify_auto_sinks_official_source_and_dual_track_schema(tmp_path: Path, monkeypatch):
+    from app.history_store import ClaimWarning, KnowledgeSource
+    from app.enterprise_kb import service as kb_svc_mod
+
+    repo = LocalKBRepository(tmp_path / "kb")
+    svc = EnterpriseKBService(tmp_path / "team", "team_x", repo)
+    now = datetime.now(timezone.utc).isoformat()
+    svc.store.save_card(KBCard(
+        card_id="c_off_1", team_id="team_x", file_id="enterprise/p.md", file_revision="r1",
+        source_label="企业资料 · p.md", kind="官方与行业", status="verify",
+        title="英格兰国际学生税", content="2028年起英格兰拟按每人每年£925征税",
+        industry="留学教育", market="英国", tags=["国际学生税"], created_at=now, updated_at=now,
+    ))
+
+    # 模拟受控联网核验返回公开官网 URL → 必须自动沉淀进第 1 级官方来源池且不生成重复副卡！
+    monkeypatch.setattr(
+        kb_svc_mod,
+        "verify_card_with_budgeted_search",
+        lambda store, cid: {
+            "verified_fact": "2028年8月起英格兰高校拟按每名国际生每年£925计征，苏格兰不适用。",
+            "source_url": "https://www.gov.uk/government/publications/international-student-levy",
+            "all_urls": ["https://www.gov.uk/government/publications/international-student-levy"],
+            "volatility": "high",
+            "via": "search",
+        },
+    )
+    monkeypatch.setattr(kb_svc_mod, "embed_texts_local", lambda texts: {})
+    out = svc.verify_card_one_click("c_off_1", account_id="admin_x")
+    assert out["official_source"] is not None
+    assert out["official_source"]["domain"] == "www.gov.uk"
+    assert out["official_source"]["volatility"] == "high"
+    # 官方来源表已沉淀 1 条，且卡片池没有多出重复的 off-* 卡片
+    assert len(svc.store.list_official_sources()) == 1
+    assert len(svc.store.list_cards()) == 1
+    updated = svc.store.get_card("c_off_1")
+    assert updated.status == "active"
+    assert updated.official_source_id == out["official_source"]["source_id"]
+
+    # 双轨引用模型兼容 grade/note/kind/url 与 ClaimWarning
+    ks = KnowledgeSource(title="官网核验 · 英格兰国际学生税", sentence="英格兰拟每年征925镑", kind="官方与行业", grade="paraphrased", note="口语改写一致")
+    cw = ClaimWarning(type="arithmetic_scope_error", sentence="总支出减去留位费", message="疑似口径混淆")
+    assert ks.grade == "paraphrased" and cw.type == "arithmetic_scope_error"

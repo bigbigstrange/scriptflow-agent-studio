@@ -350,8 +350,8 @@ def verify_card_with_budgeted_search(
     client = genai.Client(api_key=api_key)
     prompt = (
         f"请联网核验以下{card.industry}（{card.market or '通用'}）客观事实是否准确、最新，"
-        f"给出核验后的准确结论（保留前提与结论强度）、适用版本/学年、易变等级（high=24h/medium=7d/low=30d）"
-        f"以及最权威的官网公开原页链接：\n标题：{card.title}\n内容：{card.content}"
+        f"给出核验后的准确结论（保留前提与结论强度）、适用版本/学年、易变等级（high=24h/medium=7d/low=30d），"
+        f"并在末尾另起一行附上最权威的官方公开原页直链（格式：官网链接：https://...）：\n标题：{card.title}\n内容：{card.content}"
     )
     resp = client.models.generate_content(
         model=DEFAULT_FLASH_MODEL,
@@ -364,20 +364,37 @@ def verify_card_with_budgeted_search(
     )
     store.record_search_metric("search", delta=1)
 
+    summary = (resp.text or "").strip()
     urls: list[str] = []
+    domain_fallbacks: list[str] = []
+    # 1. 从模型正文中提取显式给出的官方 HTTPS 链接
+    for found_url in re.findall(r"https://[^\s，。；、）)\x60<>\]]+", summary, re.I):
+        clean_u = found_url.rstrip(".,;:!?。；，）)】]")
+        if "vertexaisearch.cloud.google.com" not in clean_u and clean_u not in urls:
+            urls.append(clean_u)
+    # 2. 从 grounding_chunks 提取直链或域名兜底
     candidate = resp.candidates[0] if resp.candidates else None
     grounding = getattr(candidate, "grounding_metadata", None) if candidate else None
     for chunk in (getattr(grounding, "grounding_chunks", None) or []):
         web = getattr(chunk, "web", None)
         uri = getattr(web, "uri", "") if web else ""
-        if uri.startswith("https://") and "vertexaisearch.cloud.google.com" not in uri:
+        title_dom = str(getattr(web, "title", "") or "").strip().lower()
+        if uri.startswith("https://") and "vertexaisearch.cloud.google.com" not in uri and uri not in urls:
             urls.append(uri)
+        elif title_dom and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", title_dom):
+            fb = f"https://{title_dom}/"
+            if fb not in domain_fallbacks:
+                domain_fallbacks.append(fb)
+    if not urls and domain_fallbacks:
+        urls = domain_fallbacks
 
-    summary = (resp.text or "").strip()
+    vol_m = re.search(r"\b(high|medium|low)\b", summary, re.I)
+    volatility = vol_m.group(1).lower() if vol_m else "medium"
     payload = {
         "verified_fact": summary[:420] or card.content,
         "source_url": urls[0] if urls else "",
         "all_urls": urls[:3],
+        "volatility": volatility,
         "via": "search",
     }
     store.put_search_cache(cache_key, card.title.casefold(), card.market, "", payload, urls[:3], ttl_days=14)

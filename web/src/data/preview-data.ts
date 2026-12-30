@@ -40,10 +40,24 @@ export interface PresetTopic {
   openingOptions: OpeningOption[];
   paragraphs: ScriptParagraph[];
 }
-export interface KnowledgeSource { title: string; sentence: string }
+export interface KnowledgeSource {
+  title: string;
+  sentence: string;
+  kind?: string;
+  grade?: "exact" | "paraphrased" | "drift_warning" | string;
+  note?: string;
+  url?: string;
+}
+
+export interface ClaimWarning {
+  type: string;
+  sentence: string;
+  message: string;
+}
 
 export interface HistoryScript {
   knowledgeSources?: KnowledgeSource[];
+  claimWarnings?: ClaimWarning[];
   ownerKey?: string;
   criticScore?: number;
   criticPassed?: boolean;
