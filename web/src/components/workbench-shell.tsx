@@ -192,6 +192,7 @@ export function WorkbenchShell({ pendingCount = 0, page, onNavigate, history = I
   const sidebar = useRef<HTMLElement>(null);
   const accountWrap = useRef<HTMLDivElement>(null);
   const accountButton = useRef<HTMLButtonElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
@@ -225,7 +226,13 @@ export function WorkbenchShell({ pendingCount = 0, page, onNavigate, history = I
   useEffect(() => {
     if (!account) return;
     function outside(event: PointerEvent) {
-      if (event.target instanceof Node && !accountWrap.current?.contains(event.target)) setAccount(false);
+      if (
+        event.target instanceof Node &&
+        !accountWrap.current?.contains(event.target) &&
+        !settingsButton.current?.contains(event.target)
+      ) {
+        setAccount(false);
+      }
     }
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
@@ -300,9 +307,9 @@ export function WorkbenchShell({ pendingCount = 0, page, onNavigate, history = I
           </div>
         </nav>
         <footer className="wb-sidebar-footer">
-          <button className="wb-nav-btn" aria-label="账号设置" title="账号设置" onClick={() => {
+          <button ref={settingsButton} type="button" className="wb-nav-btn" aria-label="账号设置" aria-expanded={account} title="账号设置" onClick={() => {
             setDrawer(false);
-            setAccount(true);
+            setAccount(prev => !prev);
             requestAnimationFrame(() => accountButton.current?.focus());
           }}><Settings size={17} /><span className="wb-label">账号设置</span></button>
           <button className="wb-preview" disabled={!apiConnected}

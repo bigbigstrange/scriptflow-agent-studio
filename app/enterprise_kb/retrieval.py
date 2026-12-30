@@ -331,6 +331,65 @@ _BAD_MATH_RE = re.compile(
 )
 
 
+def _grade_sentence_against_card(card: KBCard, sentence: str) -> tuple[str, str]:
+    """对单条成稿句与源知识卡片进行分级判定（exact / paraphrased / drift_warning）。"""
+    src_text = card.raw_excerpt or card.content
+    norm_sent = re.sub(r"\s+", "", sentence)
+    norm_src = re.sub(r"\s+", "", src_text)
+
+    if norm_sent and norm_sent in norm_src:
+        return "exact", ""
+
+    src_certainty = str(card.structured.get("certainty") or "")
+    if (src_certainty == "可能" or "可能" in src_text) and re.search(r"一定|肯定|必然|绝对|就会", sentence) and "可能" not in sentence:
+        return "drift_warning", "原依据为“可能”限定，成稿句强化成了确定性断言，建议补回限定词"
+
+    src_nums = set(re.findall(r"\d+(?:[.,]\d+)*[%％]?", f"{card.content} {src_text}"))
+    sent_nums = set(re.findall(r"\d+(?:[.,]\d+)*[%％]?", sentence))
+    unbacked_nums = sent_nums - src_nums
+    if card.kind == "官方与行业" and unbacked_nums:
+        return "drift_warning", f"成稿句出现原依据未包含的数字（{', '.join(sorted(unbacked_nums)[:3])}），请复核口径"
+
+    return "paraphrased", ""
+
+
+def _cn_bigrams(text: str) -> set[str]:
+    clean = re.sub(r"[^\u4e00-\u9fff]", "", text)
+    return {clean[i:i + 2] for i in range(len(clean) - 1)} if len(clean) >= 2 else set()
+
+
+def _auto_match_card_sentences(card: KBCard, draft_body: str, limit: int = 2) -> list[str]:
+    """当大模型口语改写后未主动填 kb_citations 时，自动回溯匹配成稿中真正引用该卡片的句子。"""
+    if card.kind == "表达素材":
+        return []
+    card_corpus = f"{card.title} {card.content} {' '.join(card.tags)}"
+    card_tokens = {t for t in _extract_search_tokens(card_corpus) if len(t) >= 2 and t not in _GENERIC_WORDS}
+    card_nums = {n for n in re.findall(r"\d{2,}(?:[.,]\d+)*[%％]?|\d+[%％]|2[4-9]fall", card_corpus, re.I)}
+    card_bigrams = _cn_bigrams(card_corpus)
+    if not card_tokens and not card_nums:
+        return []
+
+    scored: list[tuple[float, str]] = []
+    for sent in [s.strip() for s in re.split(r"[。！？!?\n]+", draft_body) if len(s.strip()) >= 8]:
+        sent_tokens = {t for t in _extract_search_tokens(sent) if len(t) >= 2 and t not in _GENERIC_WORDS}
+        sent_nums = {n.lower() for n in re.findall(r"\d{2,}(?:[.,]\d+)*[%％]?|\d+[%％]|2[4-9]fall", sent, re.I)}
+        token_hits = card_tokens & sent_tokens
+        num_hits = {n.lower() for n in card_nums} & sent_nums
+        bg_hits = card_bigrams & _cn_bigrams(sent)
+        # 命中高区分度数字/年份+专业词，或命中 >=2 个非泛化专业词，或中文双字重叠率足够高
+        score = len(num_hits) * 2.5 + len(token_hits) * 1.6 + (len(bg_hits) * 0.25 if len(bg_hits) >= 4 else 0.0)
+        qualified = (
+            (len(num_hits) >= 1 and (len(token_hits) >= 1 or len(bg_hits) >= 3))
+            or len(token_hits) >= 2
+            or (len(bg_hits) >= 5 and len(bg_hits) / max(1, len(_cn_bigrams(sent))) >= 0.30)
+        )
+        if qualified and score >= 3.0:
+            scored.append((score, sent))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [s for _, s in scored[:limit]]
+
+
 def verify_draft_citations(
     selected_cards: list[KBCard],
     draft_body: str,
@@ -339,12 +398,14 @@ def verify_draft_citations(
     """
     双轨核查：
     - 轨 1：来源分级（exact 原文一致 / paraphrased 依据改写 / drift_warning 偏移提醒）——正常口语改写不再漏标！
+      若模型未主动声明 kb_citations，自动回溯匹配成稿中真正吸收了企业知识卡片的句子。
     - 轨 2：关键主张防错轻检（专治 U04 算错账、E01/E06 越界诊断与可能性变必然）
     """
     card_by_idx = {i: c for i, c in enumerate(selected_cards, 1)}
     card_by_id = {c.card_id: c for c in selected_cards}
     citations_out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    cited_card_ids: set[str] = set()
 
     for cit in model_citations:
         sentence = str(cit.get("sentence") or "").strip()
@@ -362,29 +423,9 @@ def verify_draft_citations(
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
+        cited_card_ids.add(card.card_id)
 
-        src_text = card.raw_excerpt or card.content
-        norm_sent = re.sub(r"\s+", "", sentence)
-        norm_src = re.sub(r"\s+", "", src_text)
-
-        grade = "paraphrased"
-        note = ""
-        if norm_sent and norm_sent in norm_src:
-            grade = "exact"
-        else:
-            # 检测可能性被强化为必然，或关键数字/否定词偏移
-            src_certainty = str(card.structured.get("certainty") or "")
-            if (src_certainty == "可能" or "可能" in src_text) and re.search(r"一定|肯定|必然|绝对|就会", sentence) and "可能" not in sentence:
-                grade = "drift_warning"
-                note = "原依据为“可能”限定，成稿句强化成了确定性断言，建议补回限定词"
-            else:
-                src_nums = set(re.findall(r"\d+(?:[.,]\d+)*[%％]?", src_text))
-                sent_nums = set(re.findall(r"\d+(?:[.,]\d+)*[%％]?", sentence))
-                unbacked_nums = sent_nums - src_nums
-                if card.kind == "官方与行业" and unbacked_nums:
-                    grade = "drift_warning"
-                    note = f"成稿句出现原依据未包含的数字（{', '.join(sorted(unbacked_nums)[:3])}），请复核口径"
-
+        grade, note = _grade_sentence_against_card(card, sentence)
         citations_out.append({
             "card_id": card.card_id,
             "kind": card.kind,
@@ -394,6 +435,26 @@ def verify_draft_citations(
             "note": note,
             "url": str(card.structured.get("source_url") or ""),
         })
+
+    # 自动回溯补标：对本次送入写稿但模型未显式填写 kb_citations 的卡片，做确定性句子匹配
+    for card in selected_cards:
+        if card.card_id in cited_card_ids:
+            continue
+        for sent in _auto_match_card_sentences(card, draft_body, limit=2):
+            dedup_key = (card.card_id, sent)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            grade, note = _grade_sentence_against_card(card, sent)
+            citations_out.append({
+                "card_id": card.card_id,
+                "kind": card.kind,
+                "title": card.source_label,
+                "sentence": sent,
+                "grade": grade,
+                "note": note,
+                "url": str(card.structured.get("source_url") or ""),
+            })
 
     # 轨 2：全局扫描关键推算与越界诊断风险句（不局限于模型主动声明的引用句）
     claim_warnings: list[dict[str, str]] = []

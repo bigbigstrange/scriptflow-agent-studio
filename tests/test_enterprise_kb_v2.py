@@ -537,3 +537,20 @@ def test_search_verify_auto_sinks_official_source_and_dual_track_schema(tmp_path
     ks = KnowledgeSource(title="官网核验 · 英格兰国际学生税", sentence="英格兰拟每年征925镑", kind="官方与行业", grade="paraphrased", note="口语改写一致")
     cw = ClaimWarning(type="arithmetic_scope_error", sentence="总支出减去留位费", message="疑似口径混淆")
     assert ks.grade == "paraphrased" and cw.type == "arithmetic_scope_error"
+
+    # 验证当大模型未主动填 kb_citations 时，verify_draft_citations 自动回溯标出引用来源
+    auto_checked = verify_draft_citations(
+        [updated],
+        "英国官方规定，从2028年8月起，英格兰高校招国际生每年每生要交925镑的税，苏格兰不适用。",
+        [],
+    )
+    assert len(auto_checked["citations"]) == 1
+    assert auto_checked["citations"][0]["title"].startswith("官网核验")
+    assert auto_checked["citations"][0]["grade"] in ("exact", "paraphrased", "drift_warning")
+
+    # 验证公开依据 JSON 碎片清洗（包括截断 JSON）
+    from app.server import _clean_official_summary
+    raw_json_frag = '{"field":"uk_finances","value":"£32,000","summary":"曼彻斯特大学商学院2027学年国际学生学费为 £32,000'
+    cleaned = _clean_official_summary(raw_json_frag, "manchester.ac.uk")
+    assert cleaned == "曼彻斯特大学商学院2027学年国际学生学费为 £32,000"
+    assert not cleaned.startswith("{")

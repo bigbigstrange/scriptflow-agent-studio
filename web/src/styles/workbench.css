@@ -171,7 +171,7 @@ a { color: var(--accent); }
 .wb-sidebar-footer { padding-top: 12px; border-top: 1px solid var(--border-hairline); }
 .wb-preview { display: flex; align-items: center; gap: 8px; margin: 6px 12px; font-size: 12px; color: var(--text-muted); }
 .wb-preview::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--status-success); }
-.wb-topbar { justify-content: space-between; padding: 0 24px; border-bottom: 1px solid var(--border-hairline); background: var(--bg-card); }
+.wb-topbar { position: relative; z-index: 30; justify-content: space-between; padding: 0 24px; border-bottom: 1px solid var(--border-hairline); background: var(--bg-card); }
 .wb-breadcrumb { min-width: 0; color: var(--text-muted); }
 .wb-breadcrumb strong { color: var(--text-primary); }
 .wb-account { gap: 6px; padding: 4px 8px; }
@@ -185,11 +185,12 @@ kbd { padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: v
 .wb-account-wrap { position: relative; }
 .wb-account-menu {
   position: absolute;
-  z-index: 5;
+  z-index: 60;
   top: calc(100% + 8px);
   right: 0;
-  min-width: 190px;
+  min-width: 210px;
   padding: 12px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);

@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import hashlib
+import json
 import logging
 import os
 import re
@@ -475,6 +476,36 @@ def _model_errors(mode):
         raise HTTPException(502, detail="AI 模型调用暂时不可用，请稍后重试") from exc
 
 
+def _clean_official_summary(raw: str, fallback: str = "") -> str:
+    """将联网检索可能夹带的 JSON 行（含被偏移截断的碎片）清洗为干净可读中文摘要。"""
+    text = (raw or "").strip()
+    if not text:
+        return fallback
+    cleaned_parts: list[str] = []
+    for line in text.splitlines():
+        item = line.strip()
+        if not item:
+            continue
+        if item.startswith("{"):
+            extracted = ""
+            try:
+                obj = json.loads(item)
+                if isinstance(obj, dict):
+                    extracted = str(obj.get("summary") or obj.get("value") or "").strip()
+            except ValueError:
+                m_sum = re.search(r'"summary"\s*:\s*"([^"]+)', item)
+                m_val = re.search(r'"value"\s*:\s*"([^"]+)', item)
+                extracted = (m_sum.group(1) if m_sum else (m_val.group(1) if m_val else "")).strip()
+            if extracted:
+                item = extracted
+            else:
+                continue
+        item = item.strip('",} ')
+        if item and item not in cleaned_parts:
+            cleaned_parts.append(item)
+    return "；".join(cleaned_parts) or fallback
+
+
 def _findings_from_research(research: MergedResearchBundle, mode: str) -> list[StoredOfficialFinding]:
     if mode == "mock" or not research.live_evidences:
         targets = research.official_targets
@@ -491,7 +522,7 @@ def _findings_from_research(research: MergedResearchBundle, mode: str) -> list[S
                 ))
         return findings
     return [StoredOfficialFinding(
-        domain=e.domain, url=e.url, summary=e.snippet or e.title,
+        domain=e.domain, url=e.url, summary=_clean_official_summary(e.snippet, e.title),
         conflictNote="；".join(
             f"{c.field_name}：{c.local_value} → {c.official_live_value}"
             for c in research.conflicts_found if c.official_source_url == e.url

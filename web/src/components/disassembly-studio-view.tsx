@@ -827,34 +827,65 @@ export function DisassemblyStudioView({
               <button type="button" className="wb-icon-btn" aria-label="关闭" onClick={() => setHandbookModal(null)}>×</button>
             </div>
           </header>
-          {/* 将拆解手册 Markdown 剥离 frontmatter 后按标题、引用、列表与表格分行格式化渲染 */}
+          {/* 将拆解手册 Markdown 剥离 frontmatter 后按标题、引用、列表、行内加粗与代码标签规范渲染 */}
           <div style={{
             fontFamily: "var(--font-sans)", fontSize: 13.5, lineHeight: 1.75,
             background: "var(--bg-input)", padding: "18px 20px", borderRadius: 10, border: "1px solid var(--border-hairline)",
             overflowY: "auto", maxHeight: "calc(100dvh - 110px)", margin: "12px 0 0", display: "grid", gap: 8,
           }}>
-            {handbookModal.markdown
-              .replace(/^---[\s\S]*?---\s*/, "")
-              .split(/\r?\n/)
-              .map((rawLine, idx) => {
-                const line = rawLine.trim();
-                if (!line) return <div key={idx} style={{ height: 4 }} />;
-                if (line.startsWith("### ")) return <h4 key={idx} style={{ margin: "10px 0 2px", fontSize: 14, color: "var(--text-primary)" }}>{line.slice(4)}</h4>;
-                if (line.startsWith("## ")) return <h3 key={idx} style={{ margin: "14px 0 4px", fontSize: 15.5, color: "var(--text-primary)", borderBottom: "1px solid var(--border-hairline)", paddingBottom: 4 }}>{line.slice(3)}</h3>;
-                if (line.startsWith("# ")) return <h2 key={idx} style={{ margin: "4px 0 6px", fontSize: 17.5, color: "var(--text-primary)" }}>{line.slice(2)}</h2>;
-                if (line.startsWith("> ")) return <blockquote key={idx} style={{ margin: "4px 0", padding: "6px 12px", borderLeft: "3px solid var(--accent)", background: "var(--bg-surface)", color: "var(--text-secondary)", borderRadius: 4 }}>{line.slice(2)}</blockquote>;
-                if (line.startsWith("- ")) return <div key={idx} style={{ paddingLeft: 14, color: "var(--text-secondary)" }}>• {line.slice(2).replace(/\*\*(.+?)\*\*/g, "$1")}</div>;
-                if (line.startsWith("|")) {
-                  if (/^\|[\s-:|]+\|$/.test(line)) return null;
-                  const cells = line.split("|").slice(1, -1).map(c => c.trim());
-                  return (
-                    <div key={idx} style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, cells.length)}, minmax(0, 1fr))`, gap: 8, padding: "4px 8px", background: "var(--bg-surface)", borderRadius: 6, fontSize: 12.5 }}>
-                      {cells.map((c, ci) => <span key={ci} style={{ color: ci === 0 ? "var(--text-primary)" : "var(--text-secondary)", fontWeight: ci === 0 ? 600 : 400 }}>{c.replace(/\*\*(.+?)\*\*/g, "$1")}</span>)}
-                    </div>
-                  );
-                }
-                return <p key={idx} style={{ margin: 0, color: "var(--text-secondary)" }}>{line.replace(/\*\*(.+?)\*\*/g, "$1")}</p>;
-              })}
+            {(() => {
+              const renderInline = (raw: string) => {
+                const cleaned = raw.replace(/\\([*_`])/g, "$1");
+                const tokens = cleaned.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+                return tokens.map((tok, ti) => {
+                  if (tok.startsWith("**") && tok.endsWith("**") && tok.length > 4) {
+                    return <strong key={ti} style={{ color: "var(--text-primary)", fontWeight: 600 }}>{tok.slice(2, -2)}</strong>;
+                  }
+                  if (tok.startsWith("`") && tok.endsWith("`") && tok.length > 2) {
+                    return (
+                      <code
+                        key={ti}
+                        style={{
+                          padding: "1px 5px",
+                          borderRadius: 4,
+                          background: "var(--bg-surface)",
+                          border: "1px solid var(--border-hairline)",
+                          fontSize: "0.9em",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        {tok.slice(1, -1)}
+                      </code>
+                    );
+                  }
+                  return tok.replace(/\*\*/g, "").replace(/`/g, "");
+                });
+              };
+
+              return handbookModal.markdown
+                .replace(/^---[\s\S]*?---\s*/, "")
+                .split(/\r?\n/)
+                .map((rawLine, idx) => {
+                  const line = rawLine.trim();
+                  if (!line) return <div key={idx} style={{ height: 4 }} />;
+                  if (/^```/.test(line)) return null;
+                  if (line.startsWith("### ")) return <h4 key={idx} style={{ margin: "10px 0 2px", fontSize: 14, color: "var(--text-primary)" }}>{renderInline(line.slice(4))}</h4>;
+                  if (line.startsWith("## ")) return <h3 key={idx} style={{ margin: "14px 0 4px", fontSize: 15.5, color: "var(--text-primary)", borderBottom: "1px solid var(--border-hairline)", paddingBottom: 4 }}>{renderInline(line.slice(3))}</h3>;
+                  if (line.startsWith("# ")) return <h2 key={idx} style={{ margin: "4px 0 6px", fontSize: 17.5, color: "var(--text-primary)" }}>{renderInline(line.slice(2))}</h2>;
+                  if (line.startsWith("> ")) return <blockquote key={idx} style={{ margin: "4px 0", padding: "6px 12px", borderLeft: "3px solid var(--accent)", background: "var(--bg-surface)", color: "var(--text-secondary)", borderRadius: 4 }}>{renderInline(line.slice(2))}</blockquote>;
+                  if (line.startsWith("- ") || line.startsWith("* ")) return <div key={idx} style={{ paddingLeft: 14, color: "var(--text-secondary)" }}>• {renderInline(line.slice(2))}</div>;
+                  if (line.startsWith("|")) {
+                    if (/^\|[\s-:|]+\|$/.test(line)) return null;
+                    const cells = line.split("|").slice(1, -1).map(c => c.trim());
+                    return (
+                      <div key={idx} style={{ display: "grid", gridTemplateColumns: `repeat(${Math.max(1, cells.length)}, minmax(0, 1fr))`, gap: 8, padding: "4px 8px", background: "var(--bg-surface)", borderRadius: 6, fontSize: 12.5 }}>
+                        {cells.map((c, ci) => <span key={ci} style={{ color: ci === 0 ? "var(--text-primary)" : "var(--text-secondary)", fontWeight: ci === 0 ? 600 : 400 }}>{renderInline(c)}</span>)}
+                      </div>
+                    );
+                  }
+                  return <p key={idx} style={{ margin: 0, color: "var(--text-secondary)" }}>{renderInline(line)}</p>;
+                });
+            })()}
           </div>
         </dialog>
       )}

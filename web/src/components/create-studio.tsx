@@ -84,6 +84,32 @@ interface EditableDoc {
   syncFailed?: boolean;
 }
 
+function formatFindingSummary(raw: string): string {
+  const text = (raw || "").trim();
+  if (!text) return "";
+  const parts: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    let item = line.trim();
+    if (!item) continue;
+    if (item.startsWith("{")) {
+      let extracted = "";
+      try {
+        const obj = JSON.parse(item) as { summary?: unknown; value?: unknown };
+        extracted = String(obj.summary || obj.value || "").trim();
+      } catch {
+        const mSum = item.match(/"summary"\s*:\s*"([^"]+)/);
+        const mVal = item.match(/"value"\s*:\s*"([^"]+)/);
+        extracted = (mSum?.[1] || mVal?.[1] || "").trim();
+      }
+      if (!extracted) continue;
+      item = extracted;
+    }
+    item = item.replace(/^["',}\s]+|["',}\s]+$/g, "");
+    if (item && !parts.includes(item)) parts.push(item);
+  }
+  return parts.join("；") || text;
+}
+
 const approaches: Record<string, [string, string]> = {
   multi_entity_comparison: ["横向比较", "把几个选项放在同一把尺子上，讲清各自适合谁。"],
   evolution_blocks: ["讲清来龙去脉", "从变化的起点讲起，串起关键转折和今天的影响。"],
@@ -1669,7 +1695,7 @@ function StudioSession({
                 {!activeDoc.officialFindings.length && <p>暂无可追溯来源</p>}
                 {activeDoc.officialFindings.map((finding, i) => <p key={i}>
                   {/^https?:\/\//i.test(finding.url) && <a href={finding.url} target="_blank" rel="noopener noreferrer">{finding.domain || "原文"} ↗ </a>}
-                  {finding.summary} {finding.conflictNote && <strong>{finding.conflictNote}</strong>}
+                  {formatFindingSummary(finding.summary)} {finding.conflictNote && <strong>{finding.conflictNote}</strong>}
                 </p>)}
               </details>
               <details><summary>表达检查 · 当前 {report.overallScore} 分</summary>
