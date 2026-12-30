@@ -12,14 +12,19 @@ from pydantic import BaseModel
 
 
 KB_CATEGORY_SPECS = {
-    "liying_scripts": ("李颖留学稿件文档修改", True, "仅提取客观政策、院校与案例事实，绝不照搬旧稿写法；本地信息与官网冲突时一律以官网最新为准。"),
+    "liying_scripts": ("李颖留学稿件文档修改", True, "仅提取抽象表达结构与节奏，绝不复用旧稿数字或人设；本地信息与官网冲突时一律以官网最新为准。"),
     "essay_archive": ("文书存档", False, "脱敏案例与文书结构参考；涉及院校要求时以官网最新为准。"),
     "study_library": ("留学资料库", False, "院校与国家参考账本；费用/政策与官网冲突时一律以官网最新为准。"),
     "consultant_training": ("顾问培训", False, "行业规则与申请路径培训参考；具体政策以官网最新为准。"),
 }
+EXTRA_CATEGORY_SPECS = {
+    "enterprise": ("企业资料", False, "全行业通用企业资料，按六大资产卡片自动解析、脱敏与智能选材；涉及公开事实以官网最新为准。"),
+}
+ALL_CATEGORY_SPECS = {**KB_CATEGORY_SPECS, **EXTRA_CATEGORY_SPECS}
 READABLE = {".docx", ".md", ".txt", ".csv", ".json"}
-UPLOAD_EXTENSIONS = READABLE | {".doc", ".pdf", ".xls", ".xlsx"}
+UPLOAD_EXTENSIONS = READABLE | {".doc", ".pdf", ".pptx", ".xls", ".xlsx"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_RICH_UPLOAD_BYTES = 30 * 1024 * 1024
 _OLD_SCRIPT_NOISE = re.compile(
     r"(Bonjour|笨猪|同学们好|同学们快看过来|关注李颖?博士获得更多留学干货|免中介费送\s*iPad)",
     re.I,
@@ -127,11 +132,17 @@ class KBSearchHit(BaseModel):
     fact_only_isolation: bool
 
 
+def _is_reserved_part(part: str) -> bool:
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
+
+
 def _under(root: Path, relative_path: str) -> Path:
     path = PureWindowsPath(relative_path)
     if not path.parts or path.anchor or any(
         part.endswith((".", " ")) or re.search(r'[<>:"|?*\x00-\x1f]', part)
-        or PureWindowsPath(part).is_reserved() for part in path.parts
+        or _is_reserved_part(part) for part in path.parts
     ):
         raise ValueError("需要分类目录内的有效相对路径")
     target = root.joinpath(*path.parts)
@@ -183,16 +194,16 @@ class LocalKBRepository:
         self.root_dir = Path(root_dir).resolve()
 
     def _category_root(self, category_id: str) -> Path:
-        if category_id not in KB_CATEGORY_SPECS:
+        if category_id not in ALL_CATEGORY_SPECS:
             raise ValueError("未知知识库分类")
-        path = self.root_dir / KB_CATEGORY_SPECS[category_id][0]
+        path = self.root_dir / ALL_CATEGORY_SPECS[category_id][0]
         if path.resolve() != path:
             raise ValueError("分类目录重定向到其他位置")
         return path
 
     def _scan(self, category_id: str) -> KBCategorySummary:
         root = self._category_root(category_id)
-        name, isolation, notice = KB_CATEGORY_SPECS[category_id]
+        name, isolation, notice = ALL_CATEGORY_SPECS[category_id]
         files = []
         subfolders = []
         for directory, folders, names in os.walk(root):
@@ -247,8 +258,11 @@ class LocalKBRepository:
             raise ValueError("原件已变更，请刷新后重新提交")
         return path.name, text, manual
 
-    def list_overview(self) -> KBOverview:
-        categories = [self._scan(category_id) for category_id in KB_CATEGORY_SPECS]
+    def list_overview(self, include_enterprise: bool = False) -> KBOverview:
+        keys = list(KB_CATEGORY_SPECS)
+        if include_enterprise or (self.root_dir / EXTRA_CATEGORY_SPECS["enterprise"][0]).is_dir():
+            keys = ["enterprise", *keys]
+        categories = [self._scan(category_id) for category_id in keys]
         return KBOverview(root_dir=str(self.root_dir), root_exists=self.root_dir.is_dir(),
                           total_files=sum(c.file_count for c in categories), categories=categories)
 
@@ -261,7 +275,7 @@ class LocalKBRepository:
         item = _file_item(category_id, root, path)
         text = _read_text(path)
         excerpt = text[:max(0, max_chars)]
-        _, isolation, notice = KB_CATEGORY_SPECS[category_id]
+        _, isolation, notice = ALL_CATEGORY_SPECS[category_id]
         return KBDocumentPreview(
             **item.model_dump(exclude={"file_id", "subfolder", "readable"}),
             fact_only_isolation=isolation, isolation_notice=notice, excerpt=excerpt,
@@ -273,10 +287,12 @@ class LocalKBRepository:
         root = self._category_root(category_id)
         folder = _under(root, subfolder) if subfolder else root
         name = PureWindowsPath(filename).name
-        if PureWindowsPath(name).suffix.lower() not in UPLOAD_EXTENSIONS:
+        ext = PureWindowsPath(name).suffix.lower()
+        if ext not in UPLOAD_EXTENSIONS:
             raise ValueError("不支持该上传文件类型")
-        if not 0 < len(content) <= MAX_UPLOAD_BYTES:
-            raise ValueError("上传文件必须非空且不超过 20 MB")
+        limit_bytes = MAX_RICH_UPLOAD_BYTES if ext in {".pdf", ".pptx"} else MAX_UPLOAD_BYTES
+        if not 0 < len(content) <= limit_bytes:
+            raise ValueError(f"上传文件必须非空且不超过 {limit_bytes // (1024 * 1024)} MB")
         path = _under(folder.resolve(), name)
         folder.mkdir(parents=True, exist_ok=True)
         try:

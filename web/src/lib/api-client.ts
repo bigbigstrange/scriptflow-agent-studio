@@ -1321,3 +1321,237 @@ export const downloadKbFile = async (file: KBFileItem) =>
 export const fetchPendingCounts = () => json<{ pending: number; unclaimed: number }>("/api/materials/counts");
 export const shareCompany = (keys: string[], source: string) =>
   json<{ added: number }>("/api/legacy/company", "POST", { keys, source, confirmed: true });
+
+// ---------- 企业知识库 V2 API ----------
+
+export type KBV2AssetKind = "官方与行业" | "企业与产品" | "专业经验" | "真实案例" | "客户痛点" | "表达素材";
+export type KBV2CardStatus = "active" | "verify" | "review" | "quarantined" | "disabled";
+export type KBV2Volatility = "high" | "medium" | "low";
+export type KBV2ProcessingMode = "cloud_flash" | "local_ollama";
+
+export interface KBV2Policy {
+  version: number;
+  enabled_kinds: KBV2AssetKind[];
+  permission: string;
+  processing_mode: KBV2ProcessingMode;
+  auto_anonymize_cases: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface KBV2SearchBudget {
+  daily_limit: number;
+  monthly_limit: number;
+  today_used: number;
+  month_used: number;
+  cache_hits_month: number;
+  direct_fetch_hits_month: number;
+  degraded: boolean;
+}
+
+export interface KBV2FileRecord {
+  file_id: string;
+  team_id: string;
+  category_id: string;
+  name: string;
+  relative_path: string;
+  extension: string;
+  revision: string;
+  size_bytes: number;
+  status: "unprocessed" | "processing" | "ready" | "failed";
+  processing_mode: KBV2ProcessingMode;
+  industry: string;
+  block_count: number;
+  card_count: number;
+  active_count: number;
+  verify_count: number;
+  review_count: number;
+  quarantined_count: number;
+  error: string;
+  hint_kind: string;
+  updated_at: string;
+}
+
+export interface KBV2Card {
+  card_id: string;
+  team_id: string;
+  file_id: string;
+  file_revision: string;
+  source_label: string;
+  kind: KBV2AssetKind;
+  status: KBV2CardStatus;
+  title: string;
+  content: string;
+  structured: Record<string, unknown>;
+  industry: string;
+  market: string;
+  section_path: string;
+  location: string;
+  raw_excerpt: string;
+  confidence: "high" | "medium" | "low";
+  rationale: string;
+  reason: string;
+  anonymized: boolean;
+  case_ownership: string;
+  company_wide: boolean;
+  allowed_ip_ids: string[];
+  tags: string[];
+  official_source_id: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KBV2OfficialSource {
+  source_id: string;
+  team_id: string;
+  url: string;
+  domain: string;
+  title: string;
+  industry: string;
+  subjects: string[];
+  keywords: string[];
+  required_terms: string[];
+  region: string;
+  edition: string;
+  volatility: KBV2Volatility;
+  core_fact: string;
+  certainty: string;
+  preconditions: string;
+  forbidden_extrapolation: string;
+  excerpt: string;
+  status: "valid" | "changed" | "error" | "revoked" | "pending";
+  last_error: string;
+  checked_at: string;
+  updated_at: string;
+  version: number;
+}
+
+export interface KBV2CandidateUrl {
+  url: string;
+  domain: string;
+  location: string;
+  section_path: string;
+  file_id: string;
+  file_name: string;
+}
+
+export interface KBV2Stats {
+  by_kind: Record<string, { total: number; active: number; verify: number; review: number; quarantined: number; disabled: number }>;
+  by_status: { total: number; active: number; verify: number; review: number; quarantined: number; disabled: number };
+  official_valid_count: number;
+  tracked_files: number;
+}
+
+export interface KBV2Dashboard {
+  policy: KBV2Policy;
+  stats: KBV2Stats;
+  search_budget: KBV2SearchBudget;
+  files: KBV2FileRecord[];
+  candidate_urls: KBV2CandidateUrl[];
+  official_sources: KBV2OfficialSource[];
+  supported_extensions: string[];
+}
+
+export interface KBV2SelectionPreview {
+  architecture_profile: string;
+  used_vector: boolean;
+  dropped_count: number;
+  briefing: string;
+  selected: {
+    card: KBV2Card;
+    score: number;
+    lexical_score: number;
+    vector_score: number;
+    usage_rule: string;
+  }[];
+}
+
+export const fetchKbV2Dashboard = () => json<KBV2Dashboard>("/api/kb/v2/dashboard");
+
+export const fetchKbV2Cards = (params: {
+  kind?: string;
+  status?: string;
+  file_id?: string;
+  industry?: string;
+  q?: string;
+  limit?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params.kind) qs.set("kind", params.kind);
+  if (params.status) qs.set("status", params.status);
+  if (params.file_id) qs.set("file_id", params.file_id);
+  if (params.industry) qs.set("industry", params.industry);
+  if (params.q) qs.set("q", params.q);
+  if (params.limit) qs.set("limit", String(params.limit));
+  return json<{ cards: KBV2Card[]; total: number }>("/api/kb/v2/cards?" + qs.toString());
+};
+
+export const updateKbV2Card = (cardId: string, patch: Partial<{
+  kind: KBV2AssetKind;
+  status: KBV2CardStatus;
+  title: string;
+  content: string;
+  industry: string;
+  market: string;
+  tags: string[];
+  company_wide: boolean;
+  source_label: string;
+}>) => json<{ card: KBV2Card; stats: KBV2Stats }>("/api/kb/v2/cards/" + encodeURIComponent(cardId), "PUT", patch);
+
+export const mergeKbV2Cards = (cardIds: string[]) =>
+  json<{ card: KBV2Card; stats: KBV2Stats }>("/api/kb/v2/cards/merge", "POST", { card_ids: cardIds });
+
+export const processKbV2Files = (fileIds: string[], opts?: { hint_kind?: string; processing_mode?: KBV2ProcessingMode; sync?: boolean }) =>
+  json<{ mode: string; queued?: number; cards?: KBV2Card[]; stats?: KBV2Stats }>("/api/kb/v2/files/process", "POST", {
+    file_ids: fileIds,
+    hint_kind: opts?.hint_kind ?? "",
+    processing_mode: opts?.processing_mode ?? null,
+    sync: opts?.sync ?? false,
+  });
+
+export const disableKbV2File = (fileId: string) =>
+  json<{ disabled: number; stats: KBV2Stats }>("/api/kb/v2/files/disable", "POST", { file_id: fileId });
+
+export const updateKbV2Policy = (body: {
+  enabled_kinds: KBV2AssetKind[];
+  permission: string;
+  processing_mode: KBV2ProcessingMode;
+  auto_anonymize_cases: boolean;
+  confirmed: true;
+}) => json<{ policy: KBV2Policy; disabled_cards: number; stats: KBV2Stats }>("/api/kb/v2/policy", "PUT", body);
+
+export const updateKbV2SearchBudget = (dailyLimit: number, monthlyLimit: number) =>
+  json<{ search_budget: KBV2SearchBudget }>("/api/kb/v2/search-budget", "PUT", {
+    daily_limit: dailyLimit,
+    monthly_limit: monthlyLimit,
+  });
+
+export const registerKbV2Official = (url: string, hintFocus = "", volatility?: KBV2Volatility) =>
+  json<{ source: KBV2OfficialSource; stats: KBV2Stats }>("/api/kb/v2/official/register", "POST", {
+    url,
+    hint_focus: hintFocus,
+    volatility: volatility ?? null,
+  });
+
+export const refreshKbV2Official = (sourceId: string) =>
+  json<{ source: KBV2OfficialSource; outcome: string; stats: KBV2Stats }>(
+    "/api/kb/v2/official/" + encodeURIComponent(sourceId) + "/refresh",
+    "POST",
+  );
+
+export const revokeKbV2Official = (sourceId: string) =>
+  json<{ source: KBV2OfficialSource; stats: KBV2Stats }>(
+    "/api/kb/v2/official/" + encodeURIComponent(sourceId),
+    "DELETE",
+  );
+
+export const previewKbV2Selection = (body: {
+  topic: string;
+  ip_profile_id?: string;
+  industry?: string;
+  architecture?: string;
+  intent?: string;
+  target_audience?: string;
+  commercial_mode?: string;
+}) => json<KBV2SelectionPreview>("/api/kb/v2/preview-selection", "POST", body);

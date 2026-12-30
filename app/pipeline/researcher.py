@@ -214,13 +214,65 @@ class LiveOfficialResearcher:
             for sid in schools:
                 _, school = self.kb.get_university(sid)
                 school_terms.extend([school.name_zh, *school.aliases[:2]])
+            kwargs = {"limit": 5}
+            if getattr(self.local_kb_repo, "supports_request", False):
+                kwargs["request"] = request
             local_kb_refs = [
                 LocalKBFactReference.model_validate(item)
                 for item in self.local_kb_repo.retrieve_fact_snippets(
-                    request.topic, country_terms, school_terms, limit=4,
+                    request.topic, country_terms, school_terms, **kwargs,
                 )
             ]
         return local_kb_refs
+
+    def _run_budgeted_live_search(
+        self,
+        cache_key: str,
+        topic_norm: str,
+        region: str,
+        year: str,
+        searches: tuple,
+        run_fn,
+        notes: list[str],
+    ) -> tuple[list[LiveOfficialEvidence], bool]:
+        """四级省额度漏斗第 2/3 级：优先命中公开缓存（0 Search），其次检查团队 Search 预算，超额优雅降级。"""
+        kb_ev = self.local_kb_repo
+        has_budget_api = hasattr(kb_ev, "get_search_budget") and hasattr(kb_ev, "get_search_cache")
+        if has_budget_api and isinstance(self.search_backend, GeminiGroundedSearchBackend):
+            cached = kb_ev.get_search_cache(cache_key)
+            if cached:
+                kb_ev.record_search_metric("cache_hit")
+                evidences = [LiveOfficialEvidence.model_validate(item) for item in cached["payload"].get("evidences", [])]
+                notes.append("命中团队公开官方事实缓存（0 Search 额度消耗）。")
+                return evidences, True
+            budget = kb_ev.get_search_budget()
+            if budget.degraded:
+                notes.append(f"已达团队 Search 额度上限（今日 {budget.today_used}/{budget.daily_limit}，本月 {budget.month_used}/{budget.monthly_limit}），本次仅使用本地已核验知识库（0 联网搜索消耗）。")
+                return [], True
+
+        evidence: list[LiveOfficialEvidence] = []
+        succeeded = True
+        if isinstance(self.search_backend, GeminiGroundedSearchBackend):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, max(1, len(searches)))) as pool:
+                outcomes = list(pool.map(run_fn, searches))
+        else:
+            outcomes = list(map(run_fn, searches))
+        for results, error in outcomes:
+            evidence.extend(results)
+            if error is not None:
+                notes.append(error)
+                succeeded = False
+
+        if has_budget_api and isinstance(self.search_backend, GeminiGroundedSearchBackend):
+            kb_ev.record_search_metric("search", delta=len(searches))
+            if evidence:
+                urls = list(dict.fromkeys(e.url for e in evidence if e.url))
+                kb_ev.put_search_cache(
+                    cache_key, topic_norm, region, year,
+                    {"evidences": [e.model_dump(mode="json") for e in evidence]},
+                    urls, ttl_days=14,
+                )
+        return evidence, succeeded
 
     def _research_universal_domain(
         self, request: TopicRequest, local_fact_overrides: dict[str, Any] | None = None,
@@ -266,16 +318,13 @@ class LiveOfficialResearcher:
                 except Exception as exc:
                     return [], f"{category}: {exc}"
 
-            if isinstance(self.search_backend, GeminiGroundedSearchBackend):
-                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                    outcomes = list(pool.map(search_one, searches))
-            else:
-                outcomes = map(search_one, searches)
-            for results, error in outcomes:
-                evidence.extend(results)
-                if error is not None:
-                    notes.append(error)
-                    succeeded = False
+            import hashlib
+            years = re.findall(r"20\d{2}", request.topic)
+            cache_key = hashlib.sha256(f"uni:{industry_label}:{request.topic.strip().casefold()}".encode()).hexdigest()[:24]
+            evidence, succeeded = self._run_budgeted_live_search(
+                cache_key, request.topic.strip().casefold(), industry_label, years[0] if years else "",
+                searches, search_one, notes,
+            )
         else:
             notes.append("当前未启用联网检索，将基于当前 IP 私有资料与常识谨慎成稿。")
 
@@ -357,16 +406,13 @@ class LiveOfficialResearcher:
                 except Exception as exc:
                     return [], f"{category}: {exc}"
 
-            if isinstance(self.search_backend, GeminiGroundedSearchBackend):
-                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                    outcomes = list(pool.map(search_one, searches))
-            else:
-                outcomes = map(search_one, searches)
-            for results, error in outcomes:
-                evidence.extend(results)
-                if error is not None:
-                    notes.append(error)
-                    succeeded = False
+            import hashlib
+            years = re.findall(r"20\d{2}", request.topic)
+            cache_key = hashlib.sha256(f"sa:{','.join(sorted(countries))}:{request.topic.strip().casefold()}".encode()).hexdigest()[:24]
+            evidence, succeeded = self._run_budgeted_live_search(
+                cache_key, request.topic.strip().casefold(), ",".join(countries), years[0] if years else "",
+                searches, search_one, notes,
+            )
         else:
             notes.append("未配置联网检索后端，本地事实待官网核验。")
         priority = {_POLICY: 0, _ADMISSIONS: 1, _NEWS: 2}

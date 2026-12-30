@@ -35,6 +35,15 @@ from app.audit_store import (
 from app.task_store import TaskStore
 from app.legacy import COMPANY, Claim, CompanyClaim, LegacyRegistry
 from app.workspace import AccessJournal, MaterialStore, MaterialInput, Review, digest
+from app.enterprise_kb.models import (
+    CardUpdateInput,
+    PolicyUpdateInput,
+    ProcessingMode,
+    SearchBudgetUpdateInput,
+    Volatility,
+)
+from app.enterprise_kb.parser import ParseError
+from app.enterprise_kb.service import EnterpriseKBService
 from app.disassembly_studio import (
     DisassemblyStudioManager, FunASRQueueService, PublishStylePackOverrides,
 )
@@ -735,6 +744,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                     profiles=IPProfileStore(path(ip_profiles_path, "profiles.json")),
                     repo=repo,
                     materials=MaterialStore(base / "materials.json", repo),
+                    kb_v2=EnterpriseKBService(base, team, repo),
                     history=HistoryStore(path(history_path, "history.json"), seed_if_empty=False),
                 )
             return spaces[team]
@@ -829,6 +839,11 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         return (actor.team_id, actor.account_id, actor.membership_version,
                 profile.profile_id, profile.access_version, evidence.version)
 
+    def team_evidence(actor: ActorContext, ip_id: str):
+        sp = space_for(actor)
+        legacy_ev = sp.materials.evidence(actor, ip_id)
+        return sp.kb_v2.evidence_for(ip_id, legacy_evidence=legacy_ev)
+
     def validate_scope(actor, scope, pack_id):
         if actor.team_id != ":service":
             member = accounts.get_account(actor.account_id)
@@ -836,7 +851,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 raise HTTPException(403, "成员资格已变更")
         profile = resolve_ip(actor, scope[3])
         resolve_pack(actor, pack_id)
-        evidence = space_for(actor).materials.evidence(actor, profile.profile_id)
+        evidence = team_evidence(actor, profile.profile_id)
         if scope[:5] != scope_of(actor, profile, evidence)[:5] or not evidence.permits(scope[5]):
             raise HTTPException(403, "授权已变更，请重新生成")
 
@@ -947,6 +962,170 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"query": q, "hits": hits}
+
+    # ---------- 企业知识库 V2 接口（极简 3-Tab：知识资产卡片 / 省额度官网核验 / 双路混合选材试跑） ----------
+
+    class KBProcessRequest(BaseModel):
+        file_ids: list[str] = Field(min_length=1, max_length=50)
+        hint_kind: str = ""
+        processing_mode: ProcessingMode | None = None
+        sync: bool = False
+
+    class KBMergeCardsRequest(BaseModel):
+        card_ids: list[str] = Field(min_length=2, max_length=10)
+
+    class KBDisableFileRequest(BaseModel):
+        file_id: str = Field(min_length=1, max_length=500)
+
+    class KBOfficialRegisterRequest(BaseModel):
+        url: str = Field(min_length=10, max_length=700)
+        hint_focus: str = Field(default="", max_length=120)
+        volatility: Volatility | None = None
+
+    class KBPreviewSelectionRequest(BaseModel):
+        topic: str = Field(min_length=1, max_length=300)
+        ip_profile_id: str = ""
+        industry: str = "general"
+        architecture: str = ""
+        intent: str = ""
+        target_audience: str = ""
+        commercial_mode: str = "balanced"
+
+    @api.get("/api/kb/v2/dashboard")
+    def kb_v2_dashboard(request: Request):
+        require_kb_admin(request)
+        return request.state.space.kb_v2.dashboard()
+
+    @api.get("/api/kb/v2/cards")
+    def kb_v2_list_cards(
+        request: Request,
+        kind: str = "",
+        status: str = "",
+        file_id: str = "",
+        industry: str = "",
+        q: str = "",
+        limit: int = 300,
+    ):
+        require_kb_admin(request)
+        cards = request.state.space.kb_v2.store.list_cards(
+            kind=kind, status=status, file_id=file_id, industry=industry, query=q, limit=limit,
+        )
+        return {"cards": [c.model_dump() for c in cards], "total": len(cards)}
+
+    @api.put("/api/kb/v2/cards/{card_id}")
+    def kb_v2_update_card(request: Request, card_id: str, body: CardUpdateInput):
+        actor = require_kb_admin(request)
+        try:
+            card = request.state.space.kb_v2.store.update_card(card_id, body, actor.account_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"card": card.model_dump(), "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.post("/api/kb/v2/cards/merge")
+    def kb_v2_merge_cards(request: Request, body: KBMergeCardsRequest):
+        actor = require_kb_admin(request)
+        try:
+            card = request.state.space.kb_v2.store.merge_cards(body.card_ids, actor.account_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"card": card.model_dump(), "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.post("/api/kb/v2/files/process")
+    def kb_v2_process_files(request: Request, body: KBProcessRequest):
+        actor = require_kb_admin(request)
+        svc = request.state.space.kb_v2
+        try:
+            if body.sync and len(body.file_ids) == 1:
+                result = svc.process_file_sync(
+                    body.file_ids[0],
+                    hint_kind=body.hint_kind,
+                    processing_mode=body.processing_mode,
+                    account_id=actor.account_id,
+                )
+                return {"mode": "sync", **result, "stats": svc.store.stats()}
+            queued = svc.enqueue_files(
+                body.file_ids,
+                hint_kind=body.hint_kind,
+                processing_mode=body.processing_mode,
+                account_id=actor.account_id,
+            )
+            return {"mode": "async", "queued": queued}
+        except (FileNotFoundError, KeyError) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, ParseError, RuntimeError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @api.post("/api/kb/v2/files/disable")
+    def kb_v2_disable_file(request: Request, body: KBDisableFileRequest):
+        actor = require_kb_admin(request)
+        disabled = request.state.space.kb_v2.store.disable_file_cards(body.file_id, actor.account_id)
+        return {"disabled": disabled, "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.put("/api/kb/v2/policy")
+    def kb_v2_update_policy(request: Request, body: PolicyUpdateInput):
+        actor = require_kb_admin(request)
+        policy, disabled = request.state.space.kb_v2.store.update_policy(actor.account_id, body)
+        return {"policy": policy.model_dump(), "disabled_cards": disabled, "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.put("/api/kb/v2/search-budget")
+    def kb_v2_update_search_budget(request: Request, body: SearchBudgetUpdateInput):
+        actor = require_kb_admin(request)
+        budget = request.state.space.kb_v2.store.update_search_budget(actor.account_id, body.daily_limit, body.monthly_limit)
+        return {"search_budget": budget.model_dump()}
+
+    @api.post("/api/kb/v2/official/register")
+    def kb_v2_register_official(request: Request, body: KBOfficialRegisterRequest):
+        actor = require_kb_admin(request)
+        try:
+            src = request.state.space.kb_v2.register_official(
+                body.url, hint_focus=body.hint_focus, volatility=body.volatility, account_id=actor.account_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"source": src.model_dump(), "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.post("/api/kb/v2/official/{source_id}/refresh")
+    def kb_v2_refresh_official(request: Request, source_id: str):
+        actor = require_kb_admin(request)
+        try:
+            src, outcome = request.state.space.kb_v2.refresh_official(source_id, force=True, account_id=actor.account_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"source": src.model_dump(), "outcome": outcome, "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.delete("/api/kb/v2/official/{source_id}")
+    def kb_v2_revoke_official(request: Request, source_id: str):
+        actor = require_kb_admin(request)
+        try:
+            src = request.state.space.kb_v2.revoke_official(source_id, actor.account_id)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"source": src.model_dump(), "stats": request.state.space.kb_v2.store.stats()}
+
+    @api.post("/api/kb/v2/preview-selection")
+    def kb_v2_preview_selection(request: Request, body: KBPreviewSelectionRequest):
+        actor = require_kb_admin(request)
+        industry = body.industry
+        ip_id = body.ip_profile_id
+        audience = body.target_audience
+        if ip_id:
+            profile = request.state.space.profiles.get_profile(ip_id, operator_key=actor.account_id, is_admin=True)
+            if profile:
+                industry = profile.industry or industry
+                audience = audience or profile.default_audience
+        return request.state.space.kb_v2.preview_selection(
+            topic=body.topic,
+            ip_id=ip_id,
+            industry=industry,
+            architecture=body.architecture,
+            intent=body.intent,
+            target_audience=audience,
+            commercial_mode=body.commercial_mode,
+        )
 
     @api.get("/api/ip-profiles")
     def list_ip_profiles(request: Request):
@@ -2040,7 +2219,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         pack = resolve_pack(actor, style_pack_id)
         profile = resolve_ip(actor, ip_profile_id)
         op_key = rule_key(actor, profile)
-        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        repo = team_evidence(actor, profile.profile_id)
         scope = scope_of(actor, profile, repo)
         effective_audience = (target_audience or "").strip() or profile.target_audience
         effective_countries = target_countries if profile.industry == "study_abroad" else []
@@ -2332,7 +2511,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         pack = resolve_pack(actor, inputs.style_pack_id)
         profile = resolve_ip(actor, inputs.ip_profile_id)
         op_key = rule_key(actor, profile)
-        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        repo = team_evidence(actor, profile.profile_id)
         scope = scope_of(actor, profile, repo)
         ip_ctx = profile.to_prompt_context()
         active_rules = writing_rules(actor, profile)
@@ -2375,7 +2554,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
         actor = extract_actor(request, accounts)
         pack = resolve_pack(actor, inputs.style_pack_id)
         profile = resolve_ip(actor, inputs.ip_profile_id)
-        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        repo = team_evidence(actor, profile.profile_id)
         scope = scope_of(actor, profile, repo)
         payload = inputs.model_dump(exclude={"mode"})
         payload["style_pack_id"] = pack.pack_id
@@ -2439,7 +2618,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(404, "开头会话不存在，请重新选择")
         pack = resolve_pack(actor, inputs.style_pack_id or (session.request.style_pack_id if session else None))
         profile = resolve_ip(actor, inputs.ip_profile_id or (session.request.ip_profile_id if session else None))
-        repo = space_for(actor).materials.evidence(actor, profile.profile_id)
+        repo = team_evidence(actor, profile.profile_id)
         scope = scope_of(actor, profile, repo)
         if session and (session.scope[:5] != scope[:5] or not repo.permits(session.scope[5])
                         or session.request.style_pack_id != pack.pack_id):
@@ -2578,7 +2757,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             raise HTTPException(403, "请先确认原 IP")
         profile = resolve_ip(actor, record.ipProfileId)
         resolve_pack(actor, record.stylePackId)
-        evidence = space_for(actor).materials.evidence(actor, profile.profile_id)
+        evidence = team_evidence(actor, profile.profile_id)
         if record.ipAccessVersion != profile.access_version or not evidence.permits(record.evidenceVersion):
             raise HTTPException(403, "授权已变更，请复核来源后重新生成")
 
@@ -2638,7 +2817,7 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
                 raise HTTPException(403, "不能更换原稿所属 IP")
         profile = resolve_ip(actor, record.ipProfileId)
         resolve_pack(actor, record.stylePackId)
-        evidence = request.state.space.materials.evidence(actor, profile.profile_id)
+        evidence = team_evidence(actor, profile.profile_id)
         links = [s.model_dump() for s in existing.knowledgeSources] if existing and existing.ownerKey == actor.account_id else []
         if job_id:
             job = check_job_source(request, job_id, record.architectureId, record.stylePackId, profile.profile_id)
