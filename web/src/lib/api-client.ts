@@ -1472,6 +1472,12 @@ export const verifyKbV2CardsBatch = (cardIds: string[]) =>
     search_budget: KBV2SearchBudget;
   }>("/api/kb/v2/cards/verify-batch", "POST", { card_ids: cardIds });
 
+export const enableKbV2CardsBatch = (cardIds: string[]) =>
+  json<{
+    enabled: number;
+    stats: KBV2Stats;
+  }>("/api/kb/v2/cards/enable-batch", "POST", { card_ids: cardIds });
+
 export const fetchKbV2Dashboard = () => json<KBV2Dashboard>("/api/kb/v2/dashboard");
 
 export const fetchKbV2Cards = (params: {

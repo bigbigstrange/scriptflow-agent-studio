@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   disableKbV2File,
+  enableKbV2CardsBatch,
   fetchKbV2Cards,
   fetchKbV2Dashboard,
   mergeKbV2Cards,
@@ -36,7 +37,6 @@ import {
   updateKbV2SearchBudget,
   uploadKbFile,
   verifyKbV2Card,
-  verifyKbV2CardsBatch,
   type KBOverview,
   type KBV2AssetKind,
   type KBV2Card,
@@ -474,6 +474,16 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
   const [uploadOpen, setUploadOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busyAction, setBusyAction] = useState("");
+  const [verifyingCardIds, setVerifyingCardIds] = useState<string[]>([]);
+  const [enablingCardIds, setEnablingCardIds] = useState<string[]>([]);
+  const [batchVerifyProgress, setBatchVerifyProgress] = useState<{
+    current: number;
+    total: number;
+    title: string;
+    ok: number;
+    failed: number;
+  } | null>(null);
+  const stopVerifyRef = useRef(false);
 
   // Tab 2: 官方来源（默认 AI 自动识别探活周期，不强制手选）
   const [officialUrl, setOfficialUrl] = useState("");
@@ -542,9 +552,13 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
     }
   }
 
+  useEffect(() => {
+    setSelectedCardIds([]);
+  }, [selectedKind, selectedStatus, viewMode]);
+
   async function handleVerifyOneCard(cardId: string) {
-    if (busyAction) return;
-    setBusyAction("verify:" + cardId);
+    if (verifyingCardIds.includes(cardId) || batchVerifyProgress) return;
+    setVerifyingCardIds(prev => [...prev, cardId]);
     try {
       const res = await verifyKbV2Card(cardId);
       onNotify?.(res.message);
@@ -552,22 +566,85 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : "核验失败");
     } finally {
-      setBusyAction("");
+      setVerifyingCardIds(prev => prev.filter(id => id !== cardId));
     }
   }
 
-  async function handleVerifySelectedCards() {
-    const verifyIds = cards.filter(c => selectedCardIds.includes(c.card_id) && c.status === "verify").map(c => c.card_id);
-    if (!verifyIds.length || busyAction) return;
-    setBusyAction("verify_batch");
+  async function handleVerifyListSequentially(targetCards: KBV2Card[]) {
+    if (!targetCards.length || batchVerifyProgress) return;
+    stopVerifyRef.current = false;
+    let ok = 0;
+    let failed = 0;
+    let stopped = false;
+    let firstErr = "";
+
+    for (let i = 0; i < targetCards.length; i++) {
+      if (stopVerifyRef.current) {
+        stopped = true;
+        break;
+      }
+      const card = targetCards[i];
+      setBatchVerifyProgress({
+        current: i + 1,
+        total: targetCards.length,
+        title: card.title,
+        ok,
+        failed,
+      });
+      setVerifyingCardIds(prev => (prev.includes(card.card_id) ? prev : [...prev, card.card_id]));
+      try {
+        await verifyKbV2Card(card.card_id);
+        ok += 1;
+      } catch (err) {
+        failed += 1;
+        if (!firstErr) firstErr = err instanceof Error ? err.message : "核验失败";
+      } finally {
+        setVerifyingCardIds(prev => prev.filter(id => id !== card.card_id));
+      }
+      await loadAll(true);
+    }
+
+    setBatchVerifyProgress(null);
+    setSelectedCardIds([]);
+    const errPart = failed > 0 ? `，失败 ${failed} 张${firstErr ? `（${firstErr}）` : ""}` : "";
+    if (stopped) {
+      onNotify?.(`已停止核验：已逐个核验并启用 ${ok} 张${errPart}`);
+    } else {
+      onNotify?.(`已完成逐个核验并启用 ${ok} 张卡片${errPart}`);
+    }
+  }
+
+  async function handleEnableOneCard(cardId: string) {
+    if (enablingCardIds.includes(cardId) || busyAction === "enable_batch") return;
+    setEnablingCardIds(prev => [...prev, cardId]);
     try {
-      const res = await verifyKbV2CardsBatch(verifyIds);
-      setSelectedCardIds([]);
-      const failText = res.failed.length ? `，${res.failed.length} 张失败（${res.failed[0].error}）` : "";
-      onNotify?.(`已完成 ${res.verified} 张官方卡片核验并启用${failText}`);
+      await updateKbV2Card(cardId, { status: "active" });
+      onNotify?.("卡片已启用");
       await loadAll(true);
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : "批量核验失败");
+      onNotify?.(err instanceof Error ? err.message : "启用失败");
+    } finally {
+      setEnablingCardIds(prev => prev.filter(id => id !== cardId));
+    }
+  }
+
+  async function handleEnableBatch(targetCards: KBV2Card[]) {
+    if (!targetCards.length || busyAction === "enable_batch" || batchVerifyProgress) return;
+    const hasQuarantined = targetCards.some(c => c.status === "quarantined");
+    if (
+      hasQuarantined &&
+      !window.confirm(`所选范围包含已隔离（可能含敏感/未脱敏信息）卡片，确认要一键启用这 ${targetCards.length} 张卡片吗？`)
+    ) {
+      return;
+    }
+    setBusyAction("enable_batch");
+    try {
+      const res = await enableKbV2CardsBatch(targetCards.map(c => c.card_id));
+      setSelectedCardIds([]);
+      onNotify?.(`已一键启用 ${res.enabled} 张卡片并生成语义索引`);
+      await loadAll(true);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "批量启用失败");
     } finally {
       setBusyAction("");
     }
@@ -690,7 +767,16 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
   const files: KBV2FileRecord[] = (dashboard?.files ?? []).filter(f =>
     !searchQuery.trim() || f.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
   );
-  const selectedVerifyCount = cards.filter(c => selectedCardIds.includes(c.card_id) && c.status === "verify").length;
+  const listVerifyCards = cards.filter(c => c.status === "verify");
+  const selectedVerifyCards = listVerifyCards.filter(c => selectedCardIds.includes(c.card_id));
+  const verifyTargets = selectedVerifyCards.length > 0 ? selectedVerifyCards : listVerifyCards;
+
+  const selectedNonActiveCards = cards.filter(c => selectedCardIds.includes(c.card_id) && c.status !== "active");
+  const listNonActiveCards =
+    selectedStatus === "quarantined"
+      ? cards.filter(c => c.status !== "active")
+      : cards.filter(c => c.status !== "active" && c.status !== "quarantined");
+  const enableTargets = selectedNonActiveCards.length > 0 ? selectedNonActiveCards : listNonActiveCards;
 
   return (
     <section className="ws-page library-page">
@@ -815,12 +901,36 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
                 onChange={e => setSearchQuery(e.target.value)}
               />
             </label>
-            {viewMode === "cards" && selectedVerifyCount > 0 && (
-              <button type="button" className="wb-primary" disabled={!!busyAction} onClick={handleVerifySelectedCards}>
-                <Globe size={14} />{busyAction === "verify_batch" ? "批量核验中…" : `一键核验选中（${selectedVerifyCount}）`}
+            {viewMode === "cards" && verifyTargets.length > 0 && !batchVerifyProgress && (
+              <button
+                type="button"
+                className="wb-primary"
+                disabled={busyAction === "enable_batch"}
+                onClick={() => void handleVerifyListSequentially(verifyTargets)}
+              >
+                <Globe size={14} />
+                {selectedVerifyCards.length > 0
+                  ? `一键核验选中（${selectedVerifyCards.length} 张）`
+                  : `一键核验全部待核验（${listVerifyCards.length} 张）`}
               </button>
             )}
-            {viewMode === "cards" && selectedCardIds.length >= 2 && (
+            {viewMode === "cards" && enableTargets.length > 0 && !batchVerifyProgress && (
+              <button
+                type="button"
+                className="wb-chip"
+                style={{ borderColor: "var(--accent)", color: "var(--accent)", fontWeight: 600 }}
+                disabled={busyAction === "enable_batch"}
+                onClick={() => void handleEnableBatch(enableTargets)}
+              >
+                <Check size={14} />
+                {busyAction === "enable_batch"
+                  ? "一键启用中…"
+                  : selectedNonActiveCards.length > 0
+                    ? `一键启用选中（${selectedNonActiveCards.length} 张）`
+                    : `一键启用本列表（${listNonActiveCards.length} 张）`}
+              </button>
+            )}
+            {viewMode === "cards" && selectedCardIds.length >= 2 && !batchVerifyProgress && (
               <button type="button" className="wb-chip" disabled={!!busyAction} onClick={handleMergeSelected}>
                 <Merge size={14} />合并所选 {selectedCardIds.length} 张
               </button>
@@ -837,12 +947,38 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
             )}
           </div>
 
+          {viewMode === "cards" && batchVerifyProgress && (
+            <div className="kb2-status-bar" role="status">
+              <div className="kb2-status-pills">
+                <span className="kb2-pill" data-tone="info">
+                  <LoaderCircle size={13} />
+                  正在逐个核验 {batchVerifyProgress.current}/{batchVerifyProgress.total} · {batchVerifyProgress.title}
+                </span>
+                <span className="kb2-pill" data-tone="ok">已启用 {batchVerifyProgress.ok} 张</span>
+                {batchVerifyProgress.failed > 0 && (
+                  <span className="kb2-pill" data-tone="warn">失败 {batchVerifyProgress.failed} 张</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="wb-chip"
+                onClick={() => {
+                  stopVerifyRef.current = true;
+                  onNotify?.("正在停止，当前卡片核验完成后即中止…");
+                }}
+              >
+                停止核验
+              </button>
+            </div>
+          )}
+
           {viewMode === "cards" ? (
             <div className="kb2-card-feed">
               {cards.map(card => {
                 const sm = STATUS_META[card.status];
                 const checked = selectedCardIds.includes(card.card_id);
-                const isVerifying = busyAction === "verify:" + card.card_id;
+                const isVerifying = verifyingCardIds.includes(card.card_id);
+                const isEnabling = enablingCardIds.includes(card.card_id);
                 return (
                   <article key={card.card_id} className="kb2-card-item">
                     <div className="kb2-card-head">
@@ -878,24 +1014,20 @@ export function KnowledgeBaseView({ onChanged, onNotify }: KnowledgeBaseViewProp
                           <button
                             type="button"
                             className="wb-primary"
-                            disabled={!!busyAction}
+                            disabled={isVerifying || !!batchVerifyProgress || busyAction === "enable_batch"}
                             onClick={() => void handleVerifyOneCard(card.card_id)}
                           >
                             <Globe size={13} />{isVerifying ? "核验中…" : "一键核验"}
                           </button>
                         )}
-                        {card.status === "review" && (
+                        {(card.status === "review" || card.status === "disabled") && (
                           <button
                             type="button"
                             className="wb-primary"
-                            disabled={!!busyAction}
-                            onClick={async () => {
-                              await updateKbV2Card(card.card_id, { status: "active" });
-                              onNotify?.("卡片已启用");
-                              await loadAll(true);
-                            }}
+                            disabled={isEnabling || busyAction === "enable_batch"}
+                            onClick={() => void handleEnableOneCard(card.card_id)}
                           >
-                            一键启用
+                            <Check size={13} />{isEnabling ? "启用中…" : "一键启用"}
                           </button>
                         )}
                       </div>

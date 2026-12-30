@@ -504,6 +504,16 @@ class EnterpriseKBService:
             "message": via_msg,
         }
 
+    def enable_cards_batch(self, card_ids: list[str], account_id: str = "admin") -> list[KBCard]:
+        """一键批量启用卡片，并自动用本机 qwen3-embedding:0.6b 补齐语义向量。"""
+        enabled = self.store.enable_cards_batch(card_ids, account_id)
+        if enabled:
+            texts = [f"{c.title}\n{c.content}\n{' '.join(c.tags)}" for c in enabled]
+            vecs = embed_texts_local(texts)
+            mapped = {enabled[i].card_id: v for i, v in vecs.items()}
+            self.store.save_vectors(mapped, model=EMBED_MODEL)
+        return enabled
+
     def register_official(self, url: str, hint_focus: str = "", volatility: Volatility | None = None, account_id: str = "admin") -> OfficialSourceRecord:
         policy = self.store.get_policy()
         rec = register_official_url(self.store, url, hint_focus=hint_focus, volatility_override=volatility, mode=policy.processing_mode)

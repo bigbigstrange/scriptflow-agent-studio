@@ -988,6 +988,9 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
     class KBVerifyBatchRequest(BaseModel):
         card_ids: list[str] = Field(min_length=1, max_length=20)
 
+    class KBEnableBatchRequest(BaseModel):
+        card_ids: list[str] = Field(min_length=1, max_length=300)
+
     @api.get("/api/kb/v2/dashboard")
     def kb_v2_dashboard(request: Request):
         require_kb_admin(request)
@@ -1118,6 +1121,16 @@ def create_app(history_path: Path | None = None, kb_dir: Path | None = None,
             **result,
             "stats": request.state.space.kb_v2.store.stats(),
             "search_budget": request.state.space.kb_v2.store.get_search_budget().model_dump(),
+        }
+
+    @api.post("/api/kb/v2/cards/enable-batch")
+    def kb_v2_enable_batch(request: Request, body: KBEnableBatchRequest):
+        actor = require_kb_admin(request)
+        svc = request.state.space.kb_v2
+        enabled = svc.enable_cards_batch(body.card_ids, account_id=actor.account_id)
+        return {
+            "enabled": len(enabled),
+            "stats": svc.store.stats(),
         }
 
     @api.post("/api/kb/v2/cards/verify-batch")

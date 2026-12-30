@@ -471,3 +471,23 @@ def test_mild_policy_update_and_kb_v2_api_isolation(tmp_path: Path):
     # 验证待核验卡片一键核验接口存在且受权保护（不存在卡片返回 404）
     assert admin.post("/api/kb/v2/cards/nonexistent/verify", json={}).status_code == 404
     assert member.post("/api/kb/v2/cards/nonexistent/verify", json={}).status_code == 403
+
+    # 验证批量一键启用接口（仅管理员可用，批量将非已启用卡片转为 active）
+    team_a_db = next(
+        p for p in tmp_path.rglob("kb.sqlite3")
+        if EnterpriseKBStore(p, team_id="team_a").get_policy().processing_mode == "local_ollama"
+    )
+    store_a = EnterpriseKBStore(team_a_db, team_id="team_a")
+    now = datetime.now(timezone.utc).isoformat()
+    for cid, st in [("c_batch_1", "verify"), ("c_batch_2", "review"), ("c_batch_3", "disabled")]:
+        store_a.save_card(KBCard(
+            card_id=cid, team_id="team_a", file_id="enterprise/demo.md", file_revision="r1",
+            source_label="测试", kind="专业经验", status=st, title=f"卡-{cid}",
+            content="测试批量启用内容足够长用于向量入库", industry="通用", created_at=now, updated_at=now,
+        ))
+    assert member.post("/api/kb/v2/cards/enable-batch", json={"card_ids": ["c_batch_1"]}).status_code == 403
+    r_en = admin.post("/api/kb/v2/cards/enable-batch", json={"card_ids": ["c_batch_1", "c_batch_2", "c_batch_3"]})
+    assert r_en.status_code == 200
+    assert r_en.json()["enabled"] == 3
+    for cid in ("c_batch_1", "c_batch_2", "c_batch_3"):
+        assert store_a.get_card(cid).status == "active"

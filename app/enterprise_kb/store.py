@@ -588,6 +588,36 @@ class EnterpriseKBStore:
             )
             return merged
 
+    def enable_cards_batch(self, card_ids: list[str], account_id: str) -> list[KBCard]:
+        """批量启用指定卡片（将非 active 卡片统一置为 active 并留痕）。"""
+        if not card_ids:
+            return []
+        now = _utc_now()
+        enabled: list[KBCard] = []
+        with self.lock, self._connect() as conn:
+            placeholders = ",".join("?" for _ in card_ids)
+            rows = conn.execute(
+                f"SELECT * FROM kb_cards WHERE team_id = ? AND status != 'active' AND card_id IN ({placeholders})",
+                [self.team_id, *card_ids],
+            ).fetchall()
+            for r in rows:
+                card = self._row_to_card(r)
+                card.status = "active"
+                card.reason = ""
+                card.version += 1
+                card.updated_at = now
+                conn.execute("DELETE FROM kb_cards WHERE card_id = ? AND team_id = ?", (card.card_id, self.team_id))
+                self._insert_card(conn, card, now)
+                enabled.append(card)
+            if enabled:
+                conn.execute(
+                    "INSERT INTO kb_audit_events(event_id, team_id, account_id, action, target_id, detail_json, created_at) "
+                    "VALUES(?, ?, ?, 'card.enable_batch', ?, ?, ?)",
+                    (uuid4().hex, self.team_id, account_id, str(len(enabled)),
+                     json.dumps({"card_ids": [c.card_id for c in enabled]}, ensure_ascii=False), now),
+                )
+        return enabled
+
     def disable_file_cards(self, file_id: str, account_id: str) -> int:
         now = _utc_now()
         with self.lock, self._connect() as conn:
