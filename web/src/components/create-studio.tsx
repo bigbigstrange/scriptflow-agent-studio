@@ -84,6 +84,74 @@ interface EditableDoc {
   syncFailed?: boolean;
 }
 
+interface StashedStudioDraft {
+  at: number;
+  step: number;
+  ipProfileId: string;
+  topic: string;
+  countries: string[];
+  schoolIds: string[];
+  audience: string[];
+  extra: string;
+  stylePackId: string;
+  styleProfileId: string;
+  trafficMode: TrafficMode;
+  selectedArchs: string[];
+  choiceKey: string;
+  activeArchId: string;
+  docsByArch: Record<string, EditableDoc>;
+  loadedScriptId?: string;
+  label: string;
+}
+
+const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function draftStorageKey(accountKey: string): string {
+  return "wb.draft.v1/" + accountKey;
+}
+
+function readStashedDraft(accountKey: string): StashedStudioDraft | null {
+  if (!accountKey || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(draftStorageKey(accountKey));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StashedStudioDraft;
+    if (!parsed || typeof parsed.at !== "number" || Date.now() - parsed.at > DRAFT_MAX_AGE_MS) {
+      window.localStorage.removeItem(draftStorageKey(accountKey));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeStashedDraft(accountKey: string, draft: StashedStudioDraft): void {
+  if (!accountKey || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(draftStorageKey(accountKey), JSON.stringify(draft));
+  } catch {
+    // 浏览器隐私模式或配额受限时静默忽略，不阻断编辑与切换
+  }
+}
+
+function clearStashedDraft(accountKey: string): void {
+  if (!accountKey || typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(draftStorageKey(accountKey));
+  } catch {
+    // ignore
+  }
+}
+
+function formatDraftTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
 function formatFindingSummary(raw: string): string {
   const text = (raw || "").trim();
   if (!text) return "";
@@ -594,38 +662,140 @@ function StudioSession({
 
   useEffect(() => { onStepChange?.(step); }, [step, onStepChange]);
 
-  // 仅在同一标签页刷新时恢复选题，匿名身份不缓存，正文和 IP 业务资料不落盘。
+  const [stashedDraft, setStashedDraft] = useState<StashedStudioDraft | null>(() => readStashedDraft(accountKey));
+  const [usingStashBannerHidden, setUsingStashBannerHidden] = useState(false);
+
+  // 刷新或再次点回同一历史文稿时自动恢复暂存草稿（按 accountKey 严格隔离）
   useEffect(() => {
-    if (!accountKey || restored || loadedScript || resetSignal || requestedStylePack) return;
-    try {
-      const key = "wb.topic/" + accountKey;
-      const raw = sessionStorage.getItem(key);
-      sessionStorage.removeItem(key);
-      if (!raw) return;
-      const draft = JSON.parse(raw);
-      if (draft.ip !== ipProfileId || Date.now() - draft.at > 60000) return;
-      restoreTopic(draft.input);
-      setStylePackId(draft.stylePackId);
-      trafficChosen.current = true;
-      setTrafficMode(draft.trafficMode);
-      setStyleProfileId(draft.styleProfileId);
-      setSelectedArchs(draft.selection);
-      choiceKey.current = draft.choiceKey;
-    } catch { /* 浏览器可能禁止存储 */ }
+    if (!accountKey || restored || requestedStylePack) return;
+    const savedDraft = readStashedDraft(accountKey);
+    if (!savedDraft) return;
+    // 情况 1：刚点开的历史文稿正好有未保存的暂存修改 → 直接恢复继续编辑
+    if (loadedScript && savedDraft.loadedScriptId === loadedScript.id && Object.keys(savedDraft.docsByArch || {}).length > 0) {
+      setDocsByArch(savedDraft.docsByArch);
+      if (savedDraft.activeArchId) setActiveArchId(savedDraft.activeArchId);
+      setStep(2);
+      setUsingStashBannerHidden(true);
+      onNotify?.("已自动恢复该文稿的暂存修改");
+      return;
+    }
+    // 情况 2：首次加载/刷新页面（非主动点“新建口播文稿”）→ 自动恢复上次暂存草稿
+    if (!loadedScript && !resetSignal) {
+      setIpProfileId(savedDraft.ipProfileId || "general_creator");
+      setTopic(savedDraft.topic || "");
+      setCountries(savedDraft.countries || []);
+      setSchools(savedDraft.schoolIds || []);
+      setAudience(savedDraft.audience || []);
+      setExtra(savedDraft.extra || "");
+      if (savedDraft.stylePackId) setStylePackId(savedDraft.stylePackId);
+      if (savedDraft.styleProfileId) setStyleProfileId(savedDraft.styleProfileId);
+      if (savedDraft.trafficMode) {
+        trafficChosen.current = true;
+        setTrafficMode(savedDraft.trafficMode);
+      }
+      if (savedDraft.selectedArchs?.length) setSelectedArchs(savedDraft.selectedArchs);
+      choiceKey.current = savedDraft.choiceKey || "";
+      if (savedDraft.docsByArch && Object.keys(savedDraft.docsByArch).length > 0) {
+        setDocsByArch(savedDraft.docsByArch);
+        setActiveArchId(savedDraft.activeArchId || Object.keys(savedDraft.docsByArch)[0]);
+      }
+      setStep(savedDraft.step ?? 0);
+      setUsingStashBannerHidden(true);
+      onNotify?.(`已自动恢复上次暂存草稿：${savedDraft.label}`);
+    }
   }, []);
 
-  useEffect(() => {
-    function rememberTopic() {
-      if (!accountKey || loadedScript || !topic.trim() || step === 2) return;
-      try {
-        sessionStorage.setItem("wb.topic/" + accountKey, JSON.stringify({
-          at: Date.now(), ip: ipProfileId, input: currentTopic(), stylePackId, trafficMode,
-          styleProfileId, selection: selectedArchs, choiceKey: choiceKey.current,
-        }));
-      } catch { /* 不阻断页面离开 */ }
+  function buildCurrentDraft(): StashedStudioDraft | null {
+    const unsavedDocs = Object.values(docsByArch).some(doc => !doc.saved);
+    const hasTopicDraft = step < 2 && Boolean(topic.trim());
+    if (!unsavedDocs && !hasTopicDraft) return null;
+    const currentDoc = docsByArch[activeArchId];
+    const label = (currentDoc?.title || topic.trim() || "未命名草稿").slice(0, 32);
+    return {
+      at: Date.now(),
+      step,
+      ipProfileId,
+      topic,
+      countries,
+      schoolIds,
+      audience,
+      extra,
+      stylePackId,
+      styleProfileId,
+      trafficMode,
+      selectedArchs,
+      choiceKey: choiceKey.current,
+      activeArchId,
+      docsByArch,
+      loadedScriptId: loadedScript?.id,
+      label,
+    };
+  }
+
+  function stashCurrentDraftNow(): boolean {
+    const payload = buildCurrentDraft();
+    if (!payload) return false;
+    writeStashedDraft(accountKey, payload);
+    setStashedDraft(payload);
+    return true;
+  }
+
+  function applyStashedDraft() {
+    const target = readStashedDraft(accountKey) || stashedDraft;
+    if (!target) return;
+    setHomeMode("write");
+    setIpProfileId(target.ipProfileId || "general_creator");
+    setTopic(target.topic || "");
+    setCountries(target.countries || []);
+    setSchools(target.schoolIds || []);
+    setAudience(target.audience || []);
+    setExtra(target.extra || "");
+    if (target.stylePackId) setStylePackId(target.stylePackId);
+    if (target.styleProfileId) setStyleProfileId(target.styleProfileId);
+    if (target.trafficMode) {
+      trafficChosen.current = true;
+      setTrafficMode(target.trafficMode);
     }
-    window.addEventListener("pagehide", rememberTopic);
-    return () => window.removeEventListener("pagehide", rememberTopic);
+    if (target.selectedArchs?.length) setSelectedArchs(target.selectedArchs);
+    choiceKey.current = target.choiceKey || "";
+    if (target.docsByArch && Object.keys(target.docsByArch).length > 0) {
+      setDocsByArch(target.docsByArch);
+      setActiveArchId(target.activeArchId || Object.keys(target.docsByArch)[0]);
+    } else {
+      setDocsByArch({});
+    }
+    setStep(target.step ?? 0);
+    setUsingStashBannerHidden(true);
+    onNotify?.(`已恢复暂存草稿：${target.label}`);
+  }
+
+  function discardStashedDraft() {
+    clearStashedDraft(accountKey);
+    setStashedDraft(null);
+    setUsingStashBannerHidden(true);
+    onNotify?.("已清空暂存草稿");
+  }
+
+  // 防抖自动暂存：编辑标题/正文或输入选题时每 400ms 自动落盘到本账号草稿槽，刷新或切走绝不丢失
+  useEffect(() => {
+    if (!accountKey) return;
+    const timer = window.setTimeout(() => {
+      const payload = buildCurrentDraft();
+      if (payload) {
+        writeStashedDraft(accountKey, payload);
+        setStashedDraft(payload);
+        setUsingStashBannerHidden(true);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [accountKey, step, ipProfileId, topic, countries, schoolIds, audience, extra, stylePackId, styleProfileId, trafficMode, selectedArchs, activeArchId, docsByArch, loadedScript?.id]);
+
+  useEffect(() => {
+    function rememberDraftOnHide() {
+      stashCurrentDraftNow();
+    }
+    window.addEventListener("pagehide", rememberDraftOnHide);
+    return () => window.removeEventListener("pagehide", rememberDraftOnHide);
   });
 
   // Poll batch generation progress until all architectures finish
@@ -928,10 +1098,12 @@ function StudioSession({
         onNotify?.("请等待当前任务完成");
         return false;
       }
-      return (!hasEdits && (!topic.trim() || step === 2)) ||
-        window.confirm("离开将清除当前选题及未保存的修改。继续吗？");
+      if (stashCurrentDraftNow()) {
+        onNotify?.("已自动暂存当前草稿，随时可返回继续编辑");
+      }
+      return true;
     };
-    if (!hasEdits && !busy) return;
+    if (!busy) return;
     function warn(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = true; }
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
@@ -1118,10 +1290,15 @@ function StudioSession({
       setDocsByArch(prev => {
         const current = prev[activeArchId];
         if (current?.id !== activeDoc.id) return prev;
-        return { ...prev, [activeArchId]: { ...current,
+        const nextDocs = { ...prev, [activeArchId]: { ...current,
           saved: current.title === activeDoc.title && current.body === activeDoc.body,
           syncFailed: false, originalTitle: activeDoc.title, originalBody: activeDoc.body,
         } };
+        if (!Object.values(nextDocs).some(d => !d.saved)) {
+          clearStashedDraft(accountKey);
+          setStashedDraft(null);
+        }
+        return nextDocs;
       });
     } catch (error) {
       updateActiveDoc({ saved: false, syncFailed: true });
@@ -1161,7 +1338,40 @@ function StudioSession({
     ? batchItems.map(i => i.architecture_id)
     : Object.keys(docsByArch);
 
+  const showResumeDraftBanner = Boolean(stashedDraft && !usingStashBannerHidden);
+
   return <section className={step === 0 ? "wb-creation-home" : "wb-content"}>
+    {showResumeDraftBanner && stashedDraft && (
+      <div
+        role="status"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          flexWrap: "wrap",
+          padding: "10px 14px",
+          marginBottom: 14,
+          borderRadius: 12,
+          border: "1px solid var(--border-strong)",
+          background: "var(--bg-card)",
+          fontSize: 13.5,
+        }}
+      >
+        <span>
+          已暂存上次草稿：<strong>{stashedDraft.label}</strong>
+          {stashedDraft.at ? `（${formatDraftTime(stashedDraft.at)} 暂存）` : ""}
+        </span>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="wb-primary" style={{ minHeight: 32, paddingInline: 12 }} onClick={applyStashedDraft}>
+            继续编辑
+          </button>
+          <button type="button" className="wb-chip" style={{ minHeight: 32 }} onClick={discardStashedDraft}>
+            丢弃
+          </button>
+        </div>
+      </div>
+    )}
     {step > 0 && <ol className="wb-stepper">{steps.map((name, i) => <li key={name}>
       <button className="wb-nav-btn" style={{ width: "auto", paddingInline: 4 }}
         disabled={busy || comparing || (i === 2 && !orderedTabArchIds.length) || (i === 1 && !topic.trim())}
